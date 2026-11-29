@@ -75,13 +75,17 @@ capstone:
       worker-enabled: ${CAPSTONE_AI_WORKER_ENABLED:true}
       budget-microunits: ${CAPSTONE_AI_BUDGET_MICROUNITS:0}
       currency: ${CAPSTONE_AI_CURRENCY:}
+    external-knowledge:
+      enabled: ${CAPSTONE_AI_EXTERNAL_KNOWLEDGE_ENABLED:false}
     client:
       base-url: ${CAPSTONE_AI_BASE_URL:}
       service-token: ${CAPSTONE_AI_SERVICE_TOKEN:}
       ca-certificate: ${CAPSTONE_AI_CA_CERTIFICATE:}
+  developer:
+    # 운영 배포 도구는 옛 가입 허용 목록 비밀값을 capstone.auth.allowed-emails로 넣는다. 가입 제한에는 더 쓰지 않고 개발자 목록으로 읽는다.
+    emails: ${CAPSTONE_DEVELOPER_EMAILS:${capstone.auth.allowed-emails:}}
   auth:
     app-url: ${CAPSTONE_APP_URL:http://localhost:5173}
-    allowed-emails: ${CAPSTONE_ALLOWED_EMAILS:}
     google:
       enabled: ${CAPSTONE_GOOGLE_ENABLED:false}
       client-id: ${CAPSTONE_GOOGLE_CLIENT_ID:}

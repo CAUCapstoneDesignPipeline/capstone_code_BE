@@ -9,6 +9,8 @@ import tools.jackson.databind.JsonNode;
 /** 분석 결과를 추천 카드로 투영한다. 카드의 한쪽 근거는 항상 작업을 요청한 노트다. */
 @Repository
 public class RecommendationRepository {
+    /** 한 작업이 돌려주는 추천 수 상한. 외부 지식도 이 카드에만 부른다. */
+    public static final int CARD_LIMIT=5;
     private static final String JOB="""
         select jsonb_build_object('id',j.id,'noteId',j.note_id,'status',j.status,'lifecycleState',j.lifecycle_state,'createdAt',j.created_at,'finishedAt',j.finished_at)::text
         from analysis_job j
@@ -44,9 +46,11 @@ public class RecommendationRepository {
             where e.result_id=r.id and e.user_id=r.user_id and (r.kind<>'derivation' or e.claim_ref='premise') and s.original_note_id<>:note)),
           latest as(select distinct on(r.recommendation_id) r.* from analysis_result r join candidates c on c.recommendation_id=r.recommendation_id
            where r.user_id=:user"""+" and "+ELIGIBLE+" order by r.recommendation_id,r.created_at desc,r.id desc)"+"""
-          select jsonb_build_object('id',r.recommendation_id,'revision',r.recommendation_revision,'freshness',r.freshness,'conclusion',r.conclusion,'evidenceA',"""+EVIDENCE.formatted("s.original_note_id=:note")
+          select jsonb_build_object('id',r.recommendation_id,'resultId',r.id,'revision',r.recommendation_revision,'freshness',r.freshness,'conclusion',r.conclusion,'evidenceA',"""+EVIDENCE.formatted("s.original_note_id=:note")
                 +",'evidenceB',"+EVIDENCE.formatted("s.original_note_id<>:note")+"""
-          ,'relatedKeywords',coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb))::text
+          ,'relatedKeywords',coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb)
+          ,'externalKnowledge',(select jsonb_build_object('summary',k.summary,'sourceUrl',k.source_url) from recommendation_external_knowledge k
+            where k.user_id=r.user_id and k.result_id=r.id and k.status='found'))::text
           from latest r
           where not exists(select 1 from recommendation_feedback f join analysis_result answered on answered.id=f.result_id and answered.user_id=f.user_id
             where f.user_id=r.user_id and answered.recommendation_id=r.recommendation_id and f.action in ('understood','known'))
@@ -79,6 +83,22 @@ public class RecommendationRepository {
           where f.user_id=:user and r.recommendation_id=:recommendation and f.action in ('understood','known') order by f.created_at,f.id limit 1
           """,Map.of("user",user,"recommendation",recommendation));
         return row==null?null:row.asString();
+    }
+    /**
+     * "이해 안 됨" 키워드(#156): 가장 최근 답이 confused인 추천마다 가장 새 결과의 경로 개념(카드의 relatedKeywords)을 준다.
+     * 뒤이어 이해함·알고 있던 내용으로 답했거나 가장 새 결과의 근거가 사라진(evidence_lost) 추천은 뺀다.
+     */
+    public List<JsonNode> confusedKeywords(UUID user) {
+        return db.rows("""
+          with answered as(select distinct on(r.recommendation_id) r.recommendation_id,f.action
+            from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
+           where f.user_id=:user order by r.recommendation_id,f.created_at desc,f.id desc),
+          latest as(select distinct on(r.recommendation_id) r.* from analysis_result r join answered a on a.recommendation_id=r.recommendation_id
+           where r.user_id=:user and a.action='confused'"""+" and "+ELIGIBLE+" order by r.recommendation_id,r.created_at desc,r.id desc)"+"""
+          select jsonb_build_object('conceptId',c.value->>'conceptId','label',c.value->>'label')::text
+           from latest r cross join jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) c
+          where r.freshness<>'evidence_lost'
+          """,Map.of("user",user));
     }
     public void feedback(UUID user,UUID result,String action) {
         db.write("insert into recommendation_feedback(id,user_id,result_id,action) values(:id,:user,:result,:action)",Map.of("id",UUID.randomUUID(),"user",user,"result",result,"action",action));
