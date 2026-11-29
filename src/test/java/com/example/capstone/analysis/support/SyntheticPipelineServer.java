@@ -97,7 +97,18 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                 for(var pair:q.path("pairs")) decisions.addObject().put("pairId",pair.path("pairId").asString()).put("decision",merge?(mode.equals("bridge-chain")?"uncertain":pair.path("left").path("label").equals(pair.path("right").path("label"))?"same":"different"):(mode.equals("bridge-uncertain")?"uncertain":"same")).put("confidence",0.8).put("reason","합성 판정");
             }
             case "/note-links" -> {
-                ArrayNode links=r.putArray("links");JsonNode note=q.path("note");String body=note.path("body").asString();if(body.length()<3 || body.charAt(1)!='>') break;
+                ArrayNode links=r.putArray("links");JsonNode note=q.path("note");String body=note.path("body").asString();
+                // AI #33 1단계와 같은 규칙: 근거 노트가 모두 실린 지식만 판정하고, quote가 본문에 있으면 live다.
+                if(q.has("accepted")) {
+                    var bodies=new java.util.HashMap<String,String>();bodies.put(note.path("noteId").asString(),body);for(var candidate:q.path("candidates")) bodies.put(candidate.path("noteId").asString(),candidate.path("body").asString());
+                    ArrayNode states=r.putArray("accepted");
+                    for(var item:q.path("accepted")) {
+                        boolean known=true,live=true;for(var source:item.path("sources")) { String text=bodies.get(source.path("noteId").asString());if(text==null) known=false;else if(!text.contains(source.path("quote").asString())) live=false; }
+                        if(!known) continue;
+                        JsonNode labels=item.path("labels");states.addObject().put("id",item.path("id").asString()).put("keyword",labels.get(0).asString()+" · "+labels.get(labels.size()-1).asString()).put("status",live?"live":"evidence_lost");
+                    }
+                }
+                if(body.length()<3 || body.charAt(1)!='>') break;
                 for(var candidate:q.path("candidates")) {
                     String other=candidate.path("body").asString();if(other.length()<3 || other.charAt(1)!='>' || other.charAt(0)!=body.charAt(2)) continue;
                     var link=links.addObject().put("noteId",candidate.path("noteId").asString()).put("score",1);

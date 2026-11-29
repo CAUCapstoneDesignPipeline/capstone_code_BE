@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 /** Closed, bounded schemas exported from AI develop 4df46989ce87bf1053f3e1f42ffd4bfe1c06786f (pydantic model_json_schema of app/schemas), 404dabf 기준에서
  * Derivation.fingerprint·basisHash, FactsResponse.factsHash, Fact.contentHash가 늘었다. 새 필드는 required에서 빼서
  * 404dabf 응답(필드 없음)도 계속 받는다.
+ * LinksRequest·LinksResponse는 AI #33 1단계(accepted)를 내보낸 값이다. 응답의 accepted는 기본값이 있어 그 전의 AI 응답도 받는다.
  * Implements only the keywords in that pinned schema set; no remote reference resolution. */
 @Component
 public final class AiSchemaValidator {
