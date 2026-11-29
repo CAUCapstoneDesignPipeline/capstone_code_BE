@@ -26,10 +26,11 @@ import com.example.capstone.analysis.config.AiPipelineConfiguration;
 public class GraphAnalysisPipeline implements AnalysisPipeline {
     private final com.example.capstone.analysis.service.AnalysisAliasService aliases;
     private final FactsDerivationPipeline derivations;
+    private final com.example.capstone.analysis.service.AcceptedKnowledgeService acceptedKnowledge;
     private final ObjectMapper mapper;
     private final AnalysisStageExecutor stages;
     private final AiPipelineConfiguration configuration;
-    public GraphAnalysisPipeline(ObjectMapper mapper,AnalysisStageExecutor stages,AiPipelineConfiguration configuration,com.example.capstone.analysis.service.AnalysisAliasService aliases,FactsDerivationPipeline derivations) { this.mapper=mapper;this.stages=stages;this.configuration=configuration;this.aliases=aliases;this.derivations=derivations; }
+    public GraphAnalysisPipeline(ObjectMapper mapper,AnalysisStageExecutor stages,AiPipelineConfiguration configuration,com.example.capstone.analysis.service.AnalysisAliasService aliases,FactsDerivationPipeline derivations,com.example.capstone.analysis.service.AcceptedKnowledgeService acceptedKnowledge) { this.acceptedKnowledge=acceptedKnowledge;this.mapper=mapper;this.stages=stages;this.configuration=configuration;this.aliases=aliases;this.derivations=derivations; }
     @Override public boolean configured() { return configuration.configured(); }
     @Override public String policyFingerprint() { return configuration.fingerprint(); }
     @Override public Set<String> requiredProfiles() { return configuration.requiredProfiles(); }
@@ -46,8 +47,14 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
         }
         for(var row:aliases.reusable(work.userId(),work.documents().stream().map(doc->UUID.fromString(doc.path("noteId").asString())).toList())) { String id=row.path("id").asString();canonical.add(id);for(var alias:row.path("aliases")) { canonical.add(alias.asString());canonical.union(id,alias.asString()); } }
         merge(work,concepts,canonical);
-        List<JsonNode> results=paths(work,documents,extracted,concepts,canonical);
+        // 받아들인 지식(#142): 근거 문장이 지금 본문에 있는 것만 보내고, AI가 살아 있다고 답한 것만 그래프에 generated 키워드로 둔다.
+        var bodies=new HashMap<String,String>();for(var doc:documents.values()) bodies.put(doc.path("noteId").asString(),doc.path("body").asString());
+        List<JsonNode> accepted=com.example.capstone.analysis.service.AcceptedKnowledgeService.locate(
+                acceptedKnowledge.forNotes(work.userId(),work.documents().stream().map(doc->UUID.fromString(doc.path("noteId").asString())).toList()),bodies);
+        var acceptedStates=new LinkedHashMap<String,JsonNode>();
+        List<JsonNode> results=paths(work,documents,extracted,concepts,canonical,accepted,acceptedStates);
         List<JsonNode> graph=graphItems(work,documents,extracted,concepts,canonical);
+        graph.addAll(acceptedItems(work,documents,accepted,acceptedStates));
         var calculation=derivations.run(work);var all=new ArrayList<>(results);all.addAll(calculation.results());
         return new PipelineOutput(calculation.facts(),graph,all);
     }
@@ -84,12 +91,13 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
             if(response.path("decisions").get(0).path("decision").asString().equals("same")) canonical.union(pair.left.id,pair.right.id);
         }
     }
-    private List<JsonNode> paths(Work work,Map<String,JsonNode> documents,Map<String,JsonNode> extracted,List<Concept> concepts,Canonical canonical) {
+    private List<JsonNode> paths(Work work,Map<String,JsonNode> documents,Map<String,JsonNode> extracted,List<Concept> concepts,Canonical canonical,List<JsonNode> accepted,Map<String,JsonNode> acceptedStates) {
         JsonNode primary=primary(work);ArrayNode candidates=mapper.createArrayNode();
         documents.values().stream().filter(d->!d.path("noteId").equals(primary.path("noteId"))).forEach(d->candidates.add(wireDocument(d)));
         if(candidates.isEmpty()) return List.of();
         ObjectNode req=request(work,primary,AiOperation.LINKS);req.set("note",wireDocument(primary));req.set("candidates",candidates);req.set("policy",configuration.policy());req.put("k",10);req.put("minConfidence",0.0);
-        JsonNode links=linkBatches(work,req,candidates);var results=new ArrayList<JsonNode>();var seen=new HashSet<String>();var prepared=new ArrayList<Prepared>();int explored=0;
+        if(!accepted.isEmpty()) req.set("accepted",mapper.valueToTree(accepted));
+        JsonNode links=linkBatches(work,req,candidates,acceptedStates);var results=new ArrayList<JsonNode>();var seen=new HashSet<String>();var prepared=new ArrayList<Prepared>();int explored=0;
         for(var link:links.path("links")) for(var supplied:link.path("paths")) {
             if(explored>=20) break;if(!seen.add(supplied.toString())) continue;explored++;
             List<JsonNode> steps=new ArrayList<>();supplied.path("steps").forEach(steps::add);steps.sort(Comparator.comparingInt(s->s.path("stepOrder").asInt()));
@@ -150,7 +158,7 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
         for(var result:results) ((ObjectNode)result.path("detail")).set("searchScope",links.path("_searchScope"));
         return results;
     }
-    private JsonNode linkBatches(Work work,ObjectNode template,ArrayNode candidates) {
+    private JsonNode linkBatches(Work work,ObjectNode template,ArrayNode candidates,Map<String,JsonNode> acceptedStates) {
         var batches=new ArrayList<ObjectNode>();ObjectNode batch=template.deepCopy();batch.putArray("candidates");
         for(var candidate:candidates) {
             ((ArrayNode)batch.path("candidates")).add(candidate);
@@ -166,12 +174,33 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
         for(var request:batches) {
             ObjectNode response=(ObjectNode)call(work,"links:"+index++,AiOperation.LINKS,request);
             if(combined==null) combined=response.deepCopy();response.path("links").forEach(values::add);
+            // 후보를 나눠 보내면 지식마다 근거 노트가 모두 실린 요청에서만 판정이 온다.
+            for(var state:response.path("accepted")) acceptedStates.putIfAbsent(state.path("id").asString().toLowerCase(java.util.Locale.ROOT),state);
         }
         values.sort(Comparator.comparingDouble((JsonNode link)->link.path("score").asDouble()).reversed().thenComparing(link->link.path("noteId").asString()));
         ArrayNode selected=combined.putArray("links");values.stream().limit(10).forEach(selected::add);
         var scope=combined.putObject("_searchScope");scope.put("policyVersion","bounded-search-1");scope.put("globalRankingGuaranteed",false);scope.put("selection","batch-score-heuristic");scope.put("requestByteLimit",2097152);var scopes=scope.putArray("batches");
         for(var request:batches) { var ids=scopes.addArray();for(var candidate:request.path("candidates")) ids.add(candidate.path("noteId")); }
         return combined;
+    }
+    /**
+     * 받아들인 지식을 근거 노트마다 generated 키워드(개념 항목)로 둔다. 이름은 AI가 준 keyword이고, 같은 지식은 분석마다 같은 id다.
+     * AI가 판정하지 않았거나 근거가 사라졌다고(evidence_lost) 답한 지식은 넣지 않는다.
+     */
+    private List<JsonNode> acceptedItems(Work work,Map<String,JsonNode> documents,List<JsonNode> accepted,Map<String,JsonNode> states) {
+        var items=new ArrayList<JsonNode>();
+        for(var knowledge:accepted) {
+            String key=knowledge.path("id").asString();JsonNode state=states.get(key.toLowerCase(java.util.Locale.ROOT));
+            if(state==null || !"live".equals(state.path("status").asString())) continue;
+            for(var doc:documents.values()) {
+                ObjectNode value=mapper.createObjectNode();value.put("id",id("accepted:"+work.userId()+":"+key));value.put("label",state.path("keyword").asString());ArrayNode mentions=value.putArray("mentions");
+                for(var source:knowledge.path("sources")) if(source.path("noteId").asString().equalsIgnoreCase(doc.path("noteId").asString()))
+                    mentions.addObject().put("surface",source.path("quote").asString()).put("startOffset",source.path("startOffset").asInt()).put("endOffset",source.path("endOffset").asInt());
+                if(mentions.isEmpty()) continue;
+                value.put("origin","generated");items.add(item(work,doc,"concept","accepted:"+key,value));
+            }
+        }
+        return items;
     }
     private List<JsonNode> graphItems(Work work,Map<String,JsonNode> documents,Map<String,JsonNode> extracted,List<Concept> concepts,Canonical canonical) {
         var graph=new ArrayList<JsonNode>();

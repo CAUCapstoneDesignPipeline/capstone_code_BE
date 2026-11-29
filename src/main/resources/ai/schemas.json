@@ -5334,6 +5334,83 @@
   },
   "LinksRequest": {
     "$defs": {
+      "AcceptedExternal": {
+        "additionalProperties": false,
+        "properties": {
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "summary"
+        ],
+        "title": "AcceptedExternal",
+        "type": "object"
+      },
+      "AcceptedKnowledge": {
+        "additionalProperties": false,
+        "description": "사용자가 '이해함' 으로 받아들인 추천 하나 (BE 가 저장하고 요청마다 실어 보낸다. AI 서버는 상태가 없다).",
+        "properties": {
+          "conclusion": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "external": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/AcceptedExternal"
+            },
+            "maxItems": 1,
+            "title": "External",
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Labels",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/LinkSpan"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "conclusion",
+          "sources",
+          "labels"
+        ],
+        "title": "AcceptedKnowledge",
+        "type": "object"
+      },
       "CompositionRule": {
         "additionalProperties": false,
         "properties": {
@@ -5423,6 +5500,42 @@
           "pipelineVersion"
         ],
         "title": "Context",
+        "type": "object"
+      },
+      "LinkSpan": {
+        "additionalProperties": false,
+        "properties": {
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "title": "Endoffset",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "quote": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Startoffset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noteId",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "title": "LinkSpan",
         "type": "object"
       },
       "NoteSnapshot": {
@@ -5577,6 +5690,15 @@
     },
     "additionalProperties": false,
     "properties": {
+      "accepted": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/AcceptedKnowledge"
+        },
+        "maxItems": 200,
+        "title": "Accepted",
+        "type": "array"
+      },
       "candidates": {
         "items": {
           "$ref": "#/$defs/NoteSnapshot"
@@ -5628,6 +5750,37 @@
   },
   "LinksResponse": {
     "$defs": {
+      "AcceptedState": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "keyword": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Keyword",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "live",
+              "evidence_lost"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "keyword",
+          "status"
+        ],
+        "title": "AcceptedState",
+        "type": "object"
+      },
       "LinkBridge": {
         "additionalProperties": false,
         "properties": {
@@ -5959,6 +6112,15 @@
     },
     "additionalProperties": false,
     "properties": {
+      "accepted": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/AcceptedState"
+        },
+        "maxItems": 200,
+        "title": "Accepted",
+        "type": "array"
+      },
       "context": {
         "additionalProperties": true,
         "title": "Context",
