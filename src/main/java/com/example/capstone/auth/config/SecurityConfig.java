@@ -13,6 +13,8 @@ import org.springframework.web.cors.DefaultCorsProcessor;
 import org.springframework.web.filter.CorsFilter;
 import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.response.ErrorResponse;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
+import com.example.capstone.mcp.oauth.McpTokenAudienceFilter;
 import java.util.List;
 
 import org.springframework.context.annotation.Bean;
@@ -29,9 +31,15 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @Configuration
 public class SecurityConfig {
 
+    private static final String[] MCP_OAUTH_PUBLIC_GET = {
+            "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/**",
+            "/.well-known/oauth-authorization-server", "/api/oauth/authorize"};
+    private static final String[] MCP_OAUTH_PUBLIC_POST = {"/api/oauth/register", "/api/oauth/token"};
+
     @Bean
     SecurityFilterChain apiSecurity(HttpSecurity http, AuthenticationErrorHandler errors,
-            Environment environment, UrlBasedCorsConfigurationSource source, ObjectMapper mapper) throws Exception {
+            Environment environment, UrlBasedCorsConfigurationSource source, ObjectMapper mapper,
+            McpOAuthSettings mcpOAuth) throws Exception {
         CorsFilter corsFilter = new CorsFilter(source);
         corsFilter.setCorsProcessor(new DefaultCorsProcessor() {
             @Override
@@ -44,6 +52,7 @@ public class SecurityConfig {
         });
         DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
         http.addFilterBefore(corsFilter, BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(new McpTokenAudienceFilter(mcpOAuth, errors), BearerTokenAuthenticationFilter.class)
                 .cors(cors -> cors.disable())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -55,6 +64,9 @@ public class SecurityConfig {
                             "/api/auth/oauth2/{provider}", "/api/auth/oauth2/{provider}/callback").permitAll();
                     requests.requestMatchers(HttpMethod.POST,
                             "/api/auth/refresh", "/api/auth/logout", "/api/auth/dev/token").permitAll();
+                    // 원격 MCP OAuth의 공개 경로. 원격 OAuth가 꺼져 있으면 처리기가 없어 404다.
+                    requests.requestMatchers(HttpMethod.GET, MCP_OAUTH_PUBLIC_GET).permitAll();
+                    requests.requestMatchers(HttpMethod.POST, MCP_OAUTH_PUBLIC_POST).permitAll();
                     if (environment.matchesProfiles("local", "test")) {
                         requests.requestMatchers(HttpMethod.GET,
                                 "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs", "/v3/api-docs/**",
@@ -71,10 +83,24 @@ public class SecurityConfig {
                                         || path.startsWith("/api/auth/oauth2/"));
                             boolean publicPost = "POST".equals(request.getMethod()) && List.of(
                                     "/api/auth/refresh", "/api/auth/logout", "/api/auth/dev/token").contains(path);
-                            return publicGet || publicPost ? null : bearer.resolve(request);
+                            boolean mcpOAuthPublic = ("GET".equals(request.getMethod())
+                                    && (path.startsWith("/.well-known/") || path.equals("/api/oauth/authorize")))
+                                    || ("POST".equals(request.getMethod()) && List.of(MCP_OAUTH_PUBLIC_POST).contains(path));
+                            return publicGet || publicPost || mcpOAuthPublic ? null : bearer.resolve(request);
                         })
                         .jwt(Customizer.withDefaults())
-                        .authenticationEntryPoint(errors));
+                        .authenticationEntryPoint(errors)
+                        // Spring Security가 /.well-known/oauth-protected-resource/**를 항상 제공한다.
+                        // 원격 MCP OAuth가 켜졌을 때만 MCP 주소·인가 서버·범위로 채우고, 꺼져 있으면 기본값을 그대로 둔다.
+                        .protectedResourceMetadata(metadata -> metadata.protectedResourceMetadataCustomizer(builder -> {
+                            if (mcpOAuth.enabled()) {
+                                builder.resource(mcpOAuth.resource())
+                                        .authorizationServers(servers -> { servers.clear(); servers.add(mcpOAuth.issuer()); })
+                                        .scopes(scopes -> { scopes.clear(); scopes.addAll(McpOAuthSettings.SCOPES); })
+                                        .tlsClientCertificateBoundAccessTokens(false)
+                                        .resourceName("CAPSTONE 노트");
+                            }
+                        })));
         return http.build();
     }
 

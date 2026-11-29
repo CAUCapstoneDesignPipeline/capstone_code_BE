@@ -37,6 +37,14 @@ capstone:
     enabled: ${CAPSTONE_MCP_ENABLED:false}
     # 꺼져 있으면 쓰기 도구를 tools/list에 넣지 않고 호출도 받지 않는다(없는 도구 오류).
     write-enabled: ${CAPSTONE_MCP_WRITE_ENABLED:false}
+    # 원격 연결(claude.ai·Claude 데스크톱·Claude Code)용 OAuth. 켜면 /api/mcp는 aud가 MCP 주소인 토큰만 받는다.
+    oauth:
+      enabled: ${CAPSTONE_MCP_OAUTH_ENABLED:false}
+      # 사용자가 접속하는 공개 주소(origin, 경로 없음). 예: https://capsnote.art
+      public-url: ${CAPSTONE_MCP_OAUTH_PUBLIC_URL:}
+      # 동적 등록에서 받는 redirect_uri. 루프백(localhost·127.0.0.1, 포트 무관)은 allow-loopback으로 따로 허용한다.
+      redirect-uris: https://claude.ai/api/mcp/auth_callback
+      allow-loopback: true
     # 도구 응답 크기 제한(설계안 2.6의 [가정] 수치). 길이는 코드 포인트 기준이다.
     limits:
       note-default-chars: 10000

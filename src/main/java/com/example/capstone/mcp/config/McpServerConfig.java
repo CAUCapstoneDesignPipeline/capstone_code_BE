@@ -66,7 +66,8 @@ public class McpServerConfig {
                 .contextExtractor(request -> {
                     Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
                     if (authentication instanceof JwtAuthenticationToken jwt && jwt.isAuthenticated()) {
-                        return McpTransportContext.create(Map.of(McpToolSupport.USER_ID, jwt.getToken().getSubject()));
+                        return McpTransportContext.create(Map.of(McpToolSupport.USER_ID, jwt.getToken().getSubject(),
+                                McpToolSupport.WRITE_ALLOWED, McpToolSupport.writeAllowed(jwt.getToken())));
                     }
                     return McpTransportContext.EMPTY;
                 })
@@ -79,7 +80,10 @@ public class McpServerConfig {
      */
     @Bean
     McpStatelessSyncServerCustomizer capstoneMcpInputValidation() {
-        return server -> server.validateToolInputs(false);
+        return server -> server.validateToolInputs(false)
+                // 쓰기 범위(capstone:write)가 없는 원격 연결에는 쓰기 도구를 목록에서 뺀다. 호출은 McpToolSupport가 막는다.
+                .addToolFilter((context, tool) -> McpToolSupport.readOnly(tool)
+                        || Boolean.TRUE.equals(context.get(McpToolSupport.WRITE_ALLOWED)));
     }
 
     /** 도구 목록 순서는 설계안 2.3 요약표 순서를 따른다. */

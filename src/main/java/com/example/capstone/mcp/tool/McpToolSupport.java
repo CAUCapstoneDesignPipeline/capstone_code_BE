@@ -20,6 +20,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
 
 /**
  * 도구 공통 처리: 사용자 식별, 입력 검사, 결과 직렬화, 업무 오류를 isError 결과로 바꾸기.
@@ -30,6 +31,7 @@ import com.example.capstone.global.exception.ErrorCode;
 public class McpToolSupport {
 
     public static final String USER_ID = "capstone.userId";
+    public static final String WRITE_ALLOWED = "capstone.writeAllowed";
     private static final Logger log = LoggerFactory.getLogger(McpToolSupport.class);
 
     private static final java.util.regex.Pattern UUID_TEXT =
@@ -45,7 +47,7 @@ public class McpToolSupport {
 
     public SyncToolSpecification tool(McpSchema.Tool tool, Function<Call, Object> handler) {
         Set<String> allowed = properties(tool.inputSchema());
-        boolean readOnly = tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
+        boolean readOnly = readOnly(tool);
         return SyncToolSpecification.builder().tool(tool).callHandler((context, request) -> {
             long started = System.nanoTime();
             UUID user = null;
@@ -54,7 +56,10 @@ public class McpToolSupport {
             try {
                 user = userId(context);
                 long retryAfter = limiter.acquire(user, tool.name(), readOnly);
-                if (retryAfter > 0) {
+                if (!readOnly && !Boolean.TRUE.equals(context.get(WRITE_ALLOWED))) {
+                    outcome = new Outcome(error(ErrorCode.FORBIDDEN, "이 연결에는 쓰기 권한이 없습니다.",
+                            Map.of("requiredScope", McpOAuthSettings.SCOPE_WRITE)), "INSUFFICIENT_SCOPE");
+                } else if (retryAfter > 0) {
                     outcome = new Outcome(result(Map.of("error", McpErrors.rateLimited(retryAfter)), true), "RATE_LIMITED");
                 } else {
                     Object value = handler.apply(new Call(user, new McpArguments(raw, allowed)));
@@ -112,6 +117,23 @@ public class McpToolSupport {
     }
 
     private record Outcome(CallToolResult result, String code) {
+    }
+
+    public static boolean readOnly(McpSchema.Tool tool) {
+        return tool.annotations() != null && Boolean.TRUE.equals(tool.annotations().readOnlyHint());
+    }
+
+    /**
+     * 원격 OAuth 토큰(aud 있음)은 scope에 capstone:write가 있을 때만 쓰기를 허용한다.
+     * aud가 없는 앱·개발용 토큰은 1단계(로컬) 연결이며 사용자 전체 권한이다(설계안 2.5).
+     */
+    public static boolean writeAllowed(org.springframework.security.oauth2.jwt.Jwt jwt) {
+        List<String> audience = jwt.getAudience();
+        if (audience == null || audience.isEmpty()) {
+            return true;
+        }
+        String scope = jwt.getClaimAsString("scope");
+        return scope != null && List.of(scope.split(" ")).contains(McpOAuthSettings.SCOPE_WRITE);
     }
 
     public static McpSchema.ToolAnnotations hints(boolean readOnly, boolean destructive, boolean idempotent) {

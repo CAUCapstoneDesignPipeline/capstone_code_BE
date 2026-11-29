@@ -57,6 +57,8 @@ public final class McpErrors {
             case AI_UNAVAILABLE -> "추천 기능을 지금 쓸 수 없다고 사용자에게 알린다. 다시 시도하지 않는다.";
             case RECOMMENDATION_STALE, REVIEW_CONFLICT -> "근거가 바뀌었거나 이미 답한 추천이다. 사용자에게 알린다.";
             case INTERNAL -> "한 번만 다시 시도하고, 또 실패하면 사용자에게 알린다.";
+            case FORBIDDEN -> "이 연결에는 쓰기 권한이 없다. 쓰기가 필요하면 사용자에게 Claude에서 CAPSTONE 연결을 다시 하고 "
+                    + "쓰기 권한을 허용하도록 안내한다.";
             default -> "오류 내용을 사용자에게 알린다.";
         };
     }

@@ -27,10 +27,11 @@ import com.example.capstone.auth.service.CurrentUserService;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
 
 /** 설계안 2.8 P5: 운영 프로필에서는 서명이 맞아도 dev 클레임 토큰으로 /api/mcp에 들어올 수 없다. */
 @WebMvcTest(AuthController.class)
-@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class})
+@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class, McpOAuthSettings.class})
 @ActiveProfiles("prod")
 @TestPropertySource(properties = "capstone.auth.jwt.secret=test-only-production-validation-key-32-bytes")
 class McpProductionAuthWebMvcTest {
