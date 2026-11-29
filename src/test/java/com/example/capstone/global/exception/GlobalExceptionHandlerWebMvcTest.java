@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.example.capstone.auth.config.AuthenticationErrorHandler;
 import com.example.capstone.auth.config.JwtConfig;
 import com.example.capstone.auth.config.SecurityConfig;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -39,7 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(GlobalExceptionHandlerWebMvcTest.TestController.class)
 @Import({GlobalExceptionHandler.class, GlobalExceptionHandlerWebMvcTest.TestController.class,
-        SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class})
+        SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class, McpOAuthSettings.class})
 @ActiveProfiles("test")
 @WithMockUser
 class GlobalExceptionHandlerWebMvcTest {

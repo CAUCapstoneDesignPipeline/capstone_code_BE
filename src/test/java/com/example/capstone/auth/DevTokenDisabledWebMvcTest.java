@@ -16,9 +16,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
 
 @WebMvcTest({AuthProviderController.class, DevTokenController.class})
-@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class})
+@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class, McpOAuthSettings.class})
 @ActiveProfiles("test")
 @TestPropertySource(properties = "capstone.auth.dev-token.enabled=false")
 class DevTokenDisabledWebMvcTest {

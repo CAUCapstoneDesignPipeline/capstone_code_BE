@@ -32,10 +32,11 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.example.capstone.mcp.oauth.McpOAuthSettings;
 
 @WebMvcTest({AuthController.class, com.example.capstone.auth.controller.AuthProviderController.class,
         com.example.capstone.auth.controller.DevTokenController.class})
-@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class})
+@Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class, McpOAuthSettings.class})
 @ActiveProfiles("prod")
 @TestPropertySource(properties = "capstone.auth.jwt.secret=test-only-production-validation-key-32-bytes")
 class AuthProductionWebMvcTest {

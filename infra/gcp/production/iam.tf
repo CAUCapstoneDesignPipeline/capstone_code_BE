@@ -81,6 +81,22 @@ resource "google_project_iam_member" "deployment_lookup" {
   member  = "serviceAccount:${google_service_account.deployer.email}"
 }
 
+# Automatic BE releases that append Flyway migrations take an on-demand backup first (deploy/gcp/auto.py).
+# instances.get covers polling the backup operation; no restore, delete or instance change.
+resource "google_project_iam_custom_role" "release_backup" {
+  role_id     = "capsnoteReleaseBackup"
+  title       = "CAPSNOTE release backup"
+  description = "On-demand Cloud SQL backup before an automatic migration release."
+  permissions = ["cloudsql.backupRuns.create", "cloudsql.backupRuns.get", "cloudsql.instances.get"]
+  depends_on  = [google_project_service.required]
+}
+
+resource "google_project_iam_member" "release_backup" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.release_backup.name
+  member  = "serviceAccount:${google_service_account.deployer.email}"
+}
+
 locals {
   ssh_principals = {
     bootstrap = "serviceAccount:capstone-bootstrap@${var.project_id}.iam.gserviceaccount.com"
@@ -163,20 +179,28 @@ locals {
        assertion.ref == 'refs/heads/main' &&
        (
          (assertion.environment == 'image-publish' &&
-           ((assertion.repository_id == '${local.github_repos.be.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-publish-image.yml@refs/heads/main') ||
-            (assertion.repository_id == '${local.github_repos.web.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-publish-image.yml@refs/heads/main'))) ||
+           ((assertion.repository_id == '${local.github_repos.be.id}' && assertion.workflow_ref in ['${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-publish-image.yml@refs/heads/main', '${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-cd.yml@refs/heads/main']) ||
+            (assertion.repository_id == '${local.github_repos.web.id}' && assertion.workflow_ref in ['${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-publish-image.yml@refs/heads/main', '${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-cd.yml@refs/heads/main']))) ||
          (assertion.environment == 'production' && 'job_workflow_ref' in assertion &&
-           assertion.job_workflow_ref == '${local.deploy_workflow}' &&
-           ((assertion.repository_id == '${local.github_repos.be.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-deploy.yml@refs/heads/main') ||
-            (assertion.repository_id == '${local.github_repos.web.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-deploy.yml@refs/heads/main')))
+           ((assertion.job_workflow_ref == '${local.deploy_workflow}' &&
+             ((assertion.repository_id == '${local.github_repos.be.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-deploy.yml@refs/heads/main') ||
+              (assertion.repository_id == '${local.github_repos.web.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-deploy.yml@refs/heads/main'))) ||
+            (assertion.job_workflow_ref == '${local.cd_workflow}' &&
+             ((assertion.repository_id == '${local.github_repos.be.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.be.name}/.github/workflows/gcp-cd.yml@refs/heads/main') ||
+              (assertion.repository_id == '${local.github_repos.web.id}' && assertion.workflow_ref == '${local.github_owner}/${local.github_repos.web.name}/.github/workflows/gcp-cd.yml@refs/heads/main')))))
        )) ||
       (assertion.repository_id == '${local.ai_repo_id}' && assertion.ref == '${local.ai_release_ref}' &&
        (
          (assertion.environment == 'image-publish' &&
-           assertion.workflow_ref == '${local.ai_repo}/.github/workflows/gcp-publish-image.yml@${local.ai_release_ref}') ||
+           assertion.workflow_ref in ['${local.ai_repo}/.github/workflows/gcp-publish-image.yml@${local.ai_release_ref}', '${local.ai_repo}/.github/workflows/gcp-cd.yml@${local.ai_release_ref}']) ||
          (assertion.environment == 'ai-production' && 'job_workflow_ref' in assertion &&
-           assertion.job_workflow_ref == '${local.ai_repo}/.github/workflows/gcp-deploy-reusable.yml@${var.ai_deploy_workflow_sha}' &&
-           assertion.workflow_ref == '${local.ai_repo}/.github/workflows/gcp-deploy.yml@${local.ai_release_ref}')
+           ((assertion.job_workflow_ref == '${local.ai_repo}/.github/workflows/gcp-deploy-reusable.yml@${var.ai_deploy_workflow_sha}' &&
+             assertion.workflow_ref == '${local.ai_repo}/.github/workflows/gcp-deploy.yml@${local.ai_release_ref}') ||
+            (assertion.job_workflow_ref == '${local.ai_cd_workflow}' &&
+             assertion.workflow_ref == '${local.ai_repo}/.github/workflows/gcp-cd.yml@${local.ai_release_ref}'))) ||
+         (assertion.environment == 'production' && 'job_workflow_ref' in assertion &&
+           assertion.job_workflow_ref == '${local.ai_cd_workflow}' &&
+           assertion.workflow_ref == '${local.ai_repo}/.github/workflows/gcp-cd.yml@${local.ai_release_ref}')
        ))
     )
   CEL
@@ -194,4 +218,19 @@ resource "google_service_account_iam_member" "deployer_federation" {
   service_account_id = google_service_account.deployer.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_scope/${each.value.id}_production"
+}
+
+# The AI automatic release (gcp-ai-cd-reusable.yml, pinned by ai_cd_workflow_sha) widens and narrows the app's AI
+# attestation as the app deployer from the AI repository's own production environment.
+resource "google_service_account_iam_member" "deployer_federation_ai" {
+  service_account_id = google_service_account.deployer.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.job_scope/${local.ai_repo_id}_production"
+}
+
+# Planning reads the recorded AI release (state.json, releases/<id>.json) next to the app state.
+resource "google_storage_bucket_iam_member" "deployer_ai_releases" {
+  bucket = google_storage_bucket.ai["releases"].name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.deployer.email}"
 }

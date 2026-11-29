@@ -27,7 +27,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 @Service
 public class RecommendationService {
     /** 한 작업이 돌려주는 추천 수 상한. */
-    public static final int LIMIT=5;
+    public static final int LIMIT=RecommendationRepository.CARD_LIMIT;
     public static final String RECOMMENDED="RECOMMENDED",NONE="NO_RECOMMENDATIONS",FAILED="RECOMMENDATION_FAILED";
     private final AnalysisService analysis;
     private final RecommendationRepository repository;
@@ -62,7 +62,8 @@ public class RecommendationService {
         };
     }
     /**
-     * understood는 채택 검토(새로 이해함)로, known은 거절 검토(이미 앎)로 기록한다. confused는 그래프에 반영하지 않는다.
+     * understood는 채택 검토(새로 이해함)로, known은 거절 검토(이미 앎)로 기록한다. confused는 검토 없이 답만 기록하고,
+     * 주제 그래프가 이 기록을 읽어 경로 키워드를 "이해 안 됨"으로 표시한다(#156).
      * 같은 최종 답을 다시 보내면 204이고, 최종 답 뒤에 다른 답을 보내면 409다. confused 뒤에는 최종 답을 받을 수 있다.
      */
     @Transactional
@@ -83,7 +84,9 @@ public class RecommendationService {
         repository.feedback(user,resultId,action);
     }
     private RecommendationResponse card(JsonNode row) {
-        return new RecommendationResponse(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),row.path("freshness").asString(),evidence(row.path("evidenceA")),evidence(row.path("evidenceB")),null,
+        JsonNode external=row.path("externalKnowledge");
+        var knowledge=external.isObject()?new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(),external.path("sourceUrl").asString()):null;
+        return new RecommendationResponse(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),row.path("freshness").asString(),evidence(row.path("evidenceA")),evidence(row.path("evidenceB")),knowledge,
                 row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)));
     }
     private RecommendationResponse.Evidence evidence(JsonNode e) {
