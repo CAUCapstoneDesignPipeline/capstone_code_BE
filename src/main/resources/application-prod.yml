@@ -1,0 +1,10 @@
+# 운영(prod 프로필)에서만 쓰는 설정. 비밀값과 주소는 배포 도구가 만드는 be.properties가 준다.
+# 원격 MCP 연결(BE #166): claude.ai·Claude 데스크톱·Claude Code가 https://capsnote.art/api/mcp에 OAuth로 연결한다.
+# 끄려면 이 블록을 false로 바꿔 배포한다. FE 동의 화면(/oauth/consent)과 nginx의 /.well-known/oauth-* 전달이 먼저 있어야 한다.
+capstone:
+  mcp:
+    enabled: true
+    write-enabled: true
+    oauth:
+      enabled: true
+      public-url: https://capsnote.art
