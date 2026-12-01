@@ -19,7 +19,7 @@ import com.example.capstone.note.dto.response.NoteResponse;
 import com.example.capstone.note.service.NoteService;
 import com.example.capstone.topic.service.TopicService;
 
-/** 노트 정리 도구: 주제 만들기, 노트 여러 건 옮기기. */
+/** 노트 정리 도구: 주제(하위 주제 포함) 만들기, 노트 여러 건 옮기기. */
 @Component
 @ConditionalOnBooleanProperty("capstone.mcp.enabled")
 public class OrganizeTools {
@@ -41,26 +41,34 @@ public class OrganizeTools {
     public SyncToolSpecification createTopic() {
         String input = """
                 {"type":"object","properties":{
-                  "name":{"type":"string","minLength":1,"maxLength":50,"pattern":"^[^/]*$"}},
+                  "name":{"type":"string","minLength":1,"maxLength":50,"pattern":"^[^/]*$"},
+                  "parentId":{"type":["string","null"],"format":"uuid"}},
                  "required":["name"],"additionalProperties":false}
                 """;
         String output = """
                 {"type":"object","properties":{
                   "id":{"type":"string","format":"uuid"},
+                  "parentId":{"type":["string","null"],"format":"uuid"},
                   "name":{"type":"string"},
                   "sortOrder":{"type":"integer"},
                   "noteCount":{"type":"integer"},
                   "createdAt":{"type":"string","format":"date-time"}},
-                 "required":["id","name","sortOrder","noteCount","createdAt"]}
+                 "required":["id","parentId","name","sortOrder","noteCount","createdAt"]}
                 """;
         McpSchema.Tool tool = McpSchema.Tool.builder()
                 .name("create_topic")
-                .description("새 주제(노트 폴더)를 만든다. 같은 이름이 있으면 실패한다. 주제는 한 단계뿐이며 하위 주제는 없다.")
+                .description("새 주제(노트 폴더)를 만든다. parentId를 주면 그 주제의 하위 주제로 만들고, 생략하거나 null이면 "
+                        + "최상위 주제다. 깊이 제한은 없다. 같은 부모 안에 같은 이름이 있으면 실패한다. "
+                        + "parentId는 list_topics의 id에서 고른다.")
                 .inputSchema(support.schema(input))
                 .outputSchema(support.schema(output))
                 .annotations(McpToolSupport.hints(false, false, false))
                 .build();
-        return support.tool(tool, call -> topics.create(call.userId(), call.arguments().requiredString("name")));
+        return support.tool(tool, call -> {
+            McpArguments args = call.arguments();
+            UUID parentId = args.has("parentId") ? args.nullableUuid("parentId") : null;
+            return topics.create(call.userId(), args.requiredString("name"), parentId);
+        });
     }
 
     public SyncToolSpecification moveNotes() {

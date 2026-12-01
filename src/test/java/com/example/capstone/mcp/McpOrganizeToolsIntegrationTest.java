@@ -54,8 +54,11 @@ class McpOrganizeToolsIntegrationTest extends McpIntegrationSupport {
     void toolsMatchDesignContract() throws Exception {
         JsonNode create = tool("create_topic");
         assertThat(create.path("description").asString())
-                .isEqualTo("새 주제(노트 폴더)를 만든다. 같은 이름이 있으면 실패한다. 주제는 한 단계뿐이며 하위 주제는 없다.");
+                .isEqualTo("새 주제(노트 폴더)를 만든다. parentId를 주면 그 주제의 하위 주제로 만들고, 생략하거나 null이면 최상위 "
+                        + "주제다. 깊이 제한은 없다. 같은 부모 안에 같은 이름이 있으면 실패한다. parentId는 list_topics의 id에서 고른다.");
         assertThat(create.path("inputSchema").path("properties").path("name").path("maxLength").asInt()).isEqualTo(50);
+        assertThat(create.path("inputSchema").path("properties").path("parentId").path("format").asString()).isEqualTo("uuid");
+        assertThat(create.path("outputSchema").path("required").toString()).contains("\"parentId\"");
         assertThat(create.path("inputSchema").path("required").toString()).isEqualTo("[\"name\"]");
         assertThat(create.path("annotations").path("readOnlyHint").asBoolean()).isFalse();
         assertThat(create.path("annotations").path("destructiveHint").asBoolean()).isFalse();
@@ -94,6 +97,61 @@ class McpOrganizeToolsIntegrationTest extends McpIntegrationSupport {
             assertThat(invalid.path("code").asString()).isEqualTo("VALIDATION_FAILED");
             assertThat(invalid.path("details").path("fields").get(0).path("field").asString()).isEqualTo("name");
         }
+    }
+
+    @Test
+    void createsSubtopicsAtAnyDepth() throws Exception {
+        UUID parent = null;
+        for (int depth = 1; depth <= 7; depth++) {
+            Map<String, Object> args = new HashMap<>();
+            args.put("name", "단계 " + depth);
+            if (parent != null) args.put("parentId", parent.toString());
+            JsonNode created = callTool("create_topic", args);
+            assertThat(created.path("isError").asBoolean()).as(created.toString()).isFalse();
+            JsonNode topic = created.path("structuredContent");
+            if (parent == null) assertThat(topic.path("parentId").isNull()).isTrue();
+            else assertThat(topic.path("parentId").asString()).isEqualTo(parent.toString());
+            parent = UUID.fromString(topic.path("id").asString());
+        }
+
+        Map<String, Object> explicitRoot = new HashMap<>();
+        explicitRoot.put("name", "최상위");
+        explicitRoot.put("parentId", null);
+        assertThat(callTool("create_topic", explicitRoot).path("structuredContent").path("parentId").isNull()).isTrue();
+
+        JsonNode list = callTool("list_topics", Map.of()).path("structuredContent").path("topics");
+        assertThat(list).hasSize(8);
+        JsonNode deepest = null;
+        for (JsonNode t : list) if (t.path("id").asString().equals(parent.toString())) deepest = t;
+        assertThat(deepest).isNotNull();
+        assertThat(deepest.path("name").asString()).isEqualTo("단계 7");
+        assertThat(deepest.path("parentId").isNull()).isFalse();
+    }
+
+    @Test
+    void sameNameAllowedUnderDifferentParentsOnly() throws Exception {
+        UUID os = topic("운영체제");
+        UUID db = topic("데이터베이스");
+        assertThat(callTool("create_topic", Map.of("name", "캐시", "parentId", os.toString())).path("isError").asBoolean()).isFalse();
+        assertThat(callTool("create_topic", Map.of("name", "캐시", "parentId", db.toString())).path("isError").asBoolean()).isFalse();
+        JsonNode duplicate = callTool("create_topic", Map.of("name", "캐시", "parentId", os.toString()));
+        assertThat(duplicate.path("structuredContent").path("error").path("code").asString()).isEqualTo("TOPIC_NAME_TAKEN");
+    }
+
+    @Test
+    void rejectsMissingOrForeignParent() throws Exception {
+        UUID theirTopic = UUID.fromString(json(call("POST", "/api/topics", "{\"name\":\"타인 부모\"}", otherBearer))
+                .path("id").asString());
+        JsonNode toTheirs = callTool("create_topic", Map.of("name", "하위", "parentId", theirTopic.toString()));
+        JsonNode toMissing = callTool("create_topic", Map.of("name", "하위", "parentId", UUID.randomUUID().toString()));
+        assertThat(toTheirs.path("isError").asBoolean()).isTrue();
+        assertThat(toTheirs.path("structuredContent").path("error").path("code").asString()).isEqualTo("NOT_FOUND");
+        assertThat(toTheirs.path("structuredContent")).isEqualTo(toMissing.path("structuredContent"));
+        assertThat(json(call("GET", "/api/topics", null, otherBearer)).path("topics")).hasSize(1);
+
+        JsonNode bad = callTool("create_topic", Map.of("name", "하위", "parentId", "not-a-uuid"));
+        assertThat(bad.path("structuredContent").path("error").path("code").asString()).isEqualTo("VALIDATION_FAILED");
+        assertThat(callTool("list_topics", Map.of()).path("structuredContent").path("topics")).isEmpty();
     }
 
     @Test
