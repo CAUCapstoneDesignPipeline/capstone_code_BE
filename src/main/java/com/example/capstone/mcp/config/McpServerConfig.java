@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncPromptSpecification;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncToolSpecification;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.SerializationFeature;
@@ -23,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.ai.util.JacksonUtils;
 
+import com.example.capstone.mcp.tool.LectureTools;
 import com.example.capstone.mcp.tool.McpToolSupport;
 import com.example.capstone.mcp.tool.NoteReadTools;
 import com.example.capstone.mcp.tool.NoteWriteTools;
@@ -86,18 +88,26 @@ public class McpServerConfig {
                         || Boolean.TRUE.equals(context.get(McpToolSupport.WRITE_ALLOWED)));
     }
 
-    /** 도구 목록 순서는 설계안 2.3 요약표 순서를 따른다. */
+    /** 도구 목록 순서는 설계안 2.3 요약표 순서를 따른다(강의 노트 도구는 BE #181). */
     @Bean
     List<SyncToolSpecification> capstoneMcpTools(McpProperties properties, TopicTools topicTools,
             NoteReadTools noteReadTools, NoteWriteTools noteWriteTools, OrganizeTools organizeTools,
-            RecommendationTools recommendationTools) {
+            RecommendationTools recommendationTools, LectureTools lectureTools) {
         List<SyncToolSpecification> tools = new java.util.ArrayList<>(
-                List.of(topicTools.listTopics(), noteReadTools.searchNotes(), noteReadTools.getNote()));
+                List.of(topicTools.listTopics(), noteReadTools.searchNotes(), noteReadTools.getNote(),
+                        lectureTools.getWritingGuide(), lectureTools.checkNoteMarkdown()));
         if (properties.writeEnabled()) {
             tools.addAll(List.of(noteWriteTools.createNote(), noteWriteTools.updateNote(), noteWriteTools.renameNote(),
-                    organizeTools.createTopic(), organizeTools.moveNotes(), recommendationTools.requestRecommendations()));
+                    lectureTools.saveLectureNotes(), organizeTools.createTopic(), organizeTools.moveNotes(),
+                    recommendationTools.requestRecommendations()));
         }
         tools.add(recommendationTools.getRecommendations());
         return List.copyOf(tools);
+    }
+
+    /** 강의자료 정리 프롬프트. 저장 도구가 있어야 끝까지 진행할 수 있으므로 쓰기 도구가 켜졌을 때만 낸다. */
+    @Bean
+    List<SyncPromptSpecification> capstoneMcpPrompts(McpProperties properties, LectureTools lectureTools) {
+        return properties.writeEnabled() ? List.of(lectureTools.organizeLecturePrompt()) : List.of();
     }
 }

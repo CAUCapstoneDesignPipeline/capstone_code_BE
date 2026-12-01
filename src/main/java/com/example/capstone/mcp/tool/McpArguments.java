@@ -128,6 +128,61 @@ public final class McpArguments {
         return ids;
     }
 
+    public boolean optionalBoolean(String name, boolean defaultValue) {
+        Object value = values.get(name);
+        if (value == null) {
+            return defaultValue;
+        }
+        if (!(value instanceof Boolean flag)) {
+            throw invalid(name, "invalid");
+        }
+        return flag;
+    }
+
+    public Integer optionalInteger(String name, int min, int max) {
+        Object value = values.get(name);
+        return value == null ? null : range(name, value, min, max);
+    }
+
+    public UUID optionalUuid(String name) {
+        Object value = values.get(name);
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof String text)) {
+            throw invalid(name, "invalid");
+        }
+        return parseUuid(name, text);
+    }
+
+    /** 객체 배열. 각 항목은 allowed에 있는 키만 가질 수 있다. */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> requiredObjectList(String name, int minItems, int maxItems, Set<String> allowed) {
+        Object value = values.get(name);
+        if (value == null) {
+            throw invalid(name, "required");
+        }
+        if (!(value instanceof List<?> list)) {
+            throw invalid(name, "invalid");
+        }
+        if (list.size() < minItems || list.size() > maxItems) {
+            throw invalid(name, "out_of_range");
+        }
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            if (!(list.get(i) instanceof Map<?, ?> item)) {
+                throw invalid(name + "[" + i + "]", "invalid");
+            }
+            for (Object key : item.keySet()) {
+                if (!allowed.contains(key)) {
+                    throw invalid(name + "[" + i + "]." + key, "unknown");
+                }
+            }
+            items.add((Map<String, Object>) item);
+        }
+        return items;
+    }
+
     private static int range(String name, Object value, int min, int max) {
         long number;
         if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
