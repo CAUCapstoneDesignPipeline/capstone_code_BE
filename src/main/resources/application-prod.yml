@@ -8,3 +8,9 @@ capstone:
     oauth:
       enabled: true
       public-url: https://capsnote.art
+    # 호출 횟수 제한 없음(BE #172). 0이면 그 묶음은 제한하지 않는다. 다시 걸려면 application.yml의 기본값처럼 숫자를 넣는다.
+    rate-limits:
+      read-per-minute: 0
+      write-per-minute: 0
+      move-per-minute: 0
+      recommendation-per-ten-minutes: 0

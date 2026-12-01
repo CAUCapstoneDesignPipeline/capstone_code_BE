@@ -62,4 +62,19 @@ class McpRateLimiterTest {
         assertThat(limiter.acquire(a, "update_note", false)).isZero();
         assertThat(limiter.acquire(a, "request_recommendations", false)).isEqualTo(540);
     }
+
+    @Test
+    void zeroLimitMeansUnlimited() {
+        var properties = new McpProperties(true, true,
+                new McpProperties.Limits(10000, 1000, 30000, 20, 50, 100, 50),
+                new McpProperties.RateLimits(0, 0, 0, 0));
+        McpRateLimiter limiter = new McpRateLimiter(properties, new MovableClock());
+        UUID user = UUID.randomUUID();
+        for (int i = 0; i < 500; i++) {
+            assertThat(limiter.acquire(user, "get_note", true)).isZero();
+            assertThat(limiter.acquire(user, "create_note", false)).isZero();
+            assertThat(limiter.acquire(user, "move_notes", false)).isZero();
+            assertThat(limiter.acquire(user, "request_recommendations", false)).isZero();
+        }
+    }
 }
