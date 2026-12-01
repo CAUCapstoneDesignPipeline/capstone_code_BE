@@ -125,6 +125,7 @@ class GoogleLoginIntegrationTest {
         mvc.perform(get("/api/auth/providers")).andExpect(jsonPath("$.providers[0].id").value("google"));
         String subject = UUID.randomUUID().toString();
         var start = start("/notes?tag=한글");
+        assertThat(start.query()).containsEntry("prompt","select_account");
         var first = finish(start,subject,"ok");
         assertThat(first.getResponse().getHeader("Location")).isEqualTo("http://localhost:5173/auth/callback?returnTo=%2Fnotes%3Ftag%3D%ED%95%9C%EA%B8%80");
         assertThat(first.getResponse().getHeader("Location")).doesNotContain("accessToken","refreshToken");
