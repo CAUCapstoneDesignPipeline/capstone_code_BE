@@ -100,6 +100,43 @@ public class RecommendationRepository {
           where r.freshness<>'evidence_lost'
           """,Map.of("user",user));
     }
+    /**
+     * 전체 그래프 v2(설계서 6장): 사용자가 답한 추천마다 행 하나.
+     * <ul>
+     *   <li>답(action)은 최종 답(이해함·알고 있던 내용)이 있으면 그것({@link #finalAnswer}와 같이 처음 것), 없으면 가장 최근 답이다.
+     *       answeredAt은 그 답의 시각이다.</li>
+     *   <li>known은 id와 action만 준다. 알고 있던 내용으로 답하면 그 결과가 거절 검토(review_status=rejected)되어 자격 조건에서
+     *       빠지므로, 가장 새 결과를 찾지 않고 답만으로 센다.</li>
+     *   <li>understood·confused는 같은 지문의 가장 새 결과(카드와 같은 자격 조건)를 하나 붙인다. 자격 있는 결과가 없으면 행이 없다.
+     *       근거 a는 그 결과를 낸 작업이 요청한 노트, b는 다른 노트이며 고르는 방식은 카드와 같다. 근거 노트의 지금 주제(aTopicId·bTopicId,
+     *       미분류나 지워진 노트는 null)를 함께 준다.</li>
+     * </ul>
+     * 모든 조인은 같은 user_id로 묶는다. 순서는 정하지 않는다(서비스가 센 뒤 정렬하고 자른다).
+     */
+    public List<JsonNode> bridges(UUID user) {
+        return db.rows("""
+          with answered as(select distinct on(r.recommendation_id) r.recommendation_id,f.action,f.created_at answered_at
+            from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
+           where f.user_id=:user
+           order by r.recommendation_id,(f.action in ('understood','known')) desc,
+            case when f.action in ('understood','known') then f.created_at end,case when f.action in ('understood','known') then f.id end,
+            f.created_at desc,f.id desc),
+          latest as(select distinct on(r.recommendation_id) r.*,a.action,a.answered_at from analysis_result r join answered a on a.recommendation_id=r.recommendation_id
+           where r.user_id=:user and a.action in ('understood','confused')"""+" and "+ELIGIBLE+"""
+           order by r.recommendation_id,r.created_at desc,r.id desc)
+          select jsonb_build_object('id',a.recommendation_id,'action',a.action)::text from answered a where a.action='known'
+          union all
+          select jsonb_build_object('id',r.recommendation_id,'action',r.action,'answeredAt',r.answered_at,'revision',r.recommendation_revision,
+            'freshness',r.freshness,'conclusion',r.conclusion
+            ,'relatedKeywords',coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb)
+            ,'a',ea.v,'aTopicId',(select n.topic_id from note n where n.user_id=r.user_id and n.id=(ea.v->>'noteId')::uuid)
+            ,'b',eb.v,'bTopicId',(select n.topic_id from note n where n.user_id=r.user_id and n.id=(eb.v->>'noteId')::uuid)
+            ,'externalKnowledge',(select jsonb_build_object('summary',k.summary,'sourceUrl',k.source_url) from recommendation_external_knowledge k
+              where k.user_id=r.user_id and k.result_id=r.id and k.status='found'))::text
+          from latest r join analysis_job j on j.id=r.job_id and j.user_id=r.user_id
+          """+" cross join lateral(select "+EVIDENCE.formatted("s.original_note_id=j.note_id")+" v) ea"
+            +" cross join lateral(select "+EVIDENCE.formatted("s.original_note_id<>j.note_id")+" v) eb",Map.of("user",user));
+    }
     public void feedback(UUID user,UUID result,String action) {
         db.write("insert into recommendation_feedback(id,user_id,result_id,action) values(:id,:user,:result,:action)",Map.of("id",UUID.randomUUID(),"user",user,"result",result,"action",action));
     }
