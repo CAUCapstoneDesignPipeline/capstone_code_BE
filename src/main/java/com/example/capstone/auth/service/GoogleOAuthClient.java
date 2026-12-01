@@ -67,7 +67,7 @@ public class GoogleOAuthClient {
                     .digest(attempt.verifier().getBytes(StandardCharsets.US_ASCII)));
             return config.authorizationUri() + "?" + form(Map.of("client_id", config.clientId(), "redirect_uri", config.redirectUri(),
                     "response_type", "code", "scope", "openid email profile", "state", attempt.state(), "nonce", attempt.nonce(),
-                    "code_challenge", challenge, "code_challenge_method", "S256"));
+                    "code_challenge", challenge, "code_challenge_method", "S256", "prompt", "select_account"));
         } catch (java.security.NoSuchAlgorithmException exception) { throw new IllegalStateException("SHA-256 unavailable"); }
     }
     public Profile exchange(String code, String verifier, String nonce) throws Exception {
