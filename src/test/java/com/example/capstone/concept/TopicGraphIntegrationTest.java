@@ -44,15 +44,16 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
     /**
      * 네트워크 ─ 전송 계층 ─ TCP (3단계), 운영체제(최상위), 미분류 노트 하나.
      * 재전송은 전송 계층 노트 1개, TCP 노트 2개에 나오므로 TCP에 속한다.
+     * 관계: HTTP─재전송, 멱등성─스케줄링, UDP─혼잡 제어, HTTP─스케줄링, HTTP─멱등성.
      */
     void seed() throws Exception {
         network=topic("네트워크");transport=child("전송 계층",network);tcp=child("TCP",transport);os=topic("운영체제");
-        UUID http=note("HTTP",network,"가");udpNote=note("UDP",transport,"나");tcpNote=note("혼잡 제어",tcp,"다");
+        UUID http=note("HTTP",network,"가나다라마");udpNote=note("UDP",transport,"나");tcpNote=note("혼잡 제어",tcp,"다");
         UUID flow=note("흐름 제어",tcp,"라"),sched=note("스케줄러",os,"마"),memo=note("메모",null,"바");
         var keywords=new LinkedHashMap<UUID,List<String>>();
         keywords.put(http,List.of("HTTP","멱등성","+이해 지식"));keywords.put(udpNote,List.of("UDP","재전송"));keywords.put(tcpNote,List.of("혼잡 제어","재전송"));
         keywords.put(flow,List.of(" 재전송 ","흐름 제어"));keywords.put(sched,List.of("스케줄링"));keywords.put(memo,List.of("메모 키워드"));
-        analyze(http,keywords,List.of(List.of("HTTP","재전송"),List.of("멱등성","스케줄링"),List.of("UDP","혼잡 제어")));
+        analyze(http,keywords,List.of(List.of("HTTP","재전송"),List.of("멱등성","스케줄링"),List.of("UDP","혼잡 제어"),List.of("HTTP","스케줄링"),List.of("HTTP","멱등성")));
     }
     UUID child(String name,UUID parent) throws Exception {
         return UUID.fromString(json(call("POST","/api/topics",mapper.writeValueAsString(Map.of("name",name,"parentId",parent))).andExpect(status().isCreated())).path("id").asString());
@@ -69,6 +70,9 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
         assertFalse(top.path("topics").get(1).path("hasRecommended").asBoolean());
         assertTrue(top.path("keywords").isEmpty());
         assertEquals(Set.of(Set.of(network.toString(),os.toString())),edges(top));
+        JsonNode topEdge=top.path("edges").get(0);
+        assertEquals(2,topEdge.path("relationCount").asInt());assertEquals(List.of("나","라"),values(topEdge.path("evidence"),"quote"));
+        assertEquals("HTTP",topEdge.path("evidence").get(0).path("noteTitle").asString());
         assertEquals(1,top.path("unassigned").path("keywordCount").asInt());assertFalse(top.path("unassigned").path("hasRecommended").asBoolean());
     }
 
@@ -76,11 +80,15 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
         seed();
         JsonNode net=json(call("GET","/api/graph/topics/"+network,null).andExpect(status().isOk()));
         assertEquals(List.of(transport.toString()),values(net.path("topics"),"id"));assertEquals(4,net.path("topics").get(0).path("keywordCount").asInt());
-        assertEquals(List.of("HTTP","멱등성","이해 지식"),values(net.path("keywords"),"label"));
-        assertEquals(List.of("extracted","extracted","generated"),values(net.path("keywords"),"origin"));
+        assertEquals(List.of("HTTP","멱등성","이해 지식","스케줄링"),values(net.path("keywords"),"label"));
+        assertEquals(List.of("extracted","extracted","generated","extracted"),values(net.path("keywords"),"origin"));
+        assertEquals(List.of("false","false","false","true"),values(net.path("keywords"),"external"));
+        assertEquals(List.of(network.toString()),values(net.path("keywords").get(0).path("homePath"),"id"));
+        JsonNode sched=net.path("keywords").get(3);
+        assertEquals(os.toString(),sched.path("topicId").asString());assertEquals(List.of("운영체제"),values(sched.path("homePath"),"name"));
         assertTrue(net.path("unassigned").isNull());
-        String httpId=net.path("keywords").get(0).path("id").asString();
-        assertEquals(Set.of(Set.of(httpId,transport.toString())),edges(net));
+        String httpId=net.path("keywords").get(0).path("id").asString(),idemId=net.path("keywords").get(1).path("id").asString(),schedId=sched.path("id").asString();
+        assertEquals(Set.of(Set.of(httpId,transport.toString()),Set.of(httpId,idemId),Set.of(idemId,schedId),Set.of(httpId,schedId)),edges(net));
 
         JsonNode mid=json(call("GET","/api/graph/topics/"+transport,null));
         assertEquals(List.of(tcp.toString()),values(mid.path("topics"),"id"));assertEquals(List.of("UDP"),values(mid.path("keywords"),"label"));
@@ -88,11 +96,21 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode leaf=json(call("GET","/api/graph/topics/"+tcp,null));
         assertTrue(leaf.path("topics").isEmpty());
-        assertEquals(List.of("재전송","혼잡 제어","흐름 제어"),values(leaf.path("keywords"),"label"));
+        assertEquals(List.of("재전송","혼잡 제어","흐름 제어","HTTP","UDP"),values(leaf.path("keywords"),"label"));
+        assertEquals(List.of("false","false","false","true","true"),values(leaf.path("keywords"),"external"));
+        assertEquals(List.of(network.toString(),transport.toString()),values(leaf.path("keywords").get(4).path("homePath"),"id"));
         JsonNode resend=leaf.path("keywords").get(0);
         assertEquals(tcp.toString(),resend.path("topicId").asString());assertEquals(3,resend.path("conceptCount").asInt());
         assertEquals(List.of("UDP","혼잡 제어","흐름 제어"),values(resend.path("documents"),"title"));
-        assertTrue(leaf.path("edges").isEmpty());
+        assertEquals(Set.of(Set.of(resend.path("id").asString(),leaf.path("keywords").get(3).path("id").asString()),
+                Set.of(leaf.path("keywords").get(1).path("id").asString(),leaf.path("keywords").get(4).path("id").asString())),edges(leaf));
+        leaf.path("edges").forEach(edge -> { assertEquals(1,edge.path("relationCount").asInt());assertEquals(1,edge.path("evidence").size()); });
+
+        JsonNode osLevel=json(call("GET","/api/graph/topics/"+os,null));
+        assertEquals(List.of("스케줄링","HTTP","멱등성"),values(osLevel.path("keywords"),"label"));
+        assertEquals(List.of("false","true","true"),values(osLevel.path("keywords"),"external"));
+        String osSched=osLevel.path("keywords").get(0).path("id").asString();
+        assertEquals(Set.of(Set.of(osSched,httpId),Set.of(osSched,idemId)),edges(osLevel));
 
         JsonNode again=json(call("GET","/api/graph/topics/"+tcp,null));
         assertEquals(resend.path("id").asString(),again.path("keywords").get(0).path("id").asString());
@@ -102,6 +120,7 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
         seed();
         JsonNode none=json(call("GET","/api/graph/topics/none",null).andExpect(status().isOk()));
         assertEquals(List.of("메모 키워드"),values(none.path("keywords"),"label"));assertTrue(none.path("keywords").get(0).path("topicId").isNull());
+        assertEquals(List.of("none"),values(none.path("keywords").get(0).path("homePath"),"id"));assertTrue(none.path("edges").isEmpty());
         assertTrue(none.path("topics").isEmpty());
         call("GET","/api/graph/topics/"+network,null,otherBearer).andExpect(status().isNotFound());
         call("GET","/api/graph/topics/"+UUID.randomUUID(),null).andExpect(status().isNotFound());
@@ -152,14 +171,14 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
 
     /** 라벨 앞 "+"는 이해함으로 들어온(origin=generated) 개념을 뜻한다. relations는 라벨 쌍 사이의 관계다. */
     void analyze(UUID requested,Map<UUID,List<String>> keywords,List<List<String>> relations) {
-        work.submit(userId,requested);Work job=work.claim();var items=new ArrayList<JsonNode>();var conceptIds=new HashMap<String,String>();var snapshots=new HashMap<String,JsonNode>();
+        work.submit(userId,requested);Work job=work.claim();var items=new ArrayList<JsonNode>();var conceptIds=new HashMap<String,String>();var snapshots=new HashMap<String,JsonNode>();var docs=new HashMap<String,JsonNode>();
         for(JsonNode doc:job.documents()) {
             int index=0;
             for(String raw:keywords.getOrDefault(UUID.fromString(doc.path("noteId").asString()),List.of())) {
                 boolean generated=raw.startsWith("+");String label=generated?raw.substring(1):raw;String id=UUID.randomUUID().toString();
                 ObjectNode item=mapper.createObjectNode();item.put("id",UUID.randomUUID().toString());item.set("snapshotId",doc.path("snapshotId"));item.put("kind","concept");item.put("ref","c"+index++);
                 ObjectNode value=item.putObject("value");value.put("id",id).put("label",label).putArray("mentions");if(generated) value.put("origin","generated");
-                items.add(item);conceptIds.putIfAbsent(label.strip(),id);snapshots.putIfAbsent(label.strip(),doc.path("snapshotId"));
+                items.add(item);conceptIds.putIfAbsent(label.strip(),id);snapshots.putIfAbsent(label.strip(),doc.path("snapshotId"));docs.putIfAbsent(label.strip(),doc);
             }
         }
         int index=0;
@@ -167,7 +186,10 @@ class TopicGraphIntegrationTest extends ApiIntegrationSupport {
             ObjectNode item=mapper.createObjectNode();item.put("id",UUID.randomUUID().toString());item.set("snapshotId",snapshots.get(pair.get(0)));item.put("kind","relation");item.put("ref","r"+index++);
             ObjectNode value=item.putObject("value");value.put("id",UUID.randomUUID().toString());
             value.putObject("source").put("id",conceptIds.get(pair.get(0))).put("label",pair.get(0));value.putObject("target").put("id",conceptIds.get(pair.get(1))).put("label",pair.get(1));
-            value.putObject("type").put("code","causes").put("label","원인");value.put("origin","extracted");value.put("status","active");value.put("asHypothesis",false);value.putArray("evidence");
+            value.putObject("type").put("code","causes").put("label","원인");value.put("origin","extracted");value.put("status","active");value.put("asHypothesis",false);
+            JsonNode doc=docs.get(pair.get(0));String body=doc.path("body").asString();int start=index-1<body.length()?index-1:0;
+            ObjectNode span=value.putArray("evidence").addObject().put("id",UUID.randomUUID().toString());span.set("noteId",doc.path("noteId"));span.set("noteTitle",doc.path("title"));span.set("noteVersion",doc.path("noteVersion"));
+            span.put("startOffset",start).put("endOffset",start+1).put("quote",body.substring(start,start+1)).put("status","valid");
             items.add(item);
         }
         work.complete(job,new PipelineOutput(List.of(),items,List.of()));
