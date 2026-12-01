@@ -16,7 +16,7 @@ import com.example.capstone.mcp.config.McpProperties;
 
 /**
  * 사용자별 MCP 도구 호출 제한(설계안 2.6). 단일 BE 인스턴스라 메모리 안의 이동 창으로 센다.
- * 재시작하면 카운터가 비워진다. 제한에 걸린 호출은 세지 않는다.
+ * 재시작하면 카운터가 비워진다. 제한에 걸린 호출은 세지 않는다. 한도가 0 이하인 묶음은 제한하지 않는다.
  */
 @Component
 @ConditionalOnBooleanProperty("capstone.mcp.enabled")
@@ -53,6 +53,9 @@ public class McpRateLimiter {
     public long acquire(UUID user, String tool, boolean readOnly) {
         Group group = group(tool, readOnly);
         Window window = windows.get(group);
+        if (window.limit() <= 0) {
+            return 0;
+        }
         Deque<Instant> times = calls.computeIfAbsent(user + ":" + group, ignored -> new ArrayDeque<>());
         synchronized (times) {
             Instant now = clock.instant();

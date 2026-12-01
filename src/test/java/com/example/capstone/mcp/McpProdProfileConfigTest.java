@@ -22,5 +22,9 @@ class McpProdProfileConfigTest {
         assertThat(prod.getProperty("capstone.mcp.oauth.enabled")).isEqualTo("true");
         assertThat(prod.getProperty("capstone.mcp.oauth.public-url")).isEqualTo("https://capsnote.art");
         assertThat(prod.stringPropertyNames()).allMatch(name -> name.startsWith("capstone.mcp."));
+        for (String limit : new String[] {"read-per-minute", "write-per-minute", "move-per-minute",
+                "recommendation-per-ten-minutes"}) {
+            assertThat(prod.getProperty("capstone.mcp.rate-limits." + limit)).as(limit).isEqualTo("0");
+        }
     }
 }
