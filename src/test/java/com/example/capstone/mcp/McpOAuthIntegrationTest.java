@@ -249,7 +249,7 @@ class McpOAuthIntegrationTest extends McpIntegrationSupport {
         List<String> names = toolNames(rpc(access, "tools/list", Map.of()).path("result").path("tools"));
         assertThat(names).contains("list_topics", "search_notes", "get_note", "get_recommendations")
                 .doesNotContain("create_note", "update_note", "rename_note", "create_topic", "move_notes",
-                        "request_recommendations");
+                        "request_recommendations", "save_lecture_notes");
         JsonNode denied = callTool(access, "create_note", Map.of("title", "몰래"));
         assertThat(denied.path("isError").asBoolean()).isTrue();
         assertThat(denied.path("structuredContent").path("error").path("code").asString()).isEqualTo("FORBIDDEN");

@@ -29,7 +29,8 @@ class McpWriteSwitchOffIntegrationTest extends McpIntegrationSupport {
         JsonNode tools = rpc(bearer, "tools/list", Map.of()).path("result").path("tools");
         assertThat(tools.toString()).contains("list_topics", "search_notes", "get_note", "get_recommendations")
                 .doesNotContain("create_note", "update_note", "rename_note", "create_topic", "move_notes",
-                        "request_recommendations");
+                        "request_recommendations", "save_lecture_notes");
+        assertThat(rpc(bearer, "prompts/list", Map.of()).path("result").path("prompts")).isEmpty();
 
         JsonNode response = rpc(bearer, "tools/call", Map.of("name", "create_note", "arguments", Map.of("title", "몰래 저장")));
         assertThat(response.path("error").path("code").asInt()).isEqualTo(-32602);
