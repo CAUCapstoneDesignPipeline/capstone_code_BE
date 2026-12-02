@@ -46,14 +46,17 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     void 기본값은_꺼짐이고_연결_조회는_404다() throws Exception {
         call("GET", "/api/features", null).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.graphV2Enabled").value(false));
+                .andExpect(jsonPath("$.graphV2Enabled").value(false))
+                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false));
         call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("NOT_FOUND"))
                 .andExpect(jsonPath("$.error.message").value("사용할 수 없는 기능입니다."));
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(1, list.path("features").size());
+        assertEquals(2, list.path("features").size());
+        assertEquals("graph_v2_starfield", list.path("features").get(1).path("key").asString());
+        assertFalse(list.path("features").get(1).path("enabled").asBoolean(true));
         JsonNode flag = list.path("features").get(0);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
@@ -85,6 +88,23 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("PUT", FLAG, "{\"enabled\":false}", developer).andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
         call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2Enabled").value(false));
         call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 별_무리_플래그는_v2와_따로_켜고_끈다() throws Exception {
+        String starfield = "/api/developer/features/graph_v2_starfield";
+        call("PUT", starfield, "{\"enabled\":true}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value("graph_v2_starfield")).andExpect(jsonPath("$.enabled").value(true));
+        call("GET", "/api/features", null, otherBearer).andExpect(jsonPath("$.graphV2Enabled").value(false))
+                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(true));
+        // 별 무리만 켜서는 연결 조회가 열리지 않는다
+        call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+
+        call("PUT", FLAG, "{\"enabled\":true}", developer).andExpect(status().isOk());
+        call("PUT", starfield, "{\"enabled\":false}", developer).andExpect(status().isOk());
+        call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2Enabled").value(true))
+                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false));
+        call("GET", "/api/graph/bridges", null).andExpect(status().isOk());
     }
 
     @Test
