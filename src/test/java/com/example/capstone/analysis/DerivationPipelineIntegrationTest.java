@@ -62,12 +62,21 @@ class DerivationPipelineIntegrationTest extends ApiIntegrationSupport {
         assertTrue(server.requests.stream().filter(r->r.has("knownSubjects")).anyMatch(r->!r.path("knownSubjects").isEmpty()));
         assertTrue(server.requests.stream().filter(r->r.has("facts")).allMatch(r->r.path("facts").size()==16));
     }
-    @Test void versionAndKnownSubjectsChangeMissCacheWithoutReusingGeneratedConclusions() throws Exception {
-        UUID primary=note("알고리즘",null,body(0));note("구현",null,body(1));execute(primary);assertEquals(2,factsCalls());
+    @Test void editingOneNoteReextractsOnlyThatNoteWithTheStoredKeys() throws Exception {
+        UUID primary=note("알고리즘",null,body(0));UUID other=note("구현",null,body(1));execute(primary);assertEquals(2,factsCalls());
         server.mode="known-change";call("PUT","/api/notes/"+primary,mapper.writeValueAsString(java.util.Map.of("title","알고리즘","body",body(0)+"추가 원문","version",0))).andExpect(status().isOk());
-        execute(primary);assertEquals(4,factsCalls());
+        UUID job=execute(primary);assertEquals(3,factsCalls());
+        // 바뀐 노트만 다시 뽑고, 그 요청에는 바뀌지 않은 노트에 저장된 key를 넘긴다.
+        var last=server.requests.stream().filter(r->r.has("knownSubjects")).reduce((a,b)->b).orElseThrow();
+        assertEquals(primary.toString(),last.path("note").path("noteId").asString());assertFalse(last.path("knownSubjects").isEmpty());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_fact f join analysis_snapshot s on s.id=f.snapshot_id where f.job_id=? and s.original_note_id=? and f.provenance->>'cacheHit'<>'true'",Integer.class,job,other));
         assertEquals(0,jdbc.queryForObject("select count(*) from analysis_fact where user_id=? and value->>'origin' not in ('extracted','manual')",Integer.class,userId));
-        assertTrue(server.requests.stream().filter(r->r.has("knownSubjects")).anyMatch(r->r.path("knownSubjects").toString().contains("changed_subject")));
+    }
+    @Test void analyzingAnotherNoteReusesFactsOfUnchangedNotes() throws Exception {
+        UUID primary=note("알고리즘",null,body(0));UUID other=note("구현",null,body(1));execute(primary);assertEquals(2,factsCalls());
+        // 분석하는 노트가 바뀌어도(넘기는 key 목록이 달라져도) 원문이 같으면 사실을 다시 뽑지 않는다.
+        UUID job=execute(other);assertEquals(2,factsCalls());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_fact where job_id=? and provenance->>'cacheHit'<>'true'",Integer.class,job));
     }
     @Test void missingKnownRejectedAndUncheckedStatesPreserveHistoryWithoutFalseRecommendation() throws Exception {
         UUID primary=note("알고리즘",null,body(0));note("구현",null,body(1));
