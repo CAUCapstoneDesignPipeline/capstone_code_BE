@@ -13,6 +13,7 @@ import jakarta.persistence.Table;
 public class FeatureFlag {
     public static final String GRAPH_V2 = "graph_v2";
     public static final String GRAPH_V2_STARFIELD = "graph_v2_starfield";
+    public static final String GRAPH_V2_SAND = "graph_v2_sand";
 
     @Id
     @Column(name = "key", columnDefinition = "text")

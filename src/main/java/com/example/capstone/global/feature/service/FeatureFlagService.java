@@ -47,7 +47,10 @@ public class FeatureFlagService {
 
     @Transactional(readOnly = true)
     public FeaturesResponse features() {
-        return new FeaturesResponse(enabled(FeatureFlag.GRAPH_V2), enabled(FeatureFlag.GRAPH_V2_STARFIELD));
+        return new FeaturesResponse(
+                enabled(FeatureFlag.GRAPH_V2),
+                enabled(FeatureFlag.GRAPH_V2_STARFIELD),
+                enabled(FeatureFlag.GRAPH_V2_SAND));
     }
 
     @Transactional(readOnly = true)

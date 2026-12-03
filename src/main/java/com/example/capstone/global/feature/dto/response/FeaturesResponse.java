@@ -8,5 +8,8 @@ public record FeaturesResponse(
         boolean graphV2Enabled,
         @Schema(description = "전체 그래프 v2의 다크 모드 3D 별 무리 배경(기능 플래그 graph_v2_starfield). graph_v2와 따로 켜고 끈다. 기본 false",
                 requiredMode = Schema.RequiredMode.REQUIRED)
-        boolean graphV2StarfieldEnabled) {
+        boolean graphV2StarfieldEnabled,
+        @Schema(description = "전체 그래프 v2의 라이트 모드 모래알 배경(기능 플래그 graph_v2_sand). graph_v2·graph_v2_starfield와 따로 켜고 끈다. 기본 false",
+                requiredMode = Schema.RequiredMode.REQUIRED)
+        boolean graphV2SandEnabled) {
 }
