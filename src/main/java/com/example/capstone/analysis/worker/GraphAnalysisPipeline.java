@@ -36,10 +36,24 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
     @Override public Set<String> requiredProfiles() { return configuration.requiredProfiles(); }
     @Override public PipelineOutput run(Work work) {
         var documents=new LinkedHashMap<String,JsonNode>();for(var doc:work.documents()) documents.put(doc.path("noteId").asString(),doc);
+        // 계산 사실 도출은 그래프 결과를 쓰지 않으므로 처음부터 함께 돌린다. 그래프 쪽이 실패해도 끝날 때까지 기다린 뒤 그 실패를 던진다.
+        var calculation=Concurrent.start(()->derivations.run(work));
+        PipelineOutput graphOutput;
+        try { graphOutput=graph(work,documents); }
+        catch(RuntimeException failure) { try { Concurrent.join(calculation); } catch(RuntimeException ignored) { /* 그래프 실패를 우선한다. */ } throw failure; }
+        var calculated=Concurrent.join(calculation);var all=new ArrayList<>(graphOutput.results());all.addAll(calculated.results());
+        return new PipelineOutput(calculated.facts(),graphOutput.graphItems(),all);
+    }
+    private PipelineOutput graph(Work work,LinkedHashMap<String,JsonNode> documents) {
         var extracted=new LinkedHashMap<String,JsonNode>();var concepts=new ArrayList<Concept>();var canonical=new Canonical();
-        for(var doc:documents.values()) {
+        var docs=List.copyOf(documents.values());
+        // 노트마다의 추출은 서로 독립이라 동시에 보내고, 결과는 노트 순서대로 쓴다.
+        var responses=Concurrent.all(docs.stream().map(doc->(java.util.concurrent.Callable<JsonNode>)()->{
             ObjectNode request=request(work,doc,AiOperation.EXTRACT);request.set("note",wireDocument(doc));request.set("policy",configuration.policy());
-            JsonNode response=call(work,"extract:"+doc.path("noteId").asString(),AiOperation.EXTRACT,request);extracted.put(doc.path("noteId").asString(),response);
+            return call(work,"extract:"+doc.path("noteId").asString(),AiOperation.EXTRACT,request);
+        }).toList());
+        for(int position=0;position<docs.size();position++) {
+            JsonNode doc=docs.get(position),response=responses.get(position);extracted.put(doc.path("noteId").asString(),response);
             for(var concept:response.path("concepts")) {
                 String id=id("concept:"+work.userId()+":"+doc.path("noteId")+":"+doc.path("noteVersion")+":"+doc.path("inputRevision")+":"+doc.path("bodySha256")+":"+configuration.fingerprint()+":"+concept.path("ref").asString());
                 concepts.add(new Concept(id,doc,concept));canonical.add(id);
@@ -55,8 +69,7 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
         List<JsonNode> results=paths(work,documents,extracted,concepts,canonical,accepted,acceptedStates);
         List<JsonNode> graph=graphItems(work,documents,extracted,concepts,canonical);
         graph.addAll(acceptedItems(work,documents,accepted,acceptedStates));
-        var calculation=derivations.run(work);var all=new ArrayList<>(results);all.addAll(calculation.results());
-        return new PipelineOutput(calculation.facts(),graph,all);
+        return new PipelineOutput(List.of(),graph,results);
     }
     private void merge(Work work,List<Concept> concepts,Canonical canonical) {
         // 문서별 순환 선택으로 병합 검색량만 제한하고 추출 그래프는 전부 보존한다.

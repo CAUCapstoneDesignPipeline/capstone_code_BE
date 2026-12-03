@@ -112,7 +112,12 @@ public final class AiHttpClient {
     }
     private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,boolean limited) {
         if (!configured()) throw configuration();
-        if (limited && !permits.tryAcquire()) throw new AiCallException(AiCallException.Reason.UNAVAILABLE);
+        // 한 작업이 여러 호출을 동시에 보내므로 자리가 빌 때까지 마감 안에서 기다린다. 마감까지 자리가 없으면 UNAVAILABLE이다.
+        if (limited) {
+            long wait = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
+            try { if (!permits.tryAcquire(wait, TimeUnit.MILLISECONDS)) throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+        }
         long started = System.nanoTime();
         try {
             AiCallException last = new AiCallException(AiCallException.Reason.UNAVAILABLE);

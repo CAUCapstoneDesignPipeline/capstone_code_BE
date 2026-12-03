@@ -117,10 +117,29 @@ class AiHttpClientTest {
             // 분석 호출이 유일한 자리를 쓰는 동안에도 readiness는 AI에 물을 수 있다.
             server.enqueue(new ScriptedAiServer.Reply(200, "{\"status\":\"ready\",\"schemaVersion\":\"1.0\",\"profileVersions\":[\"facts-llm-3\"]}", Map.of()));
             single.ready(Set.of("facts-llm-3"));
-            // 자리는 여전히 분석 호출 하나로 제한된다.
+            // 자리는 여전히 분석 호출 하나로 제한된다. 마감까지 자리가 나지 않으면 UNAVAILABLE이다.
             assertEquals(AiCallException.Reason.UNAVAILABLE, assertThrows(AiCallException.class,
-                    () -> single.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5))).reason());
+                    () -> single.call(AiOperation.FACTS, f.path("request"), Instant.now().plusMillis(300))).reason());
             held.release(); assertEquals(f.path("response"), call.get(5, java.util.concurrent.TimeUnit.SECONDS).body());
+        }
+    }
+    @Test void callsWaitForAFreeSlotWithinTheirDeadline() throws Exception {
+        var f = fixture();
+        try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT);
+             var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var env = new MockEnvironment(); env.setActiveProfiles("test");
+            var single = new AiHttpClient(new AiClientProperties(server.baseUri().toString(), TOKEN, null,
+                    Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(5), 1, 1, Duration.ZERO), mapper, schemas, validator, env);
+            var held = ScriptedAiServer.Reply.gated(200, f.path("response").toString()); server.enqueue(held);
+            var first = executor.submit(() -> single.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)));
+            server.takeRequest(Duration.ofSeconds(2));
+            var next = ScriptedAiServer.Reply.gated(200, f.path("response").toString()); next.release(); server.enqueue(next);
+            // 한 작업이 동시에 보낸 두 번째 호출은 실패하지 않고 첫 호출이 자리를 내줄 때까지 기다린다.
+            var second = executor.submit(() -> single.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)));
+            Thread.sleep(200); assertFalse(second.isDone());
+            held.release();
+            assertEquals(f.path("response"), first.get(5, java.util.concurrent.TimeUnit.SECONDS).body());
+            assertEquals(f.path("response"), second.get(5, java.util.concurrent.TimeUnit.SECONDS).body());
         }
     }
     @Test void deadlineCoversResponseBodyAndMalformedSuccessNeverRetries() throws Exception {
