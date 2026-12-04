@@ -54,7 +54,7 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
     }
     @Autowired AnalysisWorker worker;
     @Autowired AnalysisWorkService work;
-    @BeforeEach void reset() { action.set(w->EMPTY);jdbc.update("update note set analysis_rerequested=false where analysis_rerequested"); }
+    @BeforeEach void reset() { action.set(w->EMPTY);server.clearRequests();jdbc.update("update note set analysis_rerequested=false where analysis_rerequested"); }
 
     @Test void saveRequestPollShowsAtMostFiveCardsAnchoredToRequestedNote() throws Exception {
         UUID a=note("재시도 정책",null,"클라이언트는 응답 시간이 초과되면 요청을 재전송한다."),b=note("멱등성",null,"멱등한 연산은 여러 번 실행해도 결과가 같다."),c=note("인덱스",null,"인덱스는 조회를 빠르게 한다.");
@@ -102,7 +102,7 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         assertEquals(409,call("POST","/api/recommendations/"+understood+"/feedback","{\"action\":\"known\"}").andReturn().getResponse().getStatus());
         assertEquals("accepted",reviewStatus(understood));assertEquals(1,events(understood));
         call("POST","/api/recommendations/"+known+"/feedback","{\"action\":\"known\"}").andExpect(status().isNoContent());assertEquals("accepted",reviewStatus(known));
-        assertEquals("already_known",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.recommendation_id=?",String.class,UUID.fromString(known)));
+        assertEquals("already_known",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,UUID.fromString(known)));
         call("POST","/api/recommendations/"+confused+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
         assertEquals("unreviewed",reviewStatus(confused));assertEquals(0,events(confused));
         call("POST","/api/recommendations/"+confused+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
@@ -148,7 +148,7 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         assertEquals("AI_UNAVAILABLE",error.path("error").path("code").asString());
         assertEquals(0,jdbc.queryForObject("select count(*) from analysis_job where note_id=?",Integer.class,a));
     }
-    @Test void reanalysisKeepsCardIdAndRaisesRevisionOnlyWhenContentChanges() throws Exception {
+    @Test void reanalysisKeepsCardIdForSameConclusionAndMovesToNewClaimWhenItChanges() throws Exception {
         UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
         List<String> path=List.of("재시도","멱등성","중복 방지");
         JsonNode first=run(a,w->List.of(result(w,List.of(a,b),"결론",false,path),result(w,List.of(a,b),"다른 경로",false,List.of("재시도","캐시","중복 방지"))));
@@ -157,7 +157,10 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         JsonNode same=run(a,w->List.of(result(w,List.of(a,b),"결론",false,List.of(" 재시도","멱등성 ","중복  방지"))));
         assertEquals(id,same.get(0).path("id").asString());assertEquals(1,same.get(0).path("revision").asInt());assertEquals("current",same.get(0).path("freshness").asString());
         JsonNode changed=run(a,w->List.of(result(w,List.of(a,b),"바뀐 결론",false,path)));
-        assertEquals(id,changed.get(0).path("id").asString());assertEquals(2,changed.get(0).path("revision").asInt());assertEquals("바뀐 결론",changed.get(0).path("conclusion").asString());
+        // 같은 지문이 다른 결론으로 오면 새 주장(새 id)이 되고, 옛 결론은 다른 카드로 되살아나지 않는다. revision은 지문의 것을 이어 간다
+        JsonNode revised=changed.valueStream().filter(c->c.path("conclusion").asString().equals("바뀐 결론")).findFirst().orElseThrow();
+        assertNotEquals(id,revised.path("id").asString());assertEquals(2,revised.path("revision").asInt());
+        assertEquals(2,changed.size());assertTrue(changed.valueStream().noneMatch(c->c.path("conclusion").asString().equals("결론")));
     }
     @Test void knownFingerprintIsNotRecommendedAgain() throws Exception {
         UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
@@ -178,7 +181,7 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("남는 결론","빠진 결론"),conclusions(latest));
         assertEquals(List.of("남는 결론","빠진 결론"),conclusions(json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations")));
         JsonNode dropped0=null,kept0=null;for(JsonNode card:latest) { assertEquals("current",card.path("freshness").asString());if(card.path("conclusion").asString().equals("빠진 결론")) dropped0=card;else kept0=card; }
-        assertEquals("stale",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=?",String.class,UUID.fromString(dropped0.path("id").asString())));
+        assertEquals("stale",jdbc.queryForObject("select freshness from analysis_result where claim_id=?",String.class,UUID.fromString(dropped0.path("id").asString())));
         call("POST","/api/recommendations/"+dropped0.path("id").asString()+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
 
         // 근거 문장이 사라지면 답 대기 추천은 조용히 빠지고, 답하면 409로 기록하지 않는다.
@@ -189,12 +192,12 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
             JsonNode error=json(call("POST","/api/recommendations/"+kept0.path("id").asString()+"/feedback","{\"action\":\""+answer+"\"}").andExpect(status().isConflict()));
             assertEquals("RECOMMENDATION_STALE",error.path("error").path("code").asString());assertEquals("evidence_lost",error.path("error").path("details").path("freshness").asString());
         }
-        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.recommendation_id=?",Integer.class,UUID.fromString(kept0.path("id").asString())));
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.claim_id=?",Integer.class,UUID.fromString(kept0.path("id").asString())));
         assertEquals("unreviewed",reviewStatus(kept0.path("id").asString()));
 
         // 문장을 되돌리면 다시 카드로 나오고 답할 수 있다. 저장된 freshness가 evidence_lost여도 지금 본문으로 정한다.
         call("PUT","/api/notes/"+a,"{\"title\":\"a\",\"body\":\"남길 문장이다. 지울 문장이다.\",\"version\":1}").andExpect(status().isOk());
-        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=? order by created_at desc limit 1",String.class,UUID.fromString(kept0.path("id").asString())));
+        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where claim_id=? order by created_at desc limit 1",String.class,UUID.fromString(kept0.path("id").asString())));
         assertEquals(List.of("남는 결론","빠진 결론"),conclusions(json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations")));
         call("POST","/api/recommendations/"+kept0.path("id").asString()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
     }
@@ -242,6 +245,57 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         call("POST","/api/recommendations/"+item.path("id").asString()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
         assertTrue(json(call("GET","/api/recommendations",null)).path("recommendations").isEmpty());
     }
+    @Test void sameNotePairAndConclusionIsOneClaimAndOneAnswerCoversItsFingerprints() throws Exception {
+        UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
+        // 경로가 달라 지문은 셋이지만 노트 쌍과 결론(공백·대소문자만 다름)이 같아 주장은 하나다
+        JsonNode cards=run(a,w->List.of(result(w,List.of(a,b),"Hash table로 검색을 구현한다.",false,List.of("가","나")),
+                result(w,List.of(a,b),"  hash  Table로 검색을 구현한다. ",false,List.of("가","다")),
+                result(w,List.of(a,b),"다른 결론이다.",false,List.of("가","라"))));
+        assertEquals(3,jdbc.queryForObject("select count(distinct recommendation_id) from analysis_result where user_id=?",Integer.class,userId));
+        assertEquals(2,cards.size());
+        String claim=cards.valueStream().filter(c->!c.path("conclusion").asString().equals("다른 결론이다.")).findFirst().orElseThrow().path("id").asString();
+        assertEquals(2,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        call("POST","/api/recommendations/"+claim+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
+        // 같은 주장의 새 결과가 다른 경로(새 지문)로 나와도 카드로 올리지 않는다
+        JsonNode again=run(a,w->List.of(result(w,List.of(a,b),"HASH TABLE로 검색을 구현한다.",false,List.of("가","마"))));
+        assertEquals(List.of("다른 결론이다."),conclusions(again));
+        // 같은 주장에 다른 최종 답은 409다. 예전 지문 id로 보내도 같은 주장의 답으로 본다
+        String fingerprint=jdbc.queryForObject("select recommendation_id::text from analysis_result where claim_id=? order by created_at limit 1",String.class,UUID.fromString(claim));
+        assertEquals(409,call("POST","/api/recommendations/"+fingerprint+"/feedback","{\"action\":\"known\"}").andReturn().getResponse().getStatus());
+        call("POST","/api/recommendations/"+fingerprint+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
+    }
+    @Test void resultsWithoutPathKeepOneFingerprintAcrossReanalysis() throws Exception {
+        UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다."),c=note("c",null,"세 번째 노트 문장이다.");
+        // 경로 없는 결과의 identity는 실행마다 다르다(여기서는 결과 id로 만든다). 지문은 주장 키로 만들어 같게 남는다
+        String first=run(a,w->List.of(result(w,List.of(a,b),"경로 없는 결론",false,List.of()))).get(0).path("id").asString();
+        String second=run(b,w->List.of(result(w,List.of(a,b),"경로 없는 결론",false,List.of()))).get(0).path("id").asString();
+        assertEquals(first,second);
+        assertEquals(1,jdbc.queryForObject("select count(distinct recommendation_id) from analysis_result where user_id=?",Integer.class,userId));
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where user_id=?",Integer.class,userId));
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+    }
+    @Test void claimKeyInJavaMatchesTheMigrationFunction() throws Exception {
+        UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
+        // 탭·여러 칸 공백, 앞뒤 공백, ASCII 대문자, 비ASCII 대문자(É), 분해형 한글(ᄀ+ᅡ)
+        String conclusion=" \tHash  Table로\nÉTUDE \u1100\u1161 검색 ";
+        run(a,w->List.of(result(w,List.of(a,b),conclusion,false,List.of("가"))));
+        var row=jdbc.queryForMap("select claim_sha256,recommendation_claim_sha256(id) recomputed,claim_id::text claim_id from analysis_result where user_id=?",userId);
+        assertEquals(row.get("claim_sha256"),row.get("recomputed"));
+        assertEquals(com.example.capstone.analysis.repository.AnalysisResultRepository.claimId((String)row.get("claim_sha256")).toString(),row.get("claim_id"));
+        assertEquals(row.get("claim_sha256"),com.example.capstone.analysis.repository.AnalysisResultRepository.claimSha256(userId,new java.util.TreeSet<>(List.of(a.toString(),b.toString())),"hash table로 ÉTUDE 가 검색"));
+    }
+    @Test void mixedAnswersOnOneClaimFollowTheFirstFinalAnswer() throws Exception {
+        UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
+        run(a,w->List.of(result(w,List.of(a,b),"같은 결론",false,List.of("가")),result(w,List.of(a,b),"같은 결론",false,List.of("나"))));
+        // 주장으로 묶기 전에 지문마다 따로 받은 답: 먼저 이해함, 나중에 알고 있던 내용
+        List<UUID> results=jdbc.queryForList("select id from analysis_result where user_id=? order by recommendation_id",UUID.class,userId);
+        jdbc.update("insert into recommendation_feedback(id,user_id,result_id,action,created_at) values(?,?,?,'understood',now()-interval '1 minute')",UUID.randomUUID(),userId,results.get(0));
+        jdbc.update("insert into recommendation_feedback(id,user_id,result_id,action) values(?,?,?,'known')",UUID.randomUUID(),userId,results.get(1));
+        String claim=jdbc.queryForObject("select claim_id::text from analysis_result where id=?",String.class,results.get(0));
+        assertTrue(json(call("GET","/api/recommendations",null)).path("recommendations").isEmpty());
+        call("POST","/api/recommendations/"+claim+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
+        assertEquals(409,call("POST","/api/recommendations/"+claim+"/feedback","{\"action\":\"known\"}").andReturn().getResponse().getStatus());
+    }
     @Test void migrationMovesOnlyKnownFeedbackRejectionsToAccepted() throws Exception {
         UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
         JsonNode cards=run(a,w->List.of(result(w,List.of(a,b),"알던 결론",false),result(w,List.of(a,b),"틀린 결론",false)));
@@ -249,7 +303,7 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         String wrong=cards.get(0).path("id").asString().equals(known)?cards.get(1).path("id").asString():cards.get(0).path("id").asString();
         // V17 전에는 알고 있던 내용을 거절 검토(reject, already_known)로 남겼다. 그 기록과, 다른 이유로 거절한 결과 하나를 만든다.
         reject(known,"already_known","recommendation-feedback:"+known+":known");
-        jdbc.update("insert into recommendation_feedback(id,user_id,result_id,action) select ?,user_id,id,'known' from analysis_result where recommendation_id=?",UUID.randomUUID(),UUID.fromString(known));
+        jdbc.update("insert into recommendation_feedback(id,user_id,result_id,action) select ?,user_id,id,'known' from analysis_result where claim_id=?",UUID.randomUUID(),UUID.fromString(known));
         reject(wrong,"wrong","developer-review:"+wrong);
         assertEquals("rejected",reviewStatus(known));
         String sql=new String(getClass().getResourceAsStream("/db/migration/V17__recommendation_known_accepted.sql").readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
@@ -259,9 +313,9 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
     private void reject(String id,String reason,String key) {
         jdbc.update("""
             insert into analysis_review_event(id,user_id,result_id,revision,action,reason,learning,idempotency_key,request_sha256)
-            select ?,user_id,id,revision+1,'reject',?,?,?,? from analysis_result where recommendation_id=?""",
+            select ?,user_id,id,revision+1,'reject',?,?,?,? from analysis_result where claim_id=?""",
             UUID.randomUUID(),reason,"already_known".equals(reason)?"already_known":null,key,AiResponseValidator.hash(key),UUID.fromString(id));
-        jdbc.update("update analysis_result set review_status='rejected',revision=revision+1 where recommendation_id=?",UUID.fromString(id));
+        jdbc.update("update analysis_result set review_status='rejected',revision=revision+1 where claim_id=?",UUID.fromString(id));
     }
     private static List<String> conclusions(JsonNode cards) { return cards.valueStream().map(c->c.path("conclusion").asString()).sorted().toList(); }
     @Test void chatStreamsAnswerUsingCardAsBackgroundWithoutStoringConversation() throws Exception {
@@ -305,8 +359,8 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
     }
     private JsonNode request(UUID note) throws Exception { ready();return json(call("POST","/api/notes/"+note+"/recommendation-jobs",null).andExpect(status().isAccepted())); }
     private void ready() { server.enqueue(new ScriptedAiServer.Reply(200,"{\"status\":\"ready\",\"schemaVersion\":\"1.0\",\"profileVersions\":[\"fixture\"]}",Map.of())); }
-    private String reviewStatus(String id) { return jdbc.queryForObject("select review_status from analysis_result where recommendation_id=? order by created_at desc,id desc limit 1",String.class,UUID.fromString(id)); }
-    private int events(String id) { return jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.recommendation_id=?",Integer.class,UUID.fromString(id)); }
+    private String reviewStatus(String id) { return jdbc.queryForObject("select review_status from analysis_result where claim_id=? order by created_at desc,id desc limit 1",String.class,UUID.fromString(id)); }
+    private int events(String id) { return jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,UUID.fromString(id)); }
     private ObjectNode result(Work job,List<UUID> notes,String conclusion,boolean hypothesis) { return result(job,notes,conclusion,hypothesis,List.of("재시도","멱등성",conclusion)); }
     private ObjectNode result(Work job,List<UUID> notes,String conclusion,boolean hypothesis,List<String> labels) {
         ObjectNode r=mapper.createObjectNode();UUID id=UUID.randomUUID();r.put("id",id.toString());r.put("ref",id.toString());r.put("identitySha256",AiResponseValidator.hash(id.toString()));r.put("kind","graph");r.put("conclusion",conclusion);r.putArray("conditions");r.putArray("trace");
