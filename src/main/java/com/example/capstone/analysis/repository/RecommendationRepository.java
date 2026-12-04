@@ -55,14 +55,23 @@ public class RecommendationRepository {
         """;
     private static final String KEYWORDS="coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb)";
     private static final String EXTERNAL="(select jsonb_build_object('summary',k.summary,'sourceUrl',k.source_url) from recommendation_external_knowledge k where k.user_id=r.user_id and k.result_id=r.id and k.status='found')";
-    /** 근거 a는 가장 새 결과를 낸 작업이 요청한 노트, b는 다른 노트다. 근거 노트의 지금 주제(미분류나 지워진 노트는 null)를 함께 준다. */
+    /**
+     * 근거 a·b는 결과의 전제 근거 노트 두 개다. 가장 새 결과를 낸 작업의 요청 노트가 전제 근거면 그 노트를 a로 두고,
+     * 아니면 노트 id 순으로 첫 노트를 a로 둔다. 도출(DERIVE)은 작업의 모든 문서를 받으므로 요청 노트 없이 다른 두 노트 사이에서
+     * 나온 결과도 있다(#198). 근거 노트의 지금 주제(미분류나 지워진 노트는 null)를 함께 준다.
+     */
     private static final String SIDES="""
         ,'a',ea.v,'aTopicId',(select n.topic_id from note n where n.user_id=r.user_id and n.id=(ea.v->>'noteId')::uuid)
         ,'b',eb.v,'bTopicId',(select n.topic_id from note n where n.user_id=r.user_id and n.id=(eb.v->>'noteId')::uuid)
         """;
     private static final String SIDE_JOINS=" join analysis_job j on j.id=r.job_id and j.user_id=r.user_id"
-            +" cross join lateral(select "+EVIDENCE.formatted("s.original_note_id=j.note_id")+" v) ea"
-            +" cross join lateral(select "+EVIDENCE.formatted("s.original_note_id<>j.note_id")+" v) eb";
+            +"""
+             left join lateral(select s.original_note_id note from analysis_result_evidence e join analysis_snapshot s on s.id=e.snapshot_id and s.user_id=e.user_id
+               where e.result_id=r.id and e.user_id=r.user_id and (r.kind<>'derivation' or e.claim_ref='premise')
+               order by (s.original_note_id=j.note_id) desc,s.original_note_id limit 1) pa on true
+            """
+            +" left join lateral(select "+EVIDENCE.formatted("s.original_note_id=pa.note")+" v) ea on true"
+            +" left join lateral(select "+EVIDENCE.formatted("s.original_note_id<>pa.note")+" v) eb on true";
     private final AnalysisStore db;
     public RecommendationRepository(AnalysisStore db) { this.db=db; }
     public JsonNode job(UUID user,UUID job) { return db.one(JOB+" where j.id=:job and j.user_id=:user",Map.of("user",user,"job",job)); }
@@ -141,7 +150,7 @@ public class RecommendationRepository {
      *   <li>action은 {@link #ANSWERED}가 정한 답(understood·confused·known)이고 answeredAt은 그 답의 시각이다.</li>
      *   <li>같은 지문의 가장 새 결과(카드와 같은 자격 조건)를 하나 붙인다. 자격 있는 결과가 없으면 행이 없다.</li>
      *   <li>intact는 근거 문장이 모두 지금 본문에 있는지, aExists·bExists는 근거 노트가 지워지지 않았는지다.
-     *       근거 a·b와 노트의 지금 주제(aTopicId·bTopicId)는 {@link #open}과 같은 방식으로 고른다.</li>
+     *       근거 a·b와 노트의 지금 주제(aTopicId·bTopicId)는 {@link #open}과 같은 방식(전제 근거 노트 두 개)으로 고른다.</li>
      * </ul>
      * 모든 조인은 같은 user_id로 묶는다. 순서는 정하지 않는다(서비스가 센 뒤 정렬하고 자른다).
      */

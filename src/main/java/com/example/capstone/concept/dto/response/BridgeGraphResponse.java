@@ -39,8 +39,8 @@ public record BridgeGraphResponse(
             @Schema(description = "status를 정한 답의 시각 (understood·known은 최종 답, confused는 가장 최근 답)") Instant answeredAt,
             String conclusion,
             List<String> relatedKeywords,
-            @Schema(description = "가장 새 결과를 낸 작업이 요청한 노트의 근거") Side a,
-            @Schema(description = "다른 노트의 근거") Side b,
+            @Schema(description = "전제 근거 노트 하나. 가장 새 결과를 낸 작업의 요청 노트가 근거면 그 노트") Side a,
+            @Schema(description = "a와 다른 전제 근거 노트") Side b,
             @Schema(nullable = true, requiredMode = Schema.RequiredMode.REQUIRED) RecommendationResponse.ExternalKnowledge externalKnowledge,
             @Schema(description = "a.topic.id와 b.topic.id가 다르면 true") boolean crossTopic,
             @Schema(description = "근거 문장이 지금 노트 본문에 하나라도 없으면 true (근거 소실)") boolean evidenceLost) {

@@ -10,7 +10,7 @@ import com.example.capstone.concept.dto.response.BridgeGraphResponse.TopicRef;
 public record RecommendationListResponse(@Schema(requiredMode=Schema.RequiredMode.REQUIRED) List<Item> recommendations) {
     /**
      * 추천 카드(RecommendationResponse와 같은 필드) + 상태와 두 근거 노트의 최상위 주제.
-     * evidenceA는 가장 새 결과를 낸 작업이 요청한 노트의 근거다. 근거 문장이 모두 지금 본문에 있는 추천만 오므로 freshness는 항상 current다.
+     * evidenceA·evidenceB는 가장 새 결과의 전제 근거 노트 두 개이며, 그 결과를 낸 작업의 요청 노트가 근거면 그쪽이 evidenceA다. 근거 문장이 모두 지금 본문에 있는 추천만 오므로 freshness는 항상 current다.
      */
     public record Item(UUID id,@Schema(minimum="1") int revision,
             @Schema(allowableValues={"current"}) String freshness,

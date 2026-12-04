@@ -225,6 +225,23 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         call("POST","/api/recommendations/"+linked+"/feedback","{\"action\":\"known\"}").andExpect(status().isNoContent());
         assertEquals(List.of(confused),json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().map(i->i.path("id").asString()).toList());
     }
+    @Test void recommendationWhosePremisesSkipTheRequestedNoteIsStillListed() throws Exception {
+        // 도출은 작업의 모든 문서를 받으므로, a를 분석해도 전제가 b·c에서만 나온 결과가 생긴다(#198).
+        UUID a=note("요청",null,"요청한 노트의 문장이다."),b=note("둘째",null,"둘째 노트의 문장이다."),c=note("셋째",null,"셋째 노트의 문장이다.");
+        JsonNode fromA=run(a,w->List.of(result(w,List.of(b,c),"다른 두 노트의 결론",false)));
+        assertTrue(fromA.isEmpty());
+        JsonNode list=json(call("GET","/api/recommendations",null)).path("recommendations");
+        assertEquals(1,list.size());
+        JsonNode item=list.get(0);
+        assertEquals(java.util.Set.of(b.toString(),c.toString()),java.util.Set.of(item.path("evidenceA").path("noteId").asString(),item.path("evidenceB").path("noteId").asString()));
+        // 근거 노트 두 쪽 모두의 카드에 그 노트를 근거 A로 돌려 나온다
+        for(UUID side:List.of(b,c)) {
+            JsonNode cards=run(side,w->List.of());
+            assertEquals(1,cards.size());assertEquals(side.toString(),cards.get(0).path("evidenceA").path("noteId").asString());
+        }
+        call("POST","/api/recommendations/"+item.path("id").asString()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
+        assertTrue(json(call("GET","/api/recommendations",null)).path("recommendations").isEmpty());
+    }
     @Test void migrationMovesOnlyKnownFeedbackRejectionsToAccepted() throws Exception {
         UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
         JsonNode cards=run(a,w->List.of(result(w,List.of(a,b),"알던 결론",false),result(w,List.of(a,b),"틀린 결론",false)));
