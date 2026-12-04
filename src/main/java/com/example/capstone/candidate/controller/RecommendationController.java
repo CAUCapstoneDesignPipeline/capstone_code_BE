@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 import com.example.capstone.candidate.dto.request.RecommendationFeedbackRequest;
 import com.example.capstone.candidate.dto.response.RecommendationJobResponse;
+import com.example.capstone.candidate.dto.response.RecommendationListResponse;
 import com.example.capstone.candidate.service.RecommendationService;
 
 @RestController
@@ -30,12 +31,17 @@ public class RecommendationController {
     public ResponseEntity<RecommendationJobResponse> request(@AuthenticationPrincipal Jwt jwt,@PathVariable String noteId) {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(service.request(user(jwt),InsightController.uuid(noteId)));
     }
-    @Operation(summary="추천 작업 조회",description="pending이면 만드는 중, completed면 끝났습니다. completed의 outcome은 RECOMMENDED, NO_RECOMMENDATIONS, RECOMMENDATION_FAILED 중 하나입니다. 추천은 최대 5개입니다.")
+    @Operation(summary="추천 작업 조회",description="pending이면 만드는 중, completed면 끝났습니다. completed의 outcome은 RECOMMENDED, NO_RECOMMENDATIONS, RECOMMENDATION_FAILED 중 하나입니다. 추천은 그 노트가 근거인 답할 수 있는 추천이며 최대 5개입니다.")
     @GetMapping("/api/recommendation-jobs/{jobId}")
     public ResponseEntity<RecommendationJobResponse> get(@AuthenticationPrincipal Jwt jwt,@PathVariable String jobId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.get(user(jwt),InsightController.uuid(jobId)));
     }
-    @Operation(summary="추천 피드백",description="understood(이해함)는 시스템 그래프에 채택으로, known(알고 있던 내용)은 거절로 기록합니다. confused(이해가 안 됨)는 그래프에 반영하지 않습니다. 노트 본문은 바꾸지 않습니다.")
+    @Operation(summary="답할 수 있는 추천 목록",description="최종 답이 없고 근거 문장이 모두 지금 노트 본문에 있는 추천 전체입니다. status는 pending(답 대기) 또는 confused(이해가 안 됨만 남김)입니다. 사이드바의 노트별 개수와 \"발견\" 목록이 씁니다. 최대 500개입니다.")
+    @GetMapping("/api/recommendations")
+    public ResponseEntity<RecommendationListResponse> list(@AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.list(user(jwt)));
+    }
+    @Operation(summary="추천 피드백",description="understood(이해함)는 시스템 그래프에 채택(새로 이해함)으로, known(알고 있던 내용)은 채택(이미 알던 지식)으로 기록합니다. confused(이해가 안 됨)는 그래프에 반영하지 않습니다. 근거 문장이 지금 본문에 없으면 409 RECOMMENDATION_STALE입니다. 노트 본문은 바꾸지 않습니다.")
     @PostMapping("/api/recommendations/{recommendationId}/feedback")
     public ResponseEntity<Void> feedback(@AuthenticationPrincipal Jwt jwt,@PathVariable String recommendationId,@RequestBody(required=false) JsonNode body) {
         service.feedback(user(jwt),InsightController.uuid(recommendationId),RecommendationFeedbackRequest.parse(body));
