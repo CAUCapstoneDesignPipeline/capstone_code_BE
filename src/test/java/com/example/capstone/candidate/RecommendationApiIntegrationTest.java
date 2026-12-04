@@ -101,7 +101,8 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         call("POST","/api/recommendations/"+understood+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
         assertEquals(409,call("POST","/api/recommendations/"+understood+"/feedback","{\"action\":\"known\"}").andReturn().getResponse().getStatus());
         assertEquals("accepted",reviewStatus(understood));assertEquals(1,events(understood));
-        call("POST","/api/recommendations/"+known+"/feedback","{\"action\":\"known\"}").andExpect(status().isNoContent());assertEquals("rejected",reviewStatus(known));
+        call("POST","/api/recommendations/"+known+"/feedback","{\"action\":\"known\"}").andExpect(status().isNoContent());assertEquals("accepted",reviewStatus(known));
+        assertEquals("already_known",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.recommendation_id=?",String.class,UUID.fromString(known)));
         call("POST","/api/recommendations/"+confused+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
         assertEquals("unreviewed",reviewStatus(confused));assertEquals(0,events(confused));
         call("POST","/api/recommendations/"+confused+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
@@ -167,26 +168,85 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         JsonNode again=json(call("GET","/api/recommendation-jobs/"+job,null));
         assertTrue(again.path("recommendations").isEmpty());assertEquals("NO_RECOMMENDATIONS",again.path("outcome").asString());
     }
-    @Test void staleAndEvidenceLostCardsRejectEveryAnswerWithoutRecording() throws Exception {
+    @Test void cardMissingFromReanalysisStaysAnswerableWhileItsSentencesRemain() throws Exception {
         UUID a=note("a",null,"남길 문장이다. 지울 문장이다."),b=note("b",null,"다른 노트 문장이다.");
         List<String> kept=List.of("가","나","다"),dropped=List.of("가","라","다");
-        action.set(w->new PipelineOutput(List.of(),List.of(),List.of(result(w,List.of(a,b),"남는 결론",false,kept),result(w,List.of(a,b),"사라질 결론",false,dropped))));
+        action.set(w->new PipelineOutput(List.of(),List.of(),List.of(result(w,List.of(a,b),"남는 결론",false,kept),result(w,List.of(a,b),"빠진 결론",false,dropped))));
         String old=request(a).path("id").asString();ready();worker.runOne();
-        run(a,w->List.of(result(w,List.of(a,b),"남는 결론",false,kept)));
-        JsonNode cards=json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations");
-        JsonNode stale=null,current=null;for(JsonNode card:cards) if(card.path("conclusion").asString().equals("사라질 결론")) stale=card;else current=card;
-        assertEquals("stale",stale.path("freshness").asString());assertEquals("current",current.path("freshness").asString());
-        for(String answer:List.of("understood","known","confused")) {
-            JsonNode error=json(call("POST","/api/recommendations/"+stale.path("id").asString()+"/feedback","{\"action\":\""+answer+"\"}").andExpect(status().isConflict()));
-            assertEquals("RECOMMENDATION_STALE",error.path("error").path("code").asString());
-        }
-        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.recommendation_id=?",Integer.class,UUID.fromString(stale.path("id").asString())));
+        JsonNode latest=run(a,w->List.of(result(w,List.of(a,b),"남는 결론",false,kept)));
+        // 재분석에서 다시 나오지 않은 추천도 근거 문장이 본문에 있으면 새 작업과 옛 작업 모두에 current로 남는다.
+        assertEquals(List.of("남는 결론","빠진 결론"),conclusions(latest));
+        assertEquals(List.of("남는 결론","빠진 결론"),conclusions(json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations")));
+        JsonNode dropped0=null,kept0=null;for(JsonNode card:latest) { assertEquals("current",card.path("freshness").asString());if(card.path("conclusion").asString().equals("빠진 결론")) dropped0=card;else kept0=card; }
+        assertEquals("stale",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=?",String.class,UUID.fromString(dropped0.path("id").asString())));
+        call("POST","/api/recommendations/"+dropped0.path("id").asString()+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
+
+        // 근거 문장이 사라지면 답 대기 추천은 조용히 빠지고, 답하면 409로 기록하지 않는다.
         call("PUT","/api/notes/"+a,"{\"title\":\"a\",\"body\":\"남김 없이 바꾼 본문이다.\",\"version\":0}").andExpect(status().isOk());
-        JsonNode lost=json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations");
-        for(JsonNode card:lost) assertEquals("evidence_lost",card.path("freshness").asString());
-        assertEquals("RECOMMENDATION_STALE",json(call("POST","/api/recommendations/"+current.path("id").asString()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isConflict())).path("error").path("code").asString());
-        assertEquals("unreviewed",reviewStatus(current.path("id").asString()));
+        assertTrue(json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations").isEmpty());
+        assertTrue(json(call("GET","/api/recommendations",null)).path("recommendations").isEmpty());
+        for(String answer:List.of("understood","known","confused")) {
+            JsonNode error=json(call("POST","/api/recommendations/"+kept0.path("id").asString()+"/feedback","{\"action\":\""+answer+"\"}").andExpect(status().isConflict()));
+            assertEquals("RECOMMENDATION_STALE",error.path("error").path("code").asString());assertEquals("evidence_lost",error.path("error").path("details").path("freshness").asString());
+        }
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.recommendation_id=?",Integer.class,UUID.fromString(kept0.path("id").asString())));
+        assertEquals("unreviewed",reviewStatus(kept0.path("id").asString()));
+
+        // 문장을 되돌리면 다시 카드로 나오고 답할 수 있다. 저장된 freshness가 evidence_lost여도 지금 본문으로 정한다.
+        call("PUT","/api/notes/"+a,"{\"title\":\"a\",\"body\":\"남길 문장이다. 지울 문장이다.\",\"version\":1}").andExpect(status().isOk());
+        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=? order by created_at desc limit 1",String.class,UUID.fromString(kept0.path("id").asString())));
+        assertEquals(List.of("남는 결론","빠진 결론"),conclusions(json(call("GET","/api/recommendation-jobs/"+old,null)).path("recommendations")));
+        call("POST","/api/recommendations/"+kept0.path("id").asString()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
     }
+    @Test void bothEvidenceNotesShowTheCardAndListGivesStatusAndTopics() throws Exception {
+        UUID os=topic("운영체제");
+        UUID child=UUID.fromString(json(call("POST","/api/topics","{\"name\":\"메모리\",\"parentId\":\""+os+"\"}").andExpect(status().isCreated())).path("id").asString());
+        UUID a=note("페이징",child,"페이지 테이블은 가상 주소를 바꾼다."),b=note("메모",null,"주제 없이 적은 메모다."),c=note("다른",null,"다른 노트의 문장이다.");
+        JsonNode cards=run(a,w->List.of(result(w,List.of(a,b),"이어짐",false),result(w,List.of(a,c),"모름",false)));
+        String linked=cards.get(0).path("conclusion").asString().equals("이어짐")?cards.get(0).path("id").asString():cards.get(1).path("id").asString();
+        String confused=cards.get(0).path("id").asString().equals(linked)?cards.get(1).path("id").asString():cards.get(0).path("id").asString();
+        call("POST","/api/recommendations/"+confused+"/feedback","{\"action\":\"confused\"}").andExpect(status().isNoContent());
+
+        // b 노트의 작업은 추천을 내지 않았지만, b가 근거인 추천이 evidenceA=b로 돌려져 나온다.
+        JsonNode fromB=run(b,w->List.of());
+        assertEquals(1,fromB.size());assertEquals(linked,fromB.get(0).path("id").asString());
+        assertEquals(b.toString(),fromB.get(0).path("evidenceA").path("noteId").asString());assertEquals(a.toString(),fromB.get(0).path("evidenceB").path("noteId").asString());
+
+        JsonNode list=json(call("GET","/api/recommendations",null).andExpect(status().isOk()).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control","no-store"))).path("recommendations");
+        assertEquals(2,list.size());
+        JsonNode item=list.valueStream().filter(i->i.path("id").asString().equals(linked)).findFirst().orElseThrow();
+        assertEquals("pending",item.path("status").asString());assertEquals("current",item.path("freshness").asString());
+        assertEquals(a.toString(),item.path("evidenceA").path("noteId").asString());
+        assertEquals(os.toString(),item.path("topicA").path("id").asString());assertEquals("운영체제",item.path("topicA").path("name").asString());
+        assertEquals("none",item.path("topicB").path("id").asString());assertEquals("미분류",item.path("topicB").path("name").asString());
+        assertEquals("confused",list.valueStream().filter(i->i.path("id").asString().equals(confused)).findFirst().orElseThrow().path("status").asString());
+        assertTrue(json(call("GET","/api/recommendations",null,otherBearer)).path("recommendations").isEmpty());
+
+        call("POST","/api/recommendations/"+linked+"/feedback","{\"action\":\"known\"}").andExpect(status().isNoContent());
+        assertEquals(List.of(confused),json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().map(i->i.path("id").asString()).toList());
+    }
+    @Test void migrationMovesOnlyKnownFeedbackRejectionsToAccepted() throws Exception {
+        UUID a=note("a",null,"요청 노트 문장이다."),b=note("b",null,"다른 노트 문장이다.");
+        JsonNode cards=run(a,w->List.of(result(w,List.of(a,b),"알던 결론",false),result(w,List.of(a,b),"틀린 결론",false)));
+        String known=cards.get(0).path("conclusion").asString().equals("알던 결론")?cards.get(0).path("id").asString():cards.get(1).path("id").asString();
+        String wrong=cards.get(0).path("id").asString().equals(known)?cards.get(1).path("id").asString():cards.get(0).path("id").asString();
+        // V17 전에는 알고 있던 내용을 거절 검토(reject, already_known)로 남겼다. 그 기록과, 다른 이유로 거절한 결과 하나를 만든다.
+        reject(known,"already_known","recommendation-feedback:"+known+":known");
+        jdbc.update("insert into recommendation_feedback(id,user_id,result_id,action) select ?,user_id,id,'known' from analysis_result where recommendation_id=?",UUID.randomUUID(),UUID.fromString(known));
+        reject(wrong,"wrong","developer-review:"+wrong);
+        assertEquals("rejected",reviewStatus(known));
+        String sql=new String(getClass().getResourceAsStream("/db/migration/V17__recommendation_known_accepted.sql").readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        jdbc.execute(sql);
+        assertEquals("accepted",reviewStatus(known));assertEquals("rejected",reviewStatus(wrong));
+    }
+    private void reject(String id,String reason,String key) {
+        jdbc.update("""
+            insert into analysis_review_event(id,user_id,result_id,revision,action,reason,learning,idempotency_key,request_sha256)
+            select ?,user_id,id,revision+1,'reject',?,?,?,? from analysis_result where recommendation_id=?""",
+            UUID.randomUUID(),reason,"already_known".equals(reason)?"already_known":null,key,AiResponseValidator.hash(key),UUID.fromString(id));
+        jdbc.update("update analysis_result set review_status='rejected',revision=revision+1 where recommendation_id=?",UUID.fromString(id));
+    }
+    private static List<String> conclusions(JsonNode cards) { return cards.valueStream().map(c->c.path("conclusion").asString()).sorted().toList(); }
     @Test void chatStreamsAnswerUsingCardAsBackgroundWithoutStoringConversation() throws Exception {
         UUID a=note("재시도 정책",null,"클라이언트는 응답 시간이 초과되면 요청을 재전송한다."),b=note("멱등성",null,"멱등한 연산은 여러 번 실행해도 결과가 같다.");
         String card=run(a,w->List.of(result(w,List.of(a,b),"쓰기 요청을 멱등하게 설계해야 한다.",false))).get(0).path("id").asString();

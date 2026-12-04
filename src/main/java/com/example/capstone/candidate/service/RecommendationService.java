@@ -15,6 +15,9 @@ import com.example.capstone.analysis.service.AnalysisService;
 import com.example.capstone.candidate.dto.request.RecommendationFeedbackRequest;
 import com.example.capstone.candidate.dto.request.ReviewEventRequest;
 import com.example.capstone.candidate.dto.response.RecommendationJobResponse;
+import com.example.capstone.candidate.dto.response.RecommendationListResponse;
+import com.example.capstone.concept.service.TopicHierarchy;
+import com.example.capstone.topic.service.TopicService;
 import com.example.capstone.candidate.dto.response.RecommendationResponse;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
@@ -23,6 +26,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 /**
  * 추천 작업은 노트 분석 작업을 공개용 모양으로 투영한 것이다.
  * 대체된 작업은 같은 노트의 최신 작업을 따르고, 끝난 작업은 노트가 지워질 때까지 보관한다.
+ * 추천 하나는 지문이고, 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 본문에 있는지로 정한다({@link RecommendationRepository#open}).
  */
 @Service
 public class RecommendationService {
@@ -34,9 +38,10 @@ public class RecommendationService {
     private final AnalysisWorkRepository work;
     private final AnalysisReviewRepository reviews;
     private final AppUserRepository users;
+    private final TopicService topics;
     private final ObjectMapper mapper;
-    public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,ObjectMapper mapper) {
-        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.mapper=mapper;
+    public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper) {
+        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;
     }
     /** 같은 노트에 끝나지 않은 작업이 있으면 그 작업을 준다. AI가 꺼져 있으면 분석 요청과 같은 503 AI_UNAVAILABLE이다. */
     public RecommendationJobResponse request(UUID user,UUID note) { return get(user,analysis.request(user,note).id()); }
@@ -53,7 +58,8 @@ public class RecommendationService {
         return switch(state) {
             case "queued","running" -> response(job,"pending",null,List.of(),null);
             case "succeeded" -> {
-                List<RecommendationResponse> cards=repository.cards(user,UUID.fromString(effective.path("id").asString()),note,LIMIT).stream().map(this::card).toList();
+                // 이 작업이 낸 결과가 아니라, 끝난 시점에 이 노트가 근거인 답할 수 있는 추천을 준다(재분석에서 다시 나오지 않아도 근거가 남아 있으면 남는다).
+                List<RecommendationResponse> cards=forNote(user,note).stream().limit(LIMIT).map(RecommendationListResponse.Item::card).toList();
                 yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt"));
             }
             // 연속 대체 상한에 걸려 이어 실행하지 않은 작업은 결과 없이 끝난 것으로 본다.
@@ -61,10 +67,24 @@ public class RecommendationService {
             default -> response(job,"completed",FAILED,List.of(),instant(effective,"finishedAt"));
         };
     }
+    /** 사용자가 지금 답할 수 있는 추천 전체(사이드바의 노트별 개수와 "발견" 목록). 근거 노트의 주제는 최상위 주제로 올린다. */
+    @Transactional(readOnly=true)
+    public RecommendationListResponse list(UUID user) {
+        TopicHierarchy hierarchy=new TopicHierarchy(topics.list(user).topics());
+        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy)).toList());
+    }
+    /** 이 노트가 근거 a나 b인 답할 수 있는 추천. evidenceA가 이 노트가 되게 돌려 둔다. 주제는 채우지 않는다. */
+    private List<RecommendationListResponse.Item> forNote(UUID user,UUID note) {
+        return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null))
+                .map(item->note.equals(item.evidenceA().noteId())?item:new RecommendationListResponse.Item(item.id(),item.revision(),item.freshness(),item.evidenceB(),item.evidenceA(),
+                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt())).toList();
+    }
     /**
-     * understood는 채택 검토(새로 이해함)로, known은 거절 검토(이미 앎)로 기록한다. confused는 검토 없이 답만 기록하고,
+     * understood는 채택 검토(새로 이해함)로, known도 채택 검토(이미 알던 지식, learning=already_known)로 기록한다.
+     * known을 거절로 두면 자격 조건에서 빠져 그래프에 그릴 수 없다. confused는 검토 없이 답만 기록하고,
      * 주제 그래프가 이 기록을 읽어 경로 키워드를 "이해 안 됨"으로 표시한다(#156).
      * 같은 최종 답을 다시 보내면 204이고, 최종 답 뒤에 다른 답을 보내면 409다. confused 뒤에는 최종 답을 받을 수 있다.
+     * 근거 문장이 지금 본문에 하나라도 없으면 어떤 답도 기록하지 않고 409 RECOMMENDATION_STALE이다.
      */
     @Transactional
     public void feedback(UUID user,UUID id,RecommendationFeedbackRequest request) {
@@ -72,24 +92,25 @@ public class RecommendationService {
         JsonNode result=repository.lockResult(user,id);if(result==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천을 찾을 수 없습니다.");
         String answered=repository.finalAnswer(user,id),action=request.action();
         if(answered!=null) { if(answered.equals(action)) return;throw conflict("이미 답한 추천입니다."); }
-        // 근거 문장이 바뀌었거나 사라진 추천에는 어떤 답도 기록하지 않는다.
-        if(!"current".equals(result.path("freshness").asString()))
-            throw new ApiException(ErrorCode.RECOMMENDATION_STALE,"근거가 바뀐 추천에는 답할 수 없습니다.",java.util.Map.of("freshness",result.path("freshness").asString()));
+        // 근거 문장이 지금 본문에서 사라진 추천에는 어떤 답도 기록하지 않는다. 재분석으로 대체됐을 뿐(stale) 문장이 남아 있으면 답할 수 있다.
+        if(!result.path("intact").asBoolean())
+            throw new ApiException(ErrorCode.RECOMMENDATION_STALE,"근거 문장이 노트에서 사라져 답할 수 없습니다.",java.util.Map.of("freshness","evidence_lost"));
         UUID resultId=UUID.fromString(result.path("id").asString());
         if(!action.equals("confused")) {
             String key="recommendation-feedback:"+id+":"+action;
-            var review=action.equals("understood")?new ReviewEventRequest(0,"accept",null,"new_understanding",null,key):new ReviewEventRequest(0,"reject","already_known","already_known",null,key);
+            var review=action.equals("understood")?new ReviewEventRequest(0,"accept",null,"new_understanding",null,key):new ReviewEventRequest(0,"accept",null,"already_known",null,key);
             reviews.review(user,resultId,result.path("revision").asInt()+1,review,AiResponseValidator.hash(resultId+":"+key));
         }
         repository.feedback(user,resultId,action);
     }
-    private RecommendationResponse card(JsonNode row) {
+    private RecommendationListResponse.Item item(JsonNode row,TopicHierarchy hierarchy) {
         JsonNode external=row.path("externalKnowledge");
         var knowledge=external.isObject()?new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(),external.path("sourceUrl").asString()):null;
-        return new RecommendationResponse(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),row.path("freshness").asString(),evidence(row.path("evidenceA")),evidence(row.path("evidenceB")),knowledge,
-                row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)));
+        return new RecommendationListResponse.Item(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),"current",evidence(row.path("a")),evidence(row.path("b")),knowledge,
+                row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)),
+                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"));
     }
-    private RecommendationResponse.Evidence evidence(JsonNode e) {
+    public static RecommendationResponse.Evidence evidence(JsonNode e) {
         return new RecommendationResponse.Evidence(UUID.fromString(e.path("noteId").asString()),e.path("noteTitle").asString(),e.path("noteVersion").asInt(),
                 e.path("startOffset").asInt(),e.path("endOffset").asInt(),e.path("quote").asString());
     }

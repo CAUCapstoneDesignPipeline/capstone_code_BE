@@ -38,10 +38,10 @@ public class ExternalKnowledgeService {
         this.properties=properties;this.repository=repository;this.recommendations=recommendations;this.client=client;
         this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
     }
-    /** 분석 완료 트랜잭션 안에서 부른다. DB에만 쓰고 AI는 부르지 않는다. */
+    /** 분석 완료 트랜잭션 안에서 부른다. DB에만 쓰고 AI는 부르지 않는다. 그 노트의 추천 작업이 보일 카드(가장 새 결과)만 부른다. */
     public void enqueue(UUID user,UUID job,UUID note) {
         if(!properties.enabled()) return;
-        for(JsonNode card:recommendations.cards(user,job,note,RecommendationRepository.CARD_LIMIT)) repository.enqueue(user,UUID.fromString(card.path("resultId").asString()));
+        for(JsonNode card:recommendations.openFor(user,note,RecommendationRepository.CARD_LIMIT)) repository.enqueue(user,UUID.fromString(card.path("resultId").asString()));
     }
     /** 대기 중인 카드 하나를 처리한다. 처리할 카드가 없거나 기능이 꺼져 있으면 false다. */
     public boolean runOne() {

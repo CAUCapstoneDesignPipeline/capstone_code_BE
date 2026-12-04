@@ -48,15 +48,18 @@ class BridgeGraphServiceTest {
     }
 
     @Test
-    void 깊은_하위_주제도_최상위로_올리고_미분류와_주제_안_연결을_센다() {
+    void 깊은_하위_주제도_최상위로_올리고_알고_있던_내용과_근거_소실도_그린다() {
         hierarchy();
         when(recommendations.bridges(user)).thenReturn(List.of(
                 row(1, "understood", "2026-11-30T05:00:00+00:00", virtual, db),
                 row(2, "confused", "2026-11-30T06:00:00+00:00", memory, virtual),
                 row(3, "confused", "2026-11-30T07:00:00+09:00", null, db),
                 row(4, "understood", "2026-11-30T04:00:00+00:00", null, null),
-                known(5), lost(6, "understood"), lost(7, "confused"),
+                row(5, "known", "2026-11-30T03:00:00+00:00", os, db),
+                lost(6, "understood"), deleted(7, "confused"),
                 missingSide(8, "a"), missingSide(9, "b")));
+        when(recommendations.open(user)).thenReturn(List.of(
+                open("pending", os, db), open("pending", db, os), open("pending", net, net), open("confused", os, db)));
         BridgeGraphResponse graph = service.bridges(user);
 
         assertEquals(List.of(db, os, net), graph.topics().stream().map(BridgeGraphResponse.Topic::id).toList());
@@ -64,28 +67,42 @@ class BridgeGraphServiceTest {
         assertEquals(2, dbNode.noteCount());
         assertEquals(8, osNode.noteCount());
         assertEquals(0, netNode.noteCount());
-        assertEquals(List.of(2, 0, 1), List.of(dbNode.crossCount(), dbNode.internalCount(), dbNode.confusedCount()));
-        assertEquals(List.of(1, 1, 1), List.of(osNode.crossCount(), osNode.internalCount(), osNode.confusedCount()));
+        assertEquals(List.of(4, 0, 1), List.of(dbNode.crossCount(), dbNode.internalCount(), dbNode.confusedCount()));
+        assertEquals(List.of(3, 1, 1), List.of(osNode.crossCount(), osNode.internalCount(), osNode.confusedCount()));
         assertEquals(List.of(0, 0, 0), List.of(netNode.crossCount(), netNode.internalCount(), netNode.confusedCount()));
         assertEquals(new BridgeGraphResponse.Counts(5, 1, 1, 1), graph.unassigned());
-        assertEquals(new BridgeGraphResponse.Summary(2, 2, 1, 2), graph.summary());
+        // 근거 소실은 그린 6과 노트가 지워져 그리지 못한 7을 모두 센다
+        assertEquals(new BridgeGraphResponse.Summary(3, 2, 1, 2, 3), graph.summary());
 
-        // 06:00Z(2) → 05:00Z(1) → 04:00Z(4) → 07:00+09:00=전날 22:00Z(3)
-        assertEquals(List.of(id(2), id(1), id(4), id(3)), graph.bridges().stream().map(BridgeGraphResponse.Bridge::id).toList());
-        var inside = graph.bridges().get(0);
+        // 08:00Z(6) → 06:00Z(2) → 05:00Z(1) → 04:00Z(4) → 03:00Z(5) → 07:00+09:00=전날 22:00Z(3)
+        assertEquals(List.of(id(6), id(2), id(1), id(4), id(5), id(3)), graph.bridges().stream().map(BridgeGraphResponse.Bridge::id).toList());
+        assertTrue(graph.bridges().get(0).evidenceLost());
+        assertFalse(graph.bridges().get(1).evidenceLost());
+        assertEquals("known", graph.bridges().get(4).status());
+        var inside = graph.bridges().get(1);
         assertFalse(inside.crossTopic());
         assertEquals(new BridgeGraphResponse.TopicRef(os.toString(), "운영체제"), inside.a().topic());
         assertEquals(inside.a().topic(), inside.b().topic());
-        var unassigned = graph.bridges().get(2);
+        var unassigned = graph.bridges().get(3);
         assertEquals(new BridgeGraphResponse.TopicRef("none", "미분류"), unassigned.a().topic());
         assertFalse(unassigned.crossTopic());
-        var cross = graph.bridges().get(3);
+        var cross = graph.bridges().get(5);
         assertTrue(cross.crossTopic());
         assertEquals("none", cross.a().topic().id());
         assertEquals(db.toString(), cross.b().topic().id());
         assertEquals(Instant.parse("2026-11-29T22:00:00Z"), cross.answeredAt());
         assertNull(cross.externalKnowledge());
-        assertEquals("https://example.com/1", graph.bridges().get(1).externalKnowledge().sourceUrl());
+        assertEquals("https://example.com/1", graph.bridges().get(2).externalKnowledge().sourceUrl());
+
+        // 답 대기는 주제 쌍별 개수만. 두 방향은 한 쌍이고, 이해가 안 됨은 연결로 그리므로 세지 않는다
+        assertEquals(2, graph.pending().size());
+        var pair = graph.pending().stream().filter(BridgeGraphResponse.Pending::crossTopic).findFirst().orElseThrow();
+        assertEquals(2, pair.count());
+        assertTrue(pair.a().id().compareTo(pair.b().id()) < 0);
+        assertEquals(java.util.Set.of(os.toString(), db.toString()), java.util.Set.of(pair.a().id(), pair.b().id()));
+        var self = graph.pending().stream().filter(p -> !p.crossTopic()).findFirst().orElseThrow();
+        assertEquals(new BridgeGraphResponse.TopicRef(net.toString(), "네트워크"), self.a());
+        assertEquals(1, self.count());
     }
 
     @Test
@@ -102,7 +119,8 @@ class BridgeGraphServiceTest {
         assertEquals(id(1000), graph.bridges().getFirst().id());
         var rest = graph.bridges().subList(1, graph.bridges().size()).stream().map(b -> b.id().toString()).toList();
         assertEquals(rest.stream().sorted().toList(), rest);
-        assertEquals(new BridgeGraphResponse.Summary(301, 300, 0, 0), graph.summary());
+        assertEquals(new BridgeGraphResponse.Summary(301, 300, 0, 0, 0), graph.summary());
+        assertTrue(graph.pending().isEmpty());
         BridgeGraphResponse.Topic dbNode = graph.topics().get(0), osNode = graph.topics().get(1);
         assertEquals(List.of(600, 1, 300), List.of(dbNode.crossCount(), dbNode.internalCount(), dbNode.confusedCount()));
         assertEquals(List.of(600, 0, 300), List.of(osNode.crossCount(), osNode.internalCount(), osNode.confusedCount()));
@@ -130,7 +148,8 @@ class BridgeGraphServiceTest {
 
     private ObjectNode row(int n, String action, String answeredAt, UUID aTopic, UUID bTopic) {
         ObjectNode row = mapper.createObjectNode();
-        row.put("id", id(n).toString()).put("action", action).put("answeredAt", answeredAt).put("revision", 1).put("freshness", "current").put("conclusion", "결론" + n);
+        row.put("id", id(n).toString()).put("action", action).put("answeredAt", answeredAt).put("revision", 1).put("intact", true).put("conclusion", "결론" + n);
+        row.put("aExists", true).put("bExists", true);
         row.putArray("relatedKeywords").add("키워드" + n);
         row.set("a", evidence("가" + n));
         row.put("aTopicId", aTopic == null ? null : aTopic.toString());
@@ -147,9 +166,16 @@ class BridgeGraphServiceTest {
         return e;
     }
 
-    private ObjectNode known(int n) { return mapper.createObjectNode().put("id", id(n).toString()).put("action", "known"); }
+    private ObjectNode lost(int n, String action) { return row(n, action, "2026-11-30T08:00:00Z", os, db).put("intact", false); }
 
-    private ObjectNode lost(int n, String action) { return row(n, action, "2026-11-30T08:00:00Z", os, db).put("freshness", "evidence_lost"); }
+    /** 근거 노트 a가 지워진 답한 추천. 근거 문장도 함께 사라진다 */
+    private ObjectNode deleted(int n, String action) { return lost(n, action).put("aExists", false); }
+
+    /** 답할 수 있는 추천({@link RecommendationRepository#open})의 행. 그래프는 status와 두 주제만 읽는다 */
+    private ObjectNode open(String status, UUID aTopic, UUID bTopic) {
+        return mapper.createObjectNode().put("id", UUID.randomUUID().toString()).put("status", status)
+                .put("aTopicId", aTopic.toString()).put("bTopicId", bTopic.toString());
+    }
 
     private ObjectNode missingSide(int n, String side) {
         ObjectNode row = row(n, "understood", "2026-11-30T09:00:00Z", os, db);
