@@ -173,6 +173,23 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of(id),ids(graph.path("bridges")));assertEquals(0,graph.path("summary").path("evidenceLost").asInt());
     }
 
+    @Test void premisesWithoutTheRequestedNoteStillDrawAndCountPending() throws Exception {
+        // 도출은 작업의 모든 문서를 받으므로, 가를 분석해도 전제가 나·다에서만 나온 결과가 생긴다(#198).
+        UUID os=topic("운영체제"),db=topic("데이터베이스");
+        UUID requested=note("가",os,"요청한 노트의 문장이다."),b=note("나",os,"나 노트의 근거 문장이다."),c=note("다",db,"다 노트의 근거 문장이다.");
+        Map<String,String> ids=analyze(userId,requested,List.of(new Rec("답함",List.of(b,c)),new Rec("대기",List.of(c,b))));
+        JsonNode graph=json(call("GET","/api/graph/bridges",null));
+        assertEquals(2,graph.path("summary").path("pending").asInt());
+        feedback(ids.get("답함"),"understood");
+        graph=json(call("GET","/api/graph/bridges",null));
+        assertEquals(List.of(ids.get("답함")),ids(graph.path("bridges")));
+        JsonNode bridge=graph.path("bridges").get(0);
+        assertEquals(java.util.Set.of(b.toString(),c.toString()),java.util.Set.of(bridge.path("a").path("evidence").path("noteId").asString(),bridge.path("b").path("evidence").path("noteId").asString()));
+        assertTrue(bridge.path("crossTopic").asBoolean());
+        assertEquals(1,graph.path("summary").path("pending").asInt());
+        assertEquals(1,graph.path("pending").get(0).path("count").asInt());
+    }
+
     @Test void otherUsersResultsAndAnswersStayApart() throws Exception {
         UUID mineA=note("내 가",null,"내 가 노트의 근거 문장이다."),mineB=note("내 나",null,"내 나 노트의 근거 문장이다.");
         String mine=analyze(userId,mineA,List.of(new Rec("공유경로",List.of(mineA,mineB)))).get("공유경로");
