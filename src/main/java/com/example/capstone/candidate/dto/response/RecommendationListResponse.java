@@ -20,7 +20,11 @@ public record RecommendationListResponse(@Schema(requiredMode=Schema.RequiredMod
             @Schema(allowableValues={"pending","confused"},description="pending은 아직 답하지 않음, confused는 이해가 안 됨만 남김") String status,
             @Schema(description="evidenceA 노트의 지금 최상위 주제") TopicRef topicA,
             @Schema(description="evidenceB 노트의 지금 최상위 주제") TopicRef topicB,
-            @Schema(description="가장 새 결과가 나온 시각") Instant createdAt) {
+            @Schema(description="가장 새 결과가 나온 시각") Instant createdAt,
+            @Schema(minimum="0",description="같은 두 근거 노트에서 이미 최종 답(이해함·알고 있던 내용)을 받은 다른 주장 수") int answeredSameNotes) {
+        public Item withAnsweredSameNotes(int count) {
+            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,count);
+        }
         public RecommendationResponse card() {
             return new RecommendationResponse(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords);
         }

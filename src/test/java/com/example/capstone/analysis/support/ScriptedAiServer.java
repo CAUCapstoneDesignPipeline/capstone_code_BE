@@ -70,6 +70,11 @@ public final class ScriptedAiServer implements AutoCloseable {
         }
     }
 
+    /** 받은 요청 기록을 비운다. 기록 큐는 크기가 정해져 있어, 요청을 꺼내 보지 않는 테스트가 쌓이면 가득 차 503을 돌려준다. */
+    public void clearRequests() {
+        requests.clear();
+    }
+
     public RecordedRequest takeRequest(Duration timeout) throws InterruptedException {
         RecordedRequest request = requests.poll(timeout.toMillis(), TimeUnit.MILLISECONDS);
         if (request == null) {

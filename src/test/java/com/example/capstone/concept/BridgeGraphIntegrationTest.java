@@ -69,7 +69,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         feedback(ids.get("근거잃음"),"confused");
         feedback(ids.get("미분류로"),"understood");
         call("PUT","/api/notes/"+index,"{\"title\":\"인덱스\",\"body\":\"근거 문장을 모두 지운 본문이다.\",\"version\":0}").andExpect(status().isOk());
-        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=?",String.class,UUID.fromString(ids.get("근거잃음"))));
+        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where claim_id=?",String.class,UUID.fromString(ids.get("근거잃음"))));
 
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
         assertEquals(List.of("topics","unassigned","bridges","pending","summary"),fields(graph));
@@ -156,7 +156,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         // 같은 노트 쌍과 경로를 다시 분석하면 지문(추천 id)이 같아 결과가 둘이어도 연결은 하나다. 이번에는 나 노트에서 요청한다.
         String again=analyze(userId,b,List.of(new Rec("경로",List.of(a,b)))).get("경로");
         assertEquals(id,again);
-        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where recommendation_id=?",Integer.class,UUID.fromString(id)));
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where claim_id=?",Integer.class,UUID.fromString(id)));
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()));
         assertEquals(1,graph.path("bridges").size());assertEquals(1,graph.path("summary").path("understood").asInt());
         JsonNode bridge=graph.path("bridges").get(0);
@@ -167,7 +167,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
 
         // 같은 요청 노트(나)를 다시 분석하면 이전 작업의 결과는 stale이 된다. 문장은 노트에 남아 있으므로 그대로 그린다.
         analyze(userId,b,List.of(new Rec("다른경로",List.of(a,b))));
-        String freshness=jdbc.queryForObject("select freshness from analysis_result where recommendation_id=? order by created_at desc,id desc limit 1",String.class,UUID.fromString(id));
+        String freshness=jdbc.queryForObject("select freshness from analysis_result where claim_id=? order by created_at desc,id desc limit 1",String.class,UUID.fromString(id));
         assertEquals("stale",freshness);
         graph=json(call("GET","/api/graph/bridges",null));
         assertEquals(List.of(id),ids(graph.path("bridges")));assertEquals(0,graph.path("summary").path("evidenceLost").asInt());
@@ -251,7 +251,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
     java.time.Instant answeredAt(String id,String action) {
         return jdbc.queryForObject("""
             select f.created_at from recommendation_feedback f join analysis_result r on r.id=f.result_id
-            where r.recommendation_id=? and f.action=? order by f.created_at desc limit 1""",java.sql.Timestamp.class,UUID.fromString(id),action).toInstant();
+            where r.claim_id=? and f.action=? order by f.created_at desc limit 1""",java.sql.Timestamp.class,UUID.fromString(id),action).toInstant();
     }
     static List<String> fields(JsonNode node) { var out=new ArrayList<String>();node.propertyNames().forEach(out::add);return out; }
     static List<String> ids(JsonNode bridges) { return bridges.valueStream().map(b -> b.path("id").asString()).toList(); }
@@ -286,7 +286,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         work.complete(job,new PipelineOutput(List.of(),List.of(),results));
         var ids=new LinkedHashMap<String,String>();
         for(Rec rec:recs)
-            ids.put(rec.label(),jdbc.queryForObject("select recommendation_id from analysis_result where user_id=? and job_id=? and conclusion=?",UUID.class,user,job.id(),"결론-"+rec.label()).toString());
+            ids.put(rec.label(),jdbc.queryForObject("select claim_id from analysis_result where user_id=? and job_id=? and conclusion=?",UUID.class,user,job.id(),"결론-"+rec.label()).toString());
         return ids;
     }
 }

@@ -26,7 +26,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 /**
  * 추천 작업은 노트 분석 작업을 공개용 모양으로 투영한 것이다.
  * 대체된 작업은 같은 노트의 최신 작업을 따르고, 끝난 작업은 노트가 지워질 때까지 보관한다.
- * 추천 하나는 지문이고, 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 본문에 있는지로 정한다({@link RecommendationRepository#open}).
+ * 추천 하나는 주장(지문 여럿을 묶음)이고, 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 본문에 있는지로 정한다({@link RecommendationRepository#open}).
  */
 @Service
 public class RecommendationService {
@@ -71,33 +71,45 @@ public class RecommendationService {
     @Transactional(readOnly=true)
     public RecommendationListResponse list(UUID user) {
         TopicHierarchy hierarchy=new TopicHierarchy(topics.list(user).topics());
-        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy)).toList());
+        // 같은 노트 쌍에서 이미 최종 답을 받은 주장 수. 화면이 같은 노트 쌍의 묶음에 "이미 답한 연결이 있다"고 알린다(#200)
+        var answered=new java.util.HashMap<String,Integer>();
+        for(JsonNode row:repository.bridges(user)) {
+            String action=row.path("action").asString();
+            if((action.equals("understood") || action.equals("known")) && row.path("a").isObject() && row.path("b").isObject())
+                answered.merge(pair(row.path("a").path("noteId").asString(),row.path("b").path("noteId").asString()),1,Integer::sum);
+        }
+        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy))
+                .map(item->item.withAnsweredSameNotes(answered.getOrDefault(pair(item.evidenceA().noteId().toString(),item.evidenceB().noteId().toString()),0))).toList());
     }
+    private static String pair(String a,String b) { return a.compareTo(b)<=0?a+"|"+b:b+"|"+a; }
     /** 이 노트가 근거 a나 b인 답할 수 있는 추천. evidenceA가 이 노트가 되게 돌려 둔다. 주제는 채우지 않는다. */
     private List<RecommendationListResponse.Item> forNote(UUID user,UUID note) {
         return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null))
                 .map(item->note.equals(item.evidenceA().noteId())?item:new RecommendationListResponse.Item(item.id(),item.revision(),item.freshness(),item.evidenceB(),item.evidenceA(),
-                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt())).toList();
+                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt(),item.answeredSameNotes())).toList();
     }
     /**
      * understood는 채택 검토(새로 이해함)로, known도 채택 검토(이미 알던 지식, learning=already_known)로 기록한다.
      * known을 거절로 두면 자격 조건에서 빠져 그래프에 그릴 수 없다. confused는 검토 없이 답만 기록하고,
      * 주제 그래프가 이 기록을 읽어 경로 키워드를 "이해 안 됨"으로 표시한다(#156).
      * 같은 최종 답을 다시 보내면 204이고, 최종 답 뒤에 다른 답을 보내면 409다. confused 뒤에는 최종 답을 받을 수 있다.
-     * 근거 문장이 지금 본문에 하나라도 없으면 어떤 답도 기록하지 않고 409 RECOMMENDATION_STALE이다.
+     * id는 주장 id(예전 응답의 지문 id도 받는다)이고 답은 주장에 묶인 지문 전부에 적용된다. 주장에 근거가 온전한 결과가 하나도 없으면
+     * 어떤 답도 기록하지 않고 409 RECOMMENDATION_STALE이다.
      */
     @Transactional
     public void feedback(UUID user,UUID id,RecommendationFeedbackRequest request) {
         users.lockById(user).orElseThrow(()->new ApiException(ErrorCode.UNAUTHENTICATED,"로그인이 필요합니다."));
         JsonNode result=repository.lockResult(user,id);if(result==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천을 찾을 수 없습니다.");
-        String answered=repository.finalAnswer(user,id),action=request.action();
+        // 답은 주장에 붙는다. 지문 id로 와도 그 주장의 답으로 본다 (#200)
+        UUID claim=UUID.fromString(result.path("claim_id").asString());
+        String answered=repository.finalAnswer(user,claim),action=request.action();
         if(answered!=null) { if(answered.equals(action)) return;throw conflict("이미 답한 추천입니다."); }
         // 근거 문장이 지금 본문에서 사라진 추천에는 어떤 답도 기록하지 않는다. 재분석으로 대체됐을 뿐(stale) 문장이 남아 있으면 답할 수 있다.
         if(!result.path("intact").asBoolean())
             throw new ApiException(ErrorCode.RECOMMENDATION_STALE,"근거 문장이 노트에서 사라져 답할 수 없습니다.",java.util.Map.of("freshness","evidence_lost"));
         UUID resultId=UUID.fromString(result.path("id").asString());
         if(!action.equals("confused")) {
-            String key="recommendation-feedback:"+id+":"+action;
+            String key="recommendation-feedback:"+claim+":"+action;
             var review=action.equals("understood")?new ReviewEventRequest(0,"accept",null,"new_understanding",null,key):new ReviewEventRequest(0,"accept",null,"already_known",null,key);
             reviews.review(user,resultId,result.path("revision").asInt()+1,review,AiResponseValidator.hash(resultId+":"+key));
         }
@@ -108,7 +120,7 @@ public class RecommendationService {
         var knowledge=external.isObject()?new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(),external.path("sourceUrl").asString()):null;
         return new RecommendationListResponse.Item(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),"current",evidence(row.path("a")),evidence(row.path("b")),knowledge,
                 row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)),
-                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"));
+                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"),0);
     }
     public static RecommendationResponse.Evidence evidence(JsonNode e) {
         return new RecommendationResponse.Evidence(UUID.fromString(e.path("noteId").asString()),e.path("noteTitle").asString(),e.path("noteVersion").asInt(),

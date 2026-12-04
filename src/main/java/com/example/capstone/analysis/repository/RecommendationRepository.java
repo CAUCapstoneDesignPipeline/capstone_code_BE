@@ -7,8 +7,11 @@ import org.springframework.stereotype.Repository;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 추천은 지문(recommendation_id) 하나다. 분석 작업은 그 관계를 관찰한 기록이고, 추천의 내용은 같은 지문의 가장 새 결과(자격 조건을 만족하는 것)다.
- * 추천을 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 노트 본문에 그대로 있는지({@link #INTACT})로 정한다.
+ * 추천은 주장(claim_id) 하나다. 주장은 같은 사용자·전제 근거 노트·정규화한 결론의 결과들이고, 지문(recommendation_id) 여럿을 묶는다(#200).
+ * 분석 작업은 그 관계를 관찰한 기록이고, 추천의 내용은 주장의 대표 결과다: 자격 조건을 만족하고 근거가 온전한 결과 가운데 가장 새 것,
+ * 온전한 것이 없으면 가장 새 것. 답은 주장에 붙어 묶인 지문 전부에 적용된다.
+ * 추천을 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 노트 본문에 그대로 있는지({@link #INTACT})로 정하고,
+ * 묶인 결과 가운데 하나라도 온전하면 주장은 살아 있다.
  */
 @Repository
 public class RecommendationRepository {
@@ -39,17 +42,27 @@ public class RecommendationRepository {
            left join note n on n.id=s.original_note_id and n.user_id=s.user_id
           where e.result_id=r.id and e.user_id=r.user_id and (n.id is null or strpos(n.body,e.quote)=0)))
         """;
-    /** 지문마다 가장 새 결과. */
-    private static final String LATEST="latest as(select distinct on(r.recommendation_id) r.* from analysis_result r where r.user_id=:user and "+ELIGIBLE
+    /**
+     * 지문마다 가장 새 결과(주장의 구성원). 재분석에서 결론 문장이 바뀐 지문은 가장 새 결과의 주장에만 들어가, 옛 문장이 다른 주장으로 되살아나지 않는다.
+     * intact는 그 결과의 근거가 온전한지다.
+     */
+    private static final String MEMBERS="members as(select distinct on(r.recommendation_id) r.*,"+INTACT+" intact from analysis_result r where r.user_id=:user and "+ELIGIBLE
             +" order by r.recommendation_id,r.created_at desc,r.id desc)";
     /**
-     * 지문마다 상태를 정한 답. 최종 답(이해함·알고 있던 내용)이 있으면 그 가운데 처음 것({@link #finalAnswer}와 같다), 없으면 가장 최근 답이다.
+     * 주장마다 대표: 구성원 가운데 근거가 온전한 가장 새 결과, 없으면 가장 새 결과. intact가 true면 주장이 살아 있다.
+     * claim_revision은 구성원의 가장 큰 recommendation_revision이다.
+     */
+    private static final String LATEST="latest as(select distinct on(m.claim_id) m.*,max(m.recommendation_revision) over(partition by m.claim_id) claim_revision"
+            +" from members m order by m.claim_id,m.intact desc,m.created_at desc,m.id desc)";
+    /**
+     * 주장마다 상태를 정한 답. 최종 답(이해함·알고 있던 내용)이 있으면 그 가운데 처음 것({@link #finalAnswer}와 같다), 없으면 가장 최근 답이다.
+     * 같은 주장의 어느 결과에 남긴 답이든, 구성원과 같은 지문의 예전 결과에 남긴 답이든 주장의 답이다.
      */
     private static final String ANSWERED="""
-        answered as(select distinct on(r.recommendation_id) r.recommendation_id,f.action,f.created_at answered_at
-          from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
-         where f.user_id=:user
-         order by r.recommendation_id,(f.action in ('understood','known')) desc,
+        answered as(select distinct on(m.claim_id) m.claim_id,f.action,f.created_at answered_at
+          from members m join analysis_result x on x.user_id=m.user_id and (x.claim_id=m.claim_id or x.recommendation_id=m.recommendation_id)
+           join recommendation_feedback f on f.result_id=x.id and f.user_id=x.user_id
+         order by m.claim_id,(f.action in ('understood','known')) desc,
           case when f.action in ('understood','known') then f.created_at end,case when f.action in ('understood','known') then f.id end,
           f.created_at desc,f.id desc)
         """;
@@ -83,17 +96,18 @@ public class RecommendationRepository {
           """,Map.of("user",user,"job",job));
     }
     /**
-     * 사용자가 지금 답할 수 있는 추천: 최종 답이 없고(답하지 않았거나 이해가 안 됨만 남김) 근거 문장이 모두 지금 본문에 있는 지문.
+     * 사용자가 지금 답할 수 있는 추천: 최종 답이 없고(답하지 않았거나 이해가 안 됨만 남김) 근거가 온전한 결과가 하나라도 있는 주장.
+     * id는 주장 id, resultId는 대표 결과다.
      * 근거를 잃은 답 대기 추천은 여기에 나오지 않는다(거둠). 행마다 status(pending·confused), 카드 내용, 근거 a·b와 그 노트의 지금 주제를 준다.
      * 가장 새 결과가 새로 나온 순(created_at 최신순, 같으면 지문 순)이며 최대 {@link #OPEN_LIMIT}개다.
      */
     public List<JsonNode> open(UUID user) {
-        return db.rows("with "+LATEST+","+ANSWERED+"""
-          select jsonb_build_object('id',r.recommendation_id,'resultId',r.id,'status',coalesce(a.action,'pending'),'revision',r.recommendation_revision,
+        return db.rows("with "+MEMBERS+","+LATEST+","+ANSWERED+"""
+          select jsonb_build_object('id',r.claim_id,'resultId',r.id,'status',coalesce(a.action,'pending'),'revision',r.claim_revision,
             'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords',"""+KEYWORDS+",'externalKnowledge',"+EXTERNAL+SIDES+")::text from latest r"+SIDE_JOINS+"""
-           left join answered a on a.recommendation_id=r.recommendation_id
-          where (a.action is null or a.action='confused') and ea.v is not null and eb.v is not null and"""+INTACT+"""
-          order by r.created_at desc,r.recommendation_id limit :limit
+           left join answered a on a.claim_id=r.claim_id
+          where (a.action is null or a.action='confused') and ea.v is not null and eb.v is not null and r.intact
+          order by r.created_at desc,r.claim_id limit :limit
           """,Map.of("user",user,"limit",OPEN_LIMIT));
     }
     /** {@link #open} 가운데 이 노트가 근거 a나 b인 추천. 같은 순서로 최대 limit개. */
@@ -101,14 +115,27 @@ public class RecommendationRepository {
         String id=note.toString();
         return open(user).stream().filter(row->id.equals(row.path("a").path("noteId").asString()) || id.equals(row.path("b").path("noteId").asString())).limit(limit).toList();
     }
-    /** 추천 id(지문)의 가장 새 결과를 잠근다. 피드백은 이 결과에 기록한다. intact는 근거 문장이 모두 지금 본문에 있는지다. */
+    /**
+     * 추천 id(주장 id, 또는 예전 응답의 지문 id)가 가리키는 주장의 대표 결과 id. 구성원이 없는 주장(답한 뒤 지문이 다른 문장으로 바뀜)은
+     * 그 주장의 가장 새 결과다. :id를 받는다.
+     */
+    private static final String TARGET="""
+        coalesce((select m.claim_id from members m where m.claim_id=:id or m.recommendation_id=:id limit 1),
+          (select x.claim_id from analysis_result x where x.user_id=:user and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
+        """;
+    private static final String REPRESENTATIVE="coalesce((select m.id from members m where m.claim_id=("+TARGET+") order by m.intact desc,m.created_at desc,m.id desc limit 1),"
+            +"(select y.id from analysis_result y where y.user_id=:user and y.claim_id=("+TARGET+") and "+ELIGIBLE.replace("r.","y.")+" order by y.created_at desc,y.id desc limit 1))";
+    /**
+     * 추천 id의 대표 결과를 잠근다. 피드백은 이 결과에 기록한다. intact는 대표의 근거가 온전한지로, 주장에 온전한 구성원이 하나라도 있으면 true다.
+     * claim_id로 주장을 돌려준다.
+     */
     public JsonNode lockResult(UUID user,UUID id) {
-        return db.one("select (to_jsonb(r)||jsonb_build_object('intact',"+INTACT+"))::text from analysis_result r where r.user_id=:user and r.recommendation_id=:id and "+ELIGIBLE
-                +" order by r.created_at desc,r.id desc limit 1 for update",Map.of("user",user,"id",id));
+        return db.one("with "+MEMBERS+" select (to_jsonb(r)||jsonb_build_object('intact',"+INTACT+"))::text from analysis_result r where r.user_id=:user and r.id="+REPRESENTATIVE
+                +" for update of r",Map.of("user",user,"id",id));
     }
-    /** 챗봇 배경 자료: 추천 id의 가장 새 결과, 요청 노트, 경로 개념 이름, 노트별 대표 근거 문장. */
+    /** 챗봇 배경 자료: 추천 id(주장 id 또는 지문 id)의 대표 결과, 요청 노트, 경로 개념 이름, 노트별 대표 근거 문장. */
     public JsonNode chatCard(UUID user,UUID id) {
-        return db.one("""
+        return db.one("with "+MEMBERS+"""
           select jsonb_build_object('conclusion',r.conclusion,'requestedNoteId',j.note_id,
            'keywords',"""+KEYWORDS+"""
            ,'evidence',coalesce((select jsonb_agg(x.v order by x.requested desc,x.note) from(
@@ -119,14 +146,16 @@ public class RecommendationRepository {
              where e.result_id=r.id and e.user_id=r.user_id and (r.kind<>'derivation' or e.claim_ref='premise')
              order by s.original_note_id,e.start_offset,e.end_offset,e.id) x),'[]'::jsonb))::text
           from analysis_result r join analysis_job j on j.id=r.job_id and j.user_id=r.user_id
-          where r.user_id=:user and r.recommendation_id=:id"""+" and "+ELIGIBLE+" order by r.created_at desc,r.id desc limit 1",Map.of("user",user,"id",id));
+          where r.user_id=:user and r.id="""+REPRESENTATIVE,Map.of("user",user,"id",id));
     }
-    /** 이해함·알고 있던 내용은 최종 답이다. 이해가 안 됨은 뒤에 최종 답을 받을 수 있다. */
-    public String finalAnswer(UUID user,UUID recommendation) {
-        JsonNode row=db.one("""
+    /** 이해함·알고 있던 내용은 최종 답이다. 이해가 안 됨은 뒤에 최종 답을 받을 수 있다. 주장의 답({@link #ANSWERED})과 같은 범위에서 처음 것을 따른다. */
+    public String finalAnswer(UUID user,UUID claim) {
+        JsonNode row=db.one("with "+MEMBERS+"""
           select to_jsonb(f.action)::text from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
-          where f.user_id=:user and r.recommendation_id=:recommendation and f.action in ('understood','known') order by f.created_at,f.id limit 1
-          """,Map.of("user",user,"recommendation",recommendation));
+          where f.user_id=:user and f.action in ('understood','known')
+           and (r.claim_id=:claim or r.recommendation_id in(select m.recommendation_id from members m where m.claim_id=:claim))
+          order by f.created_at,f.id limit 1
+          """,Map.of("user",user,"claim",claim));
         return row==null?null:row.asString();
     }
     /**
@@ -135,17 +164,17 @@ public class RecommendationRepository {
      */
     public List<JsonNode> confusedKeywords(UUID user) {
         return db.rows("""
-          with answered as(select distinct on(r.recommendation_id) r.recommendation_id,f.action
+          with answered as(select distinct on(r.claim_id) r.claim_id,f.action
             from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
-           where f.user_id=:user order by r.recommendation_id,f.created_at desc,f.id desc),
-          latest as(select distinct on(r.recommendation_id) r.* from analysis_result r join answered a on a.recommendation_id=r.recommendation_id
-           where r.user_id=:user and a.action='confused'"""+" and "+ELIGIBLE+" order by r.recommendation_id,r.created_at desc,r.id desc)"+"""
+           where f.user_id=:user order by r.claim_id,f.created_at desc,f.id desc),
+          latest as(select distinct on(r.claim_id) r.* from analysis_result r join answered a on a.claim_id=r.claim_id
+           where r.user_id=:user and a.action='confused'"""+" and "+ELIGIBLE+" order by r.claim_id,"+INTACT+" desc,r.created_at desc,r.id desc)"+"""
           select jsonb_build_object('conceptId',c.value->>'conceptId','label',c.value->>'label')::text
            from latest r cross join jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) c
           where"""+INTACT,Map.of("user",user));
     }
     /**
-     * 전체 그래프 v2(설계서 6장): 사용자가 답한 추천마다 행 하나.
+     * 전체 그래프 v2(설계서 6장): 사용자가 답한 추천(주장)마다 행 하나.
      * <ul>
      *   <li>action은 {@link #ANSWERED}가 정한 답(understood·confused·known)이고 answeredAt은 그 답의 시각이다.</li>
      *   <li>같은 지문의 가장 새 결과(카드와 같은 자격 조건)를 하나 붙인다. 자격 있는 결과가 없으면 행이 없다.</li>
@@ -155,12 +184,12 @@ public class RecommendationRepository {
      * 모든 조인은 같은 user_id로 묶는다. 순서는 정하지 않는다(서비스가 센 뒤 정렬하고 자른다).
      */
     public List<JsonNode> bridges(UUID user) {
-        return db.rows("with "+LATEST+","+ANSWERED+"""
-          select jsonb_build_object('id',r.recommendation_id,'action',a.action,'answeredAt',a.answered_at,'revision',r.recommendation_revision,
-            'conclusion',r.conclusion,'relatedKeywords',"""+KEYWORDS+",'externalKnowledge',"+EXTERNAL+",'intact',"+INTACT+SIDES+"""
+        return db.rows("with "+MEMBERS+","+LATEST+","+ANSWERED+"""
+          select jsonb_build_object('id',r.claim_id,'action',a.action,'answeredAt',a.answered_at,'revision',r.claim_revision,
+            'conclusion',r.conclusion,'relatedKeywords',"""+KEYWORDS+",'externalKnowledge',"+EXTERNAL+",'intact',r.intact"+SIDES+"""
             ,'aExists',exists(select 1 from note n where n.user_id=r.user_id and n.id=(ea.v->>'noteId')::uuid)
             ,'bExists',exists(select 1 from note n where n.user_id=r.user_id and n.id=(eb.v->>'noteId')::uuid))::text
-          from latest r join answered a on a.recommendation_id=r.recommendation_id"""+SIDE_JOINS,Map.of("user",user));
+          from latest r join answered a on a.claim_id=r.claim_id"""+SIDE_JOINS,Map.of("user",user));
     }
     public void feedback(UUID user,UUID result,String action) {
         db.write("insert into recommendation_feedback(id,user_id,result_id,action) values(:id,:user,:result,:action)",Map.of("id",UUID.randomUUID(),"user",user,"result",result,"action",action));

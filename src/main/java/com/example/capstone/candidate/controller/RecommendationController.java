@@ -36,12 +36,12 @@ public class RecommendationController {
     public ResponseEntity<RecommendationJobResponse> get(@AuthenticationPrincipal Jwt jwt,@PathVariable String jobId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.get(user(jwt),InsightController.uuid(jobId)));
     }
-    @Operation(summary="답할 수 있는 추천 목록",description="최종 답이 없고 근거 문장이 모두 지금 노트 본문에 있는 추천 전체입니다. status는 pending(답 대기) 또는 confused(이해가 안 됨만 남김)입니다. 사이드바의 노트별 개수와 \"발견\" 목록이 씁니다. 최대 500개입니다.")
+    @Operation(summary="답할 수 있는 추천 목록",description="최종 답이 없고 근거가 온전한 추천 전체입니다. 같은 노트 쌍·같은 결론의 결과는 주장 하나로 묶어 셉니다. status는 pending(답 대기) 또는 confused(이해가 안 됨만 남김)입니다. 사이드바의 노트별 개수와 \"발견\" 목록이 씁니다. 최대 500개입니다.")
     @GetMapping("/api/recommendations")
     public ResponseEntity<RecommendationListResponse> list(@AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.list(user(jwt)));
     }
-    @Operation(summary="추천 피드백",description="understood(이해함)는 시스템 그래프에 채택(새로 이해함)으로, known(알고 있던 내용)은 채택(이미 알던 지식)으로 기록합니다. confused(이해가 안 됨)는 그래프에 반영하지 않습니다. 근거 문장이 지금 본문에 없으면 409 RECOMMENDATION_STALE입니다. 노트 본문은 바꾸지 않습니다.")
+    @Operation(summary="추천 피드백",description="understood(이해함)는 시스템 그래프에 채택(새로 이해함)으로, known(알고 있던 내용)은 채택(이미 알던 지식)으로 기록합니다. confused(이해가 안 됨)는 그래프에 반영하지 않습니다. id는 주장 id이며 예전 응답의 지문 id도 받습니다. 답은 주장에 묶인 지문 전부에 적용됩니다. 근거가 온전한 결과가 없으면 409 RECOMMENDATION_STALE입니다. 노트 본문은 바꾸지 않습니다.")
     @PostMapping("/api/recommendations/{recommendationId}/feedback")
     public ResponseEntity<Void> feedback(@AuthenticationPrincipal Jwt jwt,@PathVariable String recommendationId,@RequestBody(required=false) JsonNode body) {
         service.feedback(user(jwt),InsightController.uuid(recommendationId),RecommendationFeedbackRequest.parse(body));
