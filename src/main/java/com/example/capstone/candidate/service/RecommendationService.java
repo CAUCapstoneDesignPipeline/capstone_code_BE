@@ -71,13 +71,22 @@ public class RecommendationService {
     @Transactional(readOnly=true)
     public RecommendationListResponse list(UUID user) {
         TopicHierarchy hierarchy=new TopicHierarchy(topics.list(user).topics());
-        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy)).toList());
+        // 같은 노트 쌍에서 이미 최종 답을 받은 주장 수. 화면이 같은 노트 쌍의 묶음에 "이미 답한 연결이 있다"고 알린다(#200)
+        var answered=new java.util.HashMap<String,Integer>();
+        for(JsonNode row:repository.bridges(user)) {
+            String action=row.path("action").asString();
+            if((action.equals("understood") || action.equals("known")) && row.path("a").isObject() && row.path("b").isObject())
+                answered.merge(pair(row.path("a").path("noteId").asString(),row.path("b").path("noteId").asString()),1,Integer::sum);
+        }
+        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy))
+                .map(item->item.withAnsweredSameNotes(answered.getOrDefault(pair(item.evidenceA().noteId().toString(),item.evidenceB().noteId().toString()),0))).toList());
     }
+    private static String pair(String a,String b) { return a.compareTo(b)<=0?a+"|"+b:b+"|"+a; }
     /** 이 노트가 근거 a나 b인 답할 수 있는 추천. evidenceA가 이 노트가 되게 돌려 둔다. 주제는 채우지 않는다. */
     private List<RecommendationListResponse.Item> forNote(UUID user,UUID note) {
         return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null))
                 .map(item->note.equals(item.evidenceA().noteId())?item:new RecommendationListResponse.Item(item.id(),item.revision(),item.freshness(),item.evidenceB(),item.evidenceA(),
-                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt())).toList();
+                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt(),item.answeredSameNotes())).toList();
     }
     /**
      * understood는 채택 검토(새로 이해함)로, known도 채택 검토(이미 알던 지식, learning=already_known)로 기록한다.
@@ -111,7 +120,7 @@ public class RecommendationService {
         var knowledge=external.isObject()?new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(),external.path("sourceUrl").asString()):null;
         return new RecommendationListResponse.Item(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),"current",evidence(row.path("a")),evidence(row.path("b")),knowledge,
                 row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)),
-                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"));
+                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"),0);
     }
     public static RecommendationResponse.Evidence evidence(JsonNode e) {
         return new RecommendationResponse.Evidence(UUID.fromString(e.path("noteId").asString()),e.path("noteTitle").asString(),e.path("noteVersion").asInt(),

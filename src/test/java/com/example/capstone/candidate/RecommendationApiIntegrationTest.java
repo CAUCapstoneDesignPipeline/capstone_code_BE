@@ -255,7 +255,11 @@ class RecommendationApiIntegrationTest extends ApiIntegrationSupport {
         assertEquals(2,cards.size());
         String claim=cards.valueStream().filter(c->!c.path("conclusion").asString().equals("다른 결론이다.")).findFirst().orElseThrow().path("id").asString();
         assertEquals(2,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        assertEquals(0,json(call("GET","/api/recommendations",null)).path("recommendations").get(0).path("answeredSameNotes").asInt());
         call("POST","/api/recommendations/"+claim+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNoContent());
+        // 같은 노트 쌍에 남은 주장은 이미 답한 주장이 하나 있다고 알린다
+        JsonNode rest=json(call("GET","/api/recommendations",null)).path("recommendations");
+        assertEquals(1,rest.size());assertEquals(1,rest.get(0).path("answeredSameNotes").asInt());
         // 같은 주장의 새 결과가 다른 경로(새 지문)로 나와도 카드로 올리지 않는다
         JsonNode again=run(a,w->List.of(result(w,List.of(a,b),"HASH TABLE로 검색을 구현한다.",false,List.of("가","마"))));
         assertEquals(List.of("다른 결론이다."),conclusions(again));
