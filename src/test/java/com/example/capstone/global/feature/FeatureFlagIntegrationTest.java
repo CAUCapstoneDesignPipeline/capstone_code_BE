@@ -47,16 +47,19 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("GET", "/api/features", null).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.graphV2Enabled").value(false))
-                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false));
+                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false))
+                .andExpect(jsonPath("$.graphV2SandEnabled").value(false));
         call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("NOT_FOUND"))
                 .andExpect(jsonPath("$.error.message").value("사용할 수 없는 기능입니다."));
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(2, list.path("features").size());
-        assertEquals("graph_v2_starfield", list.path("features").get(1).path("key").asString());
+        assertEquals(3, list.path("features").size());
+        assertEquals("graph_v2_sand", list.path("features").get(1).path("key").asString());
         assertFalse(list.path("features").get(1).path("enabled").asBoolean(true));
+        assertEquals("graph_v2_starfield", list.path("features").get(2).path("key").asString());
+        assertFalse(list.path("features").get(2).path("enabled").asBoolean(true));
         JsonNode flag = list.path("features").get(0);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
@@ -105,6 +108,24 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2Enabled").value(true))
                 .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false));
         call("GET", "/api/graph/bridges", null).andExpect(status().isOk());
+    }
+
+    @Test
+    void 모래알_플래그는_v2_별_무리와_따로_켜고_끈다() throws Exception {
+        String sand = "/api/developer/features/graph_v2_sand";
+        call("PUT", sand, "{\"enabled\":true}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value("graph_v2_sand")).andExpect(jsonPath("$.enabled").value(true));
+        call("GET", "/api/features", null, otherBearer).andExpect(jsonPath("$.graphV2Enabled").value(false))
+                .andExpect(jsonPath("$.graphV2StarfieldEnabled").value(false))
+                .andExpect(jsonPath("$.graphV2SandEnabled").value(true));
+        // 모래알만 켜서는 연결 조회가 열리지 않는다
+        call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+
+        call("PUT", "/api/developer/features/graph_v2_starfield", "{\"enabled\":true}", developer)
+                .andExpect(status().isOk());
+        call("PUT", sand, "{\"enabled\":false}", developer).andExpect(status().isOk());
+        call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2StarfieldEnabled").value(true))
+                .andExpect(jsonPath("$.graphV2SandEnabled").value(false));
     }
 
     @Test
