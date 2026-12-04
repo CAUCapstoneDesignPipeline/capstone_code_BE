@@ -173,8 +173,34 @@ class BridgeGraphServiceTest {
 
     /** 답할 수 있는 추천({@link RecommendationRepository#open})의 행. 그래프는 status와 두 주제만 읽는다 */
     private ObjectNode open(String status, UUID aTopic, UUID bTopic) {
-        return mapper.createObjectNode().put("id", UUID.randomUUID().toString()).put("status", status)
+        return open(status, aTopic, bTopic, UUID.randomUUID(), UUID.randomUUID());
+    }
+
+    /** 근거 노트 두 개를 정한 답할 수 있는 추천의 행 */
+    private ObjectNode open(String status, UUID aTopic, UUID bTopic, UUID aNote, UUID bNote) {
+        ObjectNode row = mapper.createObjectNode().put("id", UUID.randomUUID().toString()).put("status", status)
                 .put("aTopicId", aTopic.toString()).put("bTopicId", bTopic.toString());
+        row.putObject("a").put("noteId", aNote.toString()).put("noteTitle", "노트 " + aNote.toString().substring(0, 4));
+        row.putObject("b").put("noteId", bNote.toString()).put("noteTitle", "노트 " + bNote.toString().substring(0, 4));
+        return row;
+    }
+
+    @Test
+    void 답_대기는_노트_쌍별로도_세고_합은_주제_쌍별_수와_같다() {
+        hierarchy();
+        UUID p = UUID.randomUUID(), q = UUID.randomUUID(), r = UUID.randomUUID();
+        when(recommendations.open(user)).thenReturn(List.of(
+                open("pending", os, db, p, q), open("pending", db, os, q, p), open("pending", os, os, p, r), open("confused", os, db, p, q)));
+        BridgeGraphResponse graph = service.bridges(user);
+        assertEquals(2, graph.pendingNotes().size());
+        var pq = graph.pendingNotes().stream().filter(x -> x.count() == 2).findFirst().orElseThrow();
+        assertEquals(java.util.Set.of(p, q), java.util.Set.of(pq.a().noteId(), pq.b().noteId()));
+        assertTrue(pq.a().noteId().toString().compareTo(pq.b().noteId().toString()) < 0);
+        // 노트의 주제도 함께 온다. 두 방향으로 온 같은 쌍은 하나다
+        assertEquals(pq.a().noteId().equals(p) ? os.toString() : db.toString(), pq.a().topic().id());
+        assertEquals(graph.summary().pending(), graph.pendingNotes().stream().mapToInt(BridgeGraphResponse.PendingNotes::count).sum());
+        assertEquals(graph.pending().stream().mapToInt(BridgeGraphResponse.Pending::count).sum(),
+                graph.pendingNotes().stream().mapToInt(BridgeGraphResponse.PendingNotes::count).sum());
     }
 
     private ObjectNode missingSide(int n, String side) {
