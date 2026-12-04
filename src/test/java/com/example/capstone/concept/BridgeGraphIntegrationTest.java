@@ -72,28 +72,37 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where recommendation_id=?",String.class,UUID.fromString(ids.get("근거잃음"))));
 
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
-        assertEquals(List.of("topics","unassigned","bridges","summary"),fields(graph));
+        assertEquals(List.of("topics","unassigned","bridges","pending","summary"),fields(graph));
 
-        // 최상위 주제만, 사이드바 순서. 하위 주제의 노트도 최상위 주제의 수에 들어간다.
+        // 최상위 주제만, 사이드바 순서. 하위 주제의 노트도 최상위 주제의 수에 들어간다. 알고 있던 내용과 근거를 잃은 연결도 센다.
         JsonNode topics=graph.path("topics");
         assertEquals(2,topics.size());
-        assertTopic(topics.get(0),os,"운영체제",3,2,0,0);
-        assertTopic(topics.get(1),db,"데이터베이스",3,1,1,1);
+        assertTopic(topics.get(0),os,"운영체제",3,4,0,1);
+        assertTopic(topics.get(1),db,"데이터베이스",3,3,1,2);
         assertEquals(List.of("id","name","noteCount","crossCount","internalCount","confusedCount"),fields(topics.get(0)));
         JsonNode none=graph.path("unassigned");
         assertEquals(1,none.path("noteCount").asInt());assertEquals(1,none.path("crossCount").asInt());
         assertEquals(0,none.path("internalCount").asInt());assertEquals(0,none.path("confusedCount").asInt());
 
         JsonNode summary=graph.path("summary");
-        assertEquals(2,summary.path("understood").asInt());assertEquals(1,summary.path("confused").asInt());
-        assertEquals(1,summary.path("known").asInt());assertEquals(1,summary.path("evidenceLost").asInt());
+        assertEquals(List.of("understood","confused","known","evidenceLost","pending"),fields(summary));
+        assertEquals(2,summary.path("understood").asInt());assertEquals(2,summary.path("confused").asInt());
+        assertEquals(1,summary.path("known").asInt());assertEquals(1,summary.path("evidenceLost").asInt());assertEquals(1,summary.path("pending").asInt());
 
-        // 마지막에 답한 순서: 미분류로(이해함으로 바뀜) → 주제안 → 이해.
+        // 답 대기(답없음: 스케줄링-WAL)는 결론 없이 주제 쌍과 수만 온다.
+        JsonNode pending=graph.path("pending");
+        assertEquals(1,pending.size());
+        assertEquals(List.of("a","b","count","crossTopic"),fields(pending.get(0)));
+        assertEquals(java.util.Set.of(os.toString(),db.toString()),java.util.Set.of(pending.get(0).path("a").path("id").asString(),pending.get(0).path("b").path("id").asString()));
+        assertEquals(1,pending.get(0).path("count").asInt());assertTrue(pending.get(0).path("crossTopic").asBoolean());
+        assertFalse(graph.toString().contains("결론-답없음"));
+
+        // 마지막에 답한 순서: 미분류로(이해함으로 바뀜) → 근거잃음 → 알던것 → 주제안 → 이해.
         JsonNode bridges=graph.path("bridges");
-        assertEquals(List.of(ids.get("미분류로"),ids.get("주제안"),ids.get("이해")),ids(bridges));
+        assertEquals(List.of(ids.get("미분류로"),ids.get("근거잃음"),ids.get("알던것"),ids.get("주제안"),ids.get("이해")),ids(bridges));
 
         JsonNode late=bridges.get(0);
-        assertEquals(List.of("id","revision","status","answeredAt","conclusion","relatedKeywords","a","b","externalKnowledge","crossTopic"),fields(late));
+        assertEquals(List.of("id","revision","status","answeredAt","conclusion","relatedKeywords","a","b","externalKnowledge","crossTopic","evidenceLost"),fields(late));
         assertEquals("understood",late.path("status").asString());
         assertEquals(answeredAt(ids.get("미분류로"),"understood"),java.time.Instant.parse(late.path("answeredAt").asString()));
         assertEquals("결론-미분류로",late.path("conclusion").asString());
@@ -101,16 +110,25 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         assertSide(late.path("a"),os.toString(),"운영체제",paging,"페이징");
         assertSide(late.path("b"),"none","미분류",memo,"메모");
         assertTrue(late.has("externalKnowledge") && late.path("externalKnowledge").isNull());
-        assertTrue(late.path("crossTopic").asBoolean());
+        assertTrue(late.path("crossTopic").asBoolean());assertFalse(late.path("evidenceLost").asBoolean());
 
-        JsonNode inside=bridges.get(1);
+        JsonNode lost=bridges.get(1);
+        assertEquals("confused",lost.path("status").asString());assertTrue(lost.path("evidenceLost").asBoolean());
+        assertSide(lost.path("a"),db.toString(),"데이터베이스",index,"인덱스");
+
+        JsonNode known=bridges.get(2);
+        assertEquals("known",known.path("status").asString());
+        assertEquals(answeredAt(ids.get("알던것"),"known"),java.time.Instant.parse(known.path("answeredAt").asString()));
+        assertSide(known.path("a"),os.toString(),"운영체제",sched,"스케줄링");
+
+        JsonNode inside=bridges.get(3);
         assertEquals("confused",inside.path("status").asString());
         assertEquals(answeredAt(ids.get("주제안"),"confused"),java.time.Instant.parse(inside.path("answeredAt").asString()));
         assertSide(inside.path("a"),db.toString(),"데이터베이스",buffer,"버퍼 풀");
         assertSide(inside.path("b"),db.toString(),"데이터베이스",wal,"WAL");
         assertFalse(inside.path("crossTopic").asBoolean());
 
-        JsonNode first=bridges.get(2);
+        JsonNode first=bridges.get(4);
         assertEquals(1,first.path("revision").asInt());
         assertSide(first.path("a"),os.toString(),"운영체제",paging,"페이징");
         assertSide(first.path("b"),db.toString(),"데이터베이스",buffer,"버퍼 풀");
@@ -122,6 +140,12 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         call("PUT","/api/notes/"+memo+"/topic","{\"topicId\":\""+db+"\"}").andExpect(status().isOk());
         JsonNode moved=json(call("GET","/api/graph/bridges",null)).path("bridges").get(0);
         assertSide(moved.path("b"),db.toString(),"데이터베이스",memo,"메모");
+
+        // 지운 근거 문장을 되돌리면 근거 소실이 풀린다(저장된 freshness는 evidence_lost 그대로다).
+        call("PUT","/api/notes/"+index,"{\"title\":\"인덱스\",\"body\":\"B+트리 인덱스는 범위 검색이 빠르다.\",\"version\":1}").andExpect(status().isOk());
+        graph=json(call("GET","/api/graph/bridges",null));
+        assertFalse(graph.path("bridges").get(1).path("evidenceLost").asBoolean());assertEquals(0,graph.path("summary").path("evidenceLost").asInt());
+
     }
 
     @Test void stalePathIsKeptAndReanalysisCountsOneRecommendation() throws Exception {

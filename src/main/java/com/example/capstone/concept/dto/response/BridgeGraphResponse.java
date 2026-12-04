@@ -7,7 +7,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import com.example.capstone.candidate.dto.response.RecommendationResponse;
 
 /**
- * 전체 그래프 v2. 노드는 최상위 주제, 연결(bridge)은 사용자가 답한 추천 하나다.
+ * 전체 그래프 v2. 노드는 최상위 주제, 연결(bridge)은 사용자가 답한 추천 하나, pending은 답 대기 추천의 주제 쌍별 개수다.
  * 수(topics·unassigned·summary)는 bridges를 {@code 500}개로 자르기 전의 전체를 센다.
  */
 public record BridgeGraphResponse(
@@ -17,12 +17,14 @@ public record BridgeGraphResponse(
         Counts unassigned,
         @Schema(description = "answeredAt 최신순, 같으면 id 순. 최대 500개", requiredMode = Schema.RequiredMode.REQUIRED)
         List<Bridge> bridges,
+        @Schema(description = "답 대기 추천의 주제 쌍별 개수. 결론은 주지 않는다. a.id <= b.id 순으로 묶고 정렬한다", requiredMode = Schema.RequiredMode.REQUIRED)
+        List<Pending> pending,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED)
         Summary summary) {
 
     public record Topic(UUID id, String name,
             @Schema(description = "이 주제와 모든 하위 주제의 노트 수") long noteCount,
-            @Schema(description = "한쪽 근거만 이 주제에 있는 연결 수") int crossCount,
+            @Schema(description = "한쪽 근거만 이 주제에 있는 연결 수 (답한 연결만)") int crossCount,
             @Schema(description = "두 근거가 모두 이 주제에 있는 연결 수") int internalCount,
             @Schema(description = "crossCount + internalCount 가운데 status=confused인 수") int confusedCount) {
     }
@@ -33,14 +35,20 @@ public record BridgeGraphResponse(
     public record Bridge(
             @Schema(description = "추천 id (Recommendation.id)") UUID id,
             @Schema(minimum = "1") int revision,
-            @Schema(allowableValues = {"understood", "confused"}) String status,
-            @Schema(description = "status를 정한 답의 시각 (understood는 최종 답, confused는 가장 최근 답)") Instant answeredAt,
+            @Schema(allowableValues = {"understood", "confused", "known"}) String status,
+            @Schema(description = "status를 정한 답의 시각 (understood·known은 최종 답, confused는 가장 최근 답)") Instant answeredAt,
             String conclusion,
             List<String> relatedKeywords,
             @Schema(description = "가장 새 결과를 낸 작업이 요청한 노트의 근거") Side a,
             @Schema(description = "다른 노트의 근거") Side b,
             @Schema(nullable = true, requiredMode = Schema.RequiredMode.REQUIRED) RecommendationResponse.ExternalKnowledge externalKnowledge,
-            @Schema(description = "a.topic.id와 b.topic.id가 다르면 true") boolean crossTopic) {
+            @Schema(description = "a.topic.id와 b.topic.id가 다르면 true") boolean crossTopic,
+            @Schema(description = "근거 문장이 지금 노트 본문에 하나라도 없으면 true (근거 소실)") boolean evidenceLost) {
+    }
+
+    /** 답 대기 추천이 이을 주제 쌍과 그 수. a.id와 b.id가 같으면 주제 안 연결이다 */
+    public record Pending(TopicRef a, TopicRef b, @Schema(minimum = "1") int count,
+            @Schema(description = "a.id와 b.id가 다르면 true") boolean crossTopic) {
     }
 
     public record Side(TopicRef topic, RecommendationResponse.Evidence evidence) {
@@ -50,6 +58,11 @@ public record BridgeGraphResponse(
     public record TopicRef(@Schema(description = "주제 UUID 또는 none") String id, String name) {
     }
 
-    public record Summary(int understood, int confused, int known, int evidenceLost) {
+    public record Summary(
+            @Schema(description = "status=understood인 연결 수") int understood,
+            @Schema(description = "status=confused인 연결 수") int confused,
+            @Schema(description = "status=known인 연결 수") int known,
+            @Schema(description = "근거 문장을 잃은 답한 추천 수. 그린 것(evidenceLost=true)과 근거 노트가 지워져 그리지 못한 것을 모두 센다") int evidenceLost,
+            @Schema(description = "답 대기 추천 수 (pending의 count 합)") int pending) {
     }
 }
