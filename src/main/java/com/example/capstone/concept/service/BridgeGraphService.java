@@ -17,7 +17,9 @@ import com.example.capstone.candidate.service.RecommendationService;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.Bridge;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.Counts;
+import com.example.capstone.concept.dto.response.BridgeGraphResponse.NoteRef;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.Pending;
+import com.example.capstone.concept.dto.response.BridgeGraphResponse.PendingNotes;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.Side;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.Summary;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.TopicRef;
@@ -32,7 +34,8 @@ import com.example.capstone.topic.service.TopicService;
  *   <li>답한 추천({@link RecommendationRepository#bridges})은 이해함·이해 안 됨·알고 있던 내용 모두 연결이 된다.
  *       근거 문장이 지금 본문에 없으면 evidenceLost로 표시해 남긴다. 근거 노트가 지워져 주제를 알 수 없으면 그리지 않고
  *       summary.evidenceLost에만 센다.</li>
- *   <li>답 대기 추천({@link RecommendationRepository#open}의 status=pending)은 결론 없이 주제 쌍별 개수(pending)로만 준다.</li>
+ *   <li>답 대기 추천({@link RecommendationRepository#open}의 status=pending)은 결론 없이 주제 쌍별 개수(pending)와
+ *       노트 쌍별 개수(pendingNotes)로만 준다. 노트 쌍은 그래프가 주제를 펼쳐 이어진 노트를 그릴 때 쓴다. 둘 다 주장 하나를 하나로 센다.</li>
  *   <li>근거 노트의 주제는 지금 그 노트가 속한 주제의 최상위 주제다. 주제 계층은 사이드바와 같은 목록을 한 번 읽어 올린다.</li>
  *   <li>수는 전부 센 뒤에 bridges를 answeredAt 최신순(같으면 id 순)으로 {@link #LIMIT}개까지 자른다.</li>
  * </ul>
@@ -89,6 +92,7 @@ public class BridgeGraphService {
         }
         bridges.sort(Comparator.comparing(Bridge::answeredAt).reversed().thenComparing(bridge -> bridge.id().toString()));
         var pending = new TreeMap<String, Pending>();
+        var pendingNotes = new TreeMap<String, PendingNotes>();
         int pendingTotal = 0;
         for (JsonNode row : recommendations.open(user)) {
             if (!"pending".equals(row.path("status").asString())) continue;
@@ -100,6 +104,14 @@ public class BridgeGraphService {
             }
             pending.merge(a.id() + "~" + b.id(), new Pending(a, b, 1, !a.id().equals(b.id())),
                     (x, y) -> new Pending(x.a(), x.b(), x.count() + 1, x.crossTopic()));
+            NoteRef na = note(row.path("a"), hierarchy.top(row.path("aTopicId"))), nb = note(row.path("b"), hierarchy.top(row.path("bTopicId")));
+            if (na.noteId().toString().compareTo(nb.noteId().toString()) > 0) {
+                NoteRef swap = na;
+                na = nb;
+                nb = swap;
+            }
+            pendingNotes.merge(na.noteId() + "~" + nb.noteId(), new PendingNotes(na, nb, 1),
+                    (x, y) -> new PendingNotes(x.a(), x.b(), x.count() + 1));
             pendingTotal++;
         }
         var nodes = hierarchy.roots.stream().map(topic -> {
@@ -108,8 +120,12 @@ public class BridgeGraphService {
         }).toList();
         int[] none = tally.getOrDefault(TopicGraphService.UNASSIGNED, new int[3]);
         return new BridgeGraphResponse(nodes, new Counts(list.unassignedNoteCount(), none[0], none[1], none[2]),
-                List.copyOf(bridges.subList(0, Math.min(LIMIT, bridges.size()))), List.copyOf(pending.values()),
+                List.copyOf(bridges.subList(0, Math.min(LIMIT, bridges.size()))), List.copyOf(pending.values()), List.copyOf(pendingNotes.values()),
                 new Summary(understood, confused, known, evidenceLost, pendingTotal));
+    }
+
+    private static NoteRef note(JsonNode evidence, TopicRef topic) {
+        return new NoteRef(UUID.fromString(evidence.path("noteId").asString()), evidence.path("noteTitle").asString(), topic);
     }
 
     /** slot 0은 crossCount, 1은 internalCount. 이해 안 됨이면 confusedCount(2)도 하나 올린다. */

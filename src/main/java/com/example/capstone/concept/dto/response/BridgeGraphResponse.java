@@ -19,6 +19,8 @@ public record BridgeGraphResponse(
         List<Bridge> bridges,
         @Schema(description = "답 대기 추천의 주제 쌍별 개수. 결론은 주지 않는다. a.id <= b.id 순으로 묶고 정렬한다", requiredMode = Schema.RequiredMode.REQUIRED)
         List<Pending> pending,
+        @Schema(description = "답 대기 추천의 노트 쌍별 개수. 결론은 주지 않는다. a.noteId <= b.noteId 순으로 묶고 정렬한다", requiredMode = Schema.RequiredMode.REQUIRED)
+        List<PendingNotes> pendingNotes,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED)
         Summary summary) {
 
@@ -49,6 +51,14 @@ public record BridgeGraphResponse(
     /** 답 대기 추천이 이을 주제 쌍과 그 수. a.id와 b.id가 같으면 주제 안 연결이다 */
     public record Pending(TopicRef a, TopicRef b, @Schema(minimum = "1") int count,
             @Schema(description = "a.id와 b.id가 다르면 true") boolean crossTopic) {
+    }
+
+    /** 답 대기 추천이 이을 두 근거 노트와 그 수. 그래프가 주제를 펼쳐 노트 사이 선을 그릴 때 쓴다 */
+    public record PendingNotes(NoteRef a, NoteRef b, @Schema(minimum = "1") int count) {
+    }
+
+    /** 근거 노트와 그 노트가 지금 속한 최상위 주제 */
+    public record NoteRef(UUID noteId, String noteTitle, TopicRef topic) {
     }
 
     public record Side(TopicRef topic, RecommendationResponse.Evidence evidence) {

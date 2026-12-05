@@ -72,7 +72,7 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where claim_id=?",String.class,UUID.fromString(ids.get("근거잃음"))));
 
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store")));
-        assertEquals(List.of("topics","unassigned","bridges","pending","summary"),fields(graph));
+        assertEquals(List.of("topics","unassigned","bridges","pending","pendingNotes","summary"),fields(graph));
 
         // 최상위 주제만, 사이드바 순서. 하위 주제의 노트도 최상위 주제의 수에 들어간다. 알고 있던 내용과 근거를 잃은 연결도 센다.
         JsonNode topics=graph.path("topics");
@@ -96,6 +96,11 @@ class BridgeGraphIntegrationTest extends ApiIntegrationSupport {
         assertEquals(java.util.Set.of(os.toString(),db.toString()),java.util.Set.of(pending.get(0).path("a").path("id").asString(),pending.get(0).path("b").path("id").asString()));
         assertEquals(1,pending.get(0).path("count").asInt());assertTrue(pending.get(0).path("crossTopic").asBoolean());
         assertFalse(graph.toString().contains("결론-답없음"));
+        // 노트 쌍별로도 온다 (스케줄링-WAL). 결론은 싣지 않는다
+        JsonNode notes=graph.path("pendingNotes");
+        assertEquals(1,notes.size());assertEquals(1,notes.get(0).path("count").asInt());
+        assertEquals(java.util.Set.of(sched.toString(),wal.toString()),java.util.Set.of(notes.get(0).path("a").path("noteId").asString(),notes.get(0).path("b").path("noteId").asString()));
+        assertEquals(List.of("noteId","noteTitle","topic"),fields(notes.get(0).path("a")));
 
         // 마지막에 답한 순서: 미분류로(이해함으로 바뀜) → 근거잃음 → 알던것 → 주제안 → 이해.
         JsonNode bridges=graph.path("bridges");
