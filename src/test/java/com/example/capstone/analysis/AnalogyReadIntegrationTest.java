@@ -197,7 +197,6 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
                 card(e,t,"p1",IDEA+"2",DIFFERENCE,item(e,"버스",E1,t,"CPU",S1),item(e,"프레임 길이 상한",E2,t,"time quantum",S2))),null);
         assertEquals(2,json(call("GET","/api/recommendations",null)).path("recommendations").size());
-        // 최종 답(이해함·알고 있던 내용)이 있는 카드는 검토 이벤트(추가 전용)가 결과를 가리켜 지금 노트를 지울 때 함께 지워지지 않는다. 여기서는 이해가 안 됨으로 답한다.
         UUID answered=cardWith(e.id(),s.id());feedback(answered,"confused");
         UUID waiting=cardWith(e.id(),t.id());
         assertEquals(2,cards(e.id()).size());
@@ -298,11 +297,12 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         UUID understood=cardById(e.id(),IDEA+"이해"),known=cardById(e.id(),IDEA+"앎"),confused=cardById(e.id(),IDEA+"모름");
         String conflict=feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"known");
         assertEquals("204/204/409",conflict);
-        assertEquals("accepted",reviewStatus(understood));
-        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,understood));
-        assertEquals("new_understanding",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,understood));
+        // 비슷한 개념 카드의 답은 recommendation_feedback에만 남고 검토 이벤트·검토 상태는 바뀌지 않는다
+        assertEquals("unreviewed",reviewStatus(understood));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,understood));
+        assertEquals(1,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.claim_id=? and f.action='understood'",Integer.class,understood));
         assertEquals(204,feedbackStatus(known,"known"));
-        assertEquals("already_known",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,known));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,known));assertEquals("unreviewed",reviewStatus(known));
         assertEquals(204,feedbackStatus(confused,"confused"));assertEquals(204,feedbackStatus(confused,"confused"));
         assertEquals("unreviewed",reviewStatus(confused));assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,confused));
         // 이해가 안 됨 뒤에는 목록에 남고 최종 답을 받을 수 있다
@@ -317,13 +317,46 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         call("POST","/api/recommendations/"+understood+"/feedback","{\"action\":\"understood\"}",otherBearer).andExpect(status().isNotFound());
         call("POST","/api/recommendations/"+UUID.randomUUID()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNotFound());
         call("POST","/api/recommendations/"+understood+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}",otherBearer).andExpect(status().isNotFound());
-        // 검토 이벤트는 켜져 있어도 GET /reviews에 나오지 않고, 결과 id는 후보 API에서 404다
-        assertTrue(json(call("GET","/api/reviews",null)).path("reviews").isEmpty());
+        // 새 결론 카드의 답은 지금처럼 검토 이벤트(accept)를 남기고 검토 상태가 accepted가 된다
+        UUID conclusion=conclusionId("새 결론");feedback(conclusion,"understood");
+        assertEquals("accepted",reviewStatus(conclusion));assertEquals(1,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,conclusion));
+        assertEquals("new_understanding",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,conclusion));
+        // 켜져 있어도 GET /reviews에는 새 결론 카드의 이벤트뿐이고 비슷한 개념 카드의 흔적이 없다. 결과 id는 후보 API에서 404다
+        JsonNode reviewed=json(call("GET","/api/reviews",null)).path("reviews");assertEquals(1,reviewed.size());
+        assertEquals(jdbc.queryForObject("select id from analysis_result where claim_id=?",UUID.class,conclusion).toString(),reviewed.get(0).path("candidateId").asString());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.kind='analogy'",Integer.class));
         UUID resultId=jdbc.queryForObject("select id from analysis_result where claim_id=? order by created_at desc limit 1",UUID.class,understood);
         call("GET","/api/candidates/"+resultId,null).andExpect(status().isNotFound());
         call("POST","/api/candidates/"+resultId+"/review",review("k1")).andExpect(status().isNotFound());
         assertTrue(json(call("GET","/api/candidates?view=history&limit=5",null)).path("results").valueStream().noneMatch(r->r.path("id").asString().equals(resultId.toString())));
         assertEquals(1,json(call("GET","/api/candidates?view=history&limit=5",null)).path("results").size());
+    }
+
+    @Test void 최종_답을_받은_카드도_지금_노트를_지우면_카드와_답이_함께_지워지고_다른_쪽_노트는_근거_소실이다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),t=newNote("다른 노트",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"d1",IDEA+"이해",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,t,"d2",IDEA+"앎",DIFFERENCE,item(e,"버스",E1,t,"CPU",S1),item(e,"프레임 길이 상한",E2,t,"time quantum",S2))),null);
+        UUID understood=cardById(e.id(),IDEA+"이해"),known=cardById(e.id(),IDEA+"앎");
+        feedback(understood,"understood");feedback(known,"known");
+        // 답한 뒤에도 후보·검토 API에 흔적이 없다
+        assertTrue(json(call("GET","/api/reviews",null)).path("reviews").isEmpty());
+        assertTrue(json(call("GET","/api/candidates?view=history&limit=5",null)).path("results").isEmpty());
+        assertTrue(json(call("GET","/api/candidates",null)).path("results").isEmpty());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event where user_id=?",Integer.class,userId));
+        assertEquals(2,jdbc.queryForObject("select count(*) from recommendation_feedback where user_id=?",Integer.class,userId));
+        assertEquals(409,feedbackStatus(understood,"known"));assertEquals(204,feedbackStatus(known,"known"));
+
+        // 다른 쪽 노트(B)를 지우면 그 카드는 근거 소실이다
+        call("DELETE","/api/notes/"+t.id(),null).andExpect(status().isNoContent());
+        assertNull(jdbc.queryForObject("select g.b_note_id from analysis_analogy g join analysis_result r on r.id=g.result_id where r.claim_id=?",UUID.class,known));
+        assertEquals(1,json(call("GET","/api/graph/bridges",null)).path("summary").path("evidenceLost").asInt());
+        // 지금 노트(A)를 지우면 카드와 답이 함께 지워진다
+        call("DELETE","/api/notes/"+e.id(),null).andExpect(status().isNoContent());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_analogy where user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_analogy_item i join analysis_analogy g on g.result_id=i.result_id where g.user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback where user_id=?",Integer.class,userId));
+        assertTrue(json(call("GET","/api/graph/bridges",null)).path("bridges").isEmpty());
     }
 
     @Test void 챗봇은_같은_경로로_카드의_공통_발상과_다른_점_앞의_대응_항목_두_개를_배경_자료로_보낸다() throws Exception {

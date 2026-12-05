@@ -147,7 +147,9 @@ public class RecommendationService {
         if(!result.path("intact").asBoolean())
             throw new ApiException(ErrorCode.RECOMMENDATION_STALE,"근거 문장이 노트에서 사라져 답할 수 없습니다.",java.util.Map.of("freshness","evidence_lost"));
         UUID resultId=UUID.fromString(result.path("id").asString());
-        if(!action.equals("confused")) {
+        // 비슷한 개념 카드의 답은 recommendation_feedback에만 남기고 검토 이벤트(추가 전용, 결과를 가리킴)는 만들지 않는다.
+        // 이벤트가 있으면 그 카드가 속한 작업의 노트를 지울 때 외래 키에 막힌다. 후보·검토 API와 받아들인 지식은 이 카드를 읽지 않는다.
+        if(!analogy && !action.equals("confused")) {
             String key="recommendation-feedback:"+claim+":"+action;
             var review=action.equals("understood")?new ReviewEventRequest(0,"accept",null,"new_understanding",null,key):new ReviewEventRequest(0,"accept",null,"already_known",null,key);
             reviews.review(user,resultId,result.path("revision").asInt()+1,review,AiResponseValidator.hash(resultId+":"+key));
