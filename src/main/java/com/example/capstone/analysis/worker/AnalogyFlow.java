@@ -1,0 +1,508 @@
+package com.example.capstone.analysis.worker;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import com.example.capstone.analysis.client.AiCallException;
+import com.example.capstone.analysis.client.AiHttpClient;
+import com.example.capstone.analysis.client.AiOperation;
+import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.analysis.client.AnalogyText;
+import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.config.AnalogyProperties;
+import com.example.capstone.analysis.domain.AnalogyCard;
+import com.example.capstone.analysis.repository.AnalogyMemoRepository;
+import com.example.capstone.analysis.repository.AnalogyResultRepository;
+import com.example.capstone.analysis.repository.AnalogyRunRepository;
+import com.example.capstone.analysis.repository.NoteParagraphRepository;
+import com.example.capstone.analysis.service.AnalogyCaller;
+import com.example.capstone.analysis.service.AnalogyIndexService;
+import com.example.capstone.analysis.service.AnalogyIndexService.Text;
+import com.example.capstone.analysis.service.AnalogyStop;
+import com.example.capstone.analysis.service.AnalysisWorkService;
+import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
+import com.example.capstone.global.feature.service.FeatureFlagService;
+
+/**
+ * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). worker가 기존 두 흐름(공유 키워드 경로, R1·R2 도출)이 끝난 뒤
+ * 같은 작업 안에서 부르고, 검사를 통과한 카드는 작업 게시와 함께 게시된다.
+ * <ol>
+ * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
+ * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다.</li>
+ * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.</li>
+ * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
+ * </ol>
+ * 꺼진 계정은 플래그 조회 하나 뒤 아무것도 하지 않는다. 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
+ * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 다른 분석 작업의 대기, 작업의 대체·lease를 확인한다. 색인·단계 결과 보관은 작업 게시와 따로 커밋한다.
+ */
+@Component
+public class AnalogyFlow {
+    /** 계약의 상한: 한 요청의 문단·질의, 질의마다 후보, 후보 글, 주제 이름, 다른 주제 수, 대응 작성 시도, 노트당 답 대기 카드. */
+    static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
+    /** record의 published 값: 작업이 게시되지 않음, 카드 저장만 실패. */
+    public static final int NOT_PUBLISHED=-1,CARDS_FAILED=-2;
+    static final String UNASSIGNED="미분류";
+    private final FeatureFlagService features;
+    private final AnalogyProperties properties;
+    private final AnalogyIndexService index;
+    private final NoteParagraphRepository paragraphs;
+    private final AnalogyMemoRepository memos;
+    private final AnalogyRunRepository runs;
+    private final AnalogyResultRepository results;
+    private final AnalysisWorkService work;
+    private final AiHttpClient client;
+    private final AiResponseValidator validator;
+    private final AiPipelineConfiguration configuration;
+    private final ObjectMapper mapper;
+    private final TransactionTemplate transaction;
+
+    public AnalogyFlow(FeatureFlagService features,AnalogyProperties properties,AnalogyIndexService index,NoteParagraphRepository paragraphs,
+            AnalogyMemoRepository memos,AnalogyRunRepository runs,AnalogyResultRepository results,AnalysisWorkService work,AiHttpClient client,
+            AiResponseValidator validator,AiPipelineConfiguration configuration,ObjectMapper mapper,TransactionTemplate transaction) {
+        this.features=features;this.properties=properties;this.index=index;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;
+        this.results=results;this.work=work;this.client=client;this.validator=validator;this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
+    }
+
+    /** 끝난 모양(DeveloperAnalogyRun). cards는 검사를 통과한 카드이고 게시는 작업 게시와 함께 한다. 토큰은 AI가 알려 주지 않았으면 null이다. */
+    public record Outcome(String status,String reason,int queries,int candidates,int attempts,List<AnalogyCard> cards,
+            Long inputTokens,Long outputTokens,Instant started,Instant finished) {
+        public Outcome { cards=List.copyOf(cards); }
+    }
+
+    /** 이 사용자에게 꺼져 있으면 null이다(플래그 조회 하나, AI 호출·쓰기 없음). 켜져 있으면 끝난 모양을 돌려주고 예외를 던지지 않는다. */
+    public Outcome run(Work job) {
+        try { if(!features.analogyEnabled(job.userId())) return null; }
+        catch(RuntimeException unknown) { return null; }
+        var run=new Run(job);
+        run.execute();
+        return run.outcome();
+    }
+
+    /**
+     * 실행 기록을 작업당 한 행으로 남긴다(작업 게시와 따로 커밋). published는 게시한 카드 수, 작업이 게시되지 않았으면 NOT_PUBLISHED,
+     * 기존 결과만 게시되고 카드 저장이 실패했으면 CARDS_FAILED다. 기록이 실패해도 던지지 않는다.
+     */
+    public void record(Work job,Outcome outcome,int published) {
+        try {
+            String status=outcome.status(),reason=outcome.reason();int cards=outcome.cards().size();
+            if(published==NOT_PUBLISHED && !"skipped".equals(status)) { status="partial";reason=AnalogyStop.SUPERSEDED;cards=0; }
+            else if(published==CARDS_FAILED) { status="failed";reason="INTERNAL";cards=0; }
+            else if(published>=0) cards=published;
+            Instant finished="skipped".equals(status)?outcome.started():outcome.finished();
+            final String s=status,r=reason;final int c=cards;
+            transaction.executeWithoutResult(tx->runs.record(job.id(),job.userId(),s,r,outcome.queries(),outcome.candidates(),outcome.attempts(),c,
+                    outcome.inputTokens(),outcome.outputTokens(),outcome.started(),finished));
+        } catch(RuntimeException ignored) { /* 기록 실패는 작업 결과와 무관하다. */ }
+    }
+
+    private record Para(UUID id,UUID noteId,int ordinal,List<String> headingPath,String text,String textSha256,String positionKey,
+            int start,int end,float[] vector,UUID rootId,String topicName,String bodySha256) { }
+    private static final class Hypothesis {
+        final String key;final JsonNode value;final List<String> texts;volatile List<float[]> vectors;
+        Hypothesis(String key,JsonNode value,List<String> texts) { this.key=key;this.value=value;this.texts=texts; }
+        List<float[]> generated() { return vectors==null?List.of():vectors; }
+    }
+    private record Ranked(Para query,List<Para> candidates,String key) { }
+    private record Pick(Para query,Para candidate,double similarity) { }
+
+    /** 작업 하나의 흐름. 이 작업의 AI 호출 경로(AnalogyCaller)이기도 하다. */
+    private final class Run implements AnalogyCaller {
+        private final Work job;
+        private final Instant started=Instant.now(),deadline;
+        private final JsonNode note;
+        private final List<AnalogyCard> cards=new ArrayList<>();
+        private final AtomicLong input=new AtomicLong(),output=new AtomicLong();
+        private final AtomicBoolean measured=new AtomicBoolean();
+        private final Map<UUID,JsonNode> others=new HashMap<>();
+        private String status,reason;
+        private int queries,candidates,attempts;
+        private Instant finished;
+
+        Run(Work job) {
+            this.job=job;
+            Instant byJob=job.deadline().minus(properties.deadlineMargin()),byFlow=started.plus(properties.flowLimit());
+            deadline=byJob.isBefore(byFlow)?byJob:byFlow;
+            note=job.documents().stream().filter(doc->doc.path("noteId").asString().equals(job.noteId().toString())).findFirst().orElse(null);
+        }
+        Outcome outcome() {
+            return new Outcome(status,reason,queries,candidates,attempts,cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
+        }
+        void execute() {
+            try {
+                if(read(()->runs.waiting(job.id(),job.noteId()))) { finish("skipped",AnalogyStop.YIELDED);return; }
+                if(Duration.between(Instant.now(),deadline).compareTo(properties.minimumTime())<0) { finish("skipped","TIME_BUDGET");return; }
+                if(note==null || !index.ready()) { finish("skipped","AI_UNAVAILABLE");return; }
+                int slots=CARDS-Math.max(0,results.openCardCount(job.userId(),job.noteId()));
+                if(slots<=0) { finish("skipped","CARD_LIMIT");return; }
+                flow(slots);
+                if(status==null) finish("completed",null);
+            } catch(AnalogyStop stop) { stopped(stop.reason()); }
+            catch(AnalysisWorkService.LeaseLostException lost) { stopped(AnalogyStop.SUPERSEDED); }
+            // 흐름 시간이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
+            catch(AiCallException failure) { stopped(failure.retryable() && exhausted()?"TIMEOUT":failure.reason().name()); }
+            catch(RuntimeException failure) { stopped("INTERNAL"); }
+        }
+        /**
+         * 흐름의 시간이 다 된 것·양보·대체는 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는 그때까지 카드가 있으면 partial,
+         * 없으면 failed다. 대체된 작업의 카드는 게시되지 않는다.
+         */
+        private void stopped(String code) {
+            if(AnalogyStop.SUPERSEDED.equals(code)) cards.clear();
+            boolean partial=AnalogyStop.YIELDED.equals(code) || AnalogyStop.SUPERSEDED.equals(code) || "TIMEOUT".equals(code) && exhausted() || !cards.isEmpty();
+            finish(partial?"partial":"failed",code);
+        }
+        private boolean exhausted() { return !Instant.now().plusMillis(200).isBefore(deadline); }
+        private void finish(String status,String reason) { this.status=status;this.reason=reason;finished=Instant.now(); }
+
+        private void flow(int slots) {
+            UUID user=job.userId(),id=job.noteId();
+            indexNote();
+            List<Para> own=read(()->paragraphs.paragraphs(user,id)).stream().map(row->para(row,null,UNASSIGNED)).limit(properties.queries()).toList();
+            if(own.isEmpty()) { finish("skipped","NO_PARAGRAPHS");return; }
+            JsonNode root=read(()->paragraphs.root(user,id));
+            UUID rootId=root==null?null:UUID.fromString(root.path("id").asString());
+            String topicName=root==null?UNASSIGNED:AnalogyText.cut(root.path("name").asString(),TOPIC);
+            List<Para> pool=read(()->paragraphs.candidates(user,id,rootId,properties.segmentProfile(),index.embeddingProfile())).stream()
+                    .map(row->para(row,row.path("rootId").isString()?UUID.fromString(row.path("rootId").asString()):null,row.path("topicName").asString())).toList();
+            if(pool.isEmpty()) { finish("skipped","NO_CANDIDATES");return; }
+            queries=own.size();candidates=pool.size();
+            Map<UUID,Hypothesis> hypotheses=hypotheses(own,topicName,otherTopics(pool,topicName));
+            List<float[]> vectors=pool.stream().map(Para::vector).toList();
+            var ranked=new ArrayList<Ranked>();
+            for(Para query:own) {
+                Hypothesis hypothesis=hypotheses.get(query.id());
+                if(hypothesis==null) continue;      // 가상 대응이 failed인 문단은 이번 질의에서 뺀다.
+                List<Para> top=AnalogyRanking.order(query.vector(),hypothesis.generated(),vectors,TOP).stream().map(pool::get).toList();
+                ranked.add(new Ranked(query,top,rankingKey(query,topicName,top)));
+            }
+            Map<UUID,Para> chosen=rankings(ranked,topicName);
+            var picks=new ArrayList<Pick>();
+            for(Ranked r:ranked) {
+                Para candidate=chosen.get(r.query().id());
+                if(candidate!=null) picks.add(new Pick(r.query(),candidate,AnalogyRanking.similarity(r.query().vector(),hypotheses.get(r.query().id()).generated(),candidate.vector())));
+            }
+            picks.sort(Comparator.comparingDouble((Pick p)->-p.similarity()).thenComparingInt(p->p.query().ordinal()));
+            var used=new HashSet<UUID>();
+            for(Pick pick:picks) {
+                if(cards.size()>=slots || attempts>=ATTEMPTS) break;
+                if(used.add(pick.candidate().id())) card(pick);     // 같은 후보 문단은 유사도가 가장 높은 질의에만 쓴다.
+            }
+        }
+
+        /** 요청 노트를 이 작업의 본문으로 색인한다. */
+        private void indexNote() {
+            UUID user=job.userId(),id=job.noteId();
+            if(!index.segmented(index.state(user,id),note.path("bodySha256").asString())) index.segment(this,user,note);
+            all(index.missing(user,id).stream().map(batch->(Callable<Void>)()->{ index.store(user,id,index.embed(this,batch));return null; }).toList());
+        }
+
+        /** 다른 최상위 주제 가운데 후보 문단이 많은 30개(이름순으로 보낸다). 미분류와 이 노트의 주제는 넣지 않는다. */
+        private List<String> otherTopics(List<Para> pool,String topicName) {
+            var counts=new LinkedHashMap<String,Integer>();
+            for(Para p:pool) if(p.rootId()!=null) counts.merge(AnalogyText.cut(p.topicName(),TOPIC),1,Integer::sum);
+            counts.remove(topicName);counts.remove(UNASSIGNED);
+            return counts.entrySet().stream().sorted(Map.Entry.<String,Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .limit(OTHER_TOPICS).map(Map.Entry::getKey).sorted().toList();
+        }
+
+        /** 질의 문단마다 가상 대응과 그 글의 임베딩. 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다. */
+        private Map<UUID,Hypothesis> hypotheses(List<Para> own,String topicName,List<String> otherTopics) {
+            Map<UUID,Hypothesis> out=new ConcurrentHashMap<>();var misses=new ArrayList<Para>();
+            for(Para query:own) {
+                String key=key("hypothesis",properties.hypothesesProfile(),index.embeddingProfile(),query.headingPath(),query.text(),topicName,otherTopics);
+                JsonNode memo=read(()->memos.find(job.userId(),"hypothesis",key));
+                if(memo==null) { misses.add(query);continue; }
+                var hypothesis=new Hypothesis(key,memo.path("value"),AnalogyIndexService.strings(memo.path("value").path("texts")));
+                if(memo.path("vectors").isString()) hypothesis.vectors=AnalogyIndexService.decode(memo.path("vectors").asString());
+                out.put(query.id(),hypothesis);
+            }
+            all(sized(misses,BATCH,batch->hypothesesRequest(batch,topicName,otherTopics)).stream().map(batch->(Callable<Void>)()->{
+                ObjectNode request=hypothesesRequest(batch,topicName,otherTopics);
+                JsonNode response=call("hypotheses:"+AiResponseValidator.hash(request.path("paragraphs").toString()),AiOperation.ANALOGY_HYPOTHESES,request,properties.hypothesesProfile());
+                for(var item:response.path("hypotheses")) {
+                    if(!"generated".equals(item.path("status").asString())) continue;
+                    Para query=batch.stream().filter(p->p.id().toString().equals(item.path("paragraphId").asString())).findFirst().orElseThrow();
+                    var texts=new ArrayList<String>();
+                    String summary=item.path("summary").asString().strip();if(!summary.isEmpty()) texts.add(summary);
+                    for(var analog:item.path("analogs")) { String text=analog.path("text").asString().strip();if(!text.isEmpty()) texts.add(text); }
+                    ObjectNode value=mapper.createObjectNode().put("status","generated");value.set("summary",item.path("summary"));value.set("analogs",item.path("analogs"));
+                    value.set("texts",mapper.valueToTree(texts));
+                    String key=key("hypothesis",properties.hypothesesProfile(),index.embeddingProfile(),query.headingPath(),query.text(),topicName,otherTopics);
+                    write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",key,value,null));
+                    out.put(query.id(),new Hypothesis(key,value,texts));
+                }
+                return null;
+            }).toList());
+            // 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다.
+            var texts=new ArrayList<Text>();var owners=new HashMap<String,Hypothesis>();var positions=new HashMap<String,Integer>();
+            for(var hypothesis:out.values()) {
+                if(hypothesis.vectors!=null || hypothesis.texts.isEmpty()) continue;
+                for(int i=0;i<hypothesis.texts.size();i++) { String id="g"+texts.size();texts.add(new Text(id,hypothesis.texts.get(i)));owners.put(id,hypothesis);positions.put(id,i); }
+            }
+            var embedded=new ConcurrentHashMap<String,float[]>();
+            all(index.batches(texts).stream().map(batch->(Callable<Void>)()->{ embedded.putAll(index.embed(this,batch));return null; }).toList());
+            var filled=new HashMap<Hypothesis,float[][]>();
+            embedded.forEach((id,vector)->filled.computeIfAbsent(owners.get(id),h->new float[h.texts.size()][])[positions.get(id)]=vector);
+            for(var entry:filled.entrySet()) {
+                Hypothesis hypothesis=entry.getKey();hypothesis.vectors=List.of(entry.getValue());
+                write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",hypothesis.key,hypothesis.value,AnalogyIndexService.encode(hypothesis.vectors)));
+            }
+            return out;
+        }
+        private ObjectNode hypothesesRequest(List<Para> batch,String topicName,List<String> otherTopics) {
+            ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",properties.hypothesesProfile());
+            request.put("topicName",topicName);request.set("otherTopics",mapper.valueToTree(otherTopics));
+            ArrayNode items=request.putArray("paragraphs");
+            for(Para p:batch) { ObjectNode item=items.addObject().put("paragraphId",p.id().toString());item.set("headingPath",mapper.valueToTree(p.headingPath()));item.put("text",p.text()); }
+            return request;
+        }
+
+        /** 질의마다 고르기 1위. 질의 문단 글과 후보 구성이 같으면 보관한 순서를 쓴다(후보는 행 id가 아니라 노트 id와 글 해시로 기억한다). */
+        private Map<UUID,Para> rankings(List<Ranked> ranked,String topicName) {
+            Map<UUID,Para> chosen=new ConcurrentHashMap<>();var misses=new ArrayList<Ranked>();
+            for(Ranked r:ranked) {
+                JsonNode memo=read(()->memos.find(job.userId(),"ranking",r.key()));
+                if(memo==null) { misses.add(r);continue; }
+                JsonNode first=memo.path("value").path("ranked").path(0);
+                r.candidates().stream().filter(c->c.noteId().toString().equals(first.path(0).asString()) && c.textSha256().equals(first.path(1).asString()))
+                        .findFirst().ifPresent(c->chosen.put(r.query().id(),c));
+            }
+            all(sized(misses,BATCH,batch->rankingsRequest(batch,topicName)).stream().map(batch->(Callable<Void>)()->{
+                ObjectNode request=rankingsRequest(batch,topicName);
+                JsonNode response=call("rank:"+AiResponseValidator.hash(request.path("queries").toString()),AiOperation.ANALOGY_RANKINGS,request,properties.rankProfile());
+                for(var item:response.path("rankings")) {
+                    if(!"ranked".equals(item.path("status").asString())) continue;
+                    Ranked r=batch.stream().filter(b->b.query().id().toString().equals(item.path("paragraphId").asString())).findFirst().orElseThrow();
+                    var byId=new HashMap<String,Para>();r.candidates().forEach(c->byId.put(c.id().toString(),c));
+                    ArrayNode order=mapper.createArrayNode();
+                    for(var id:item.path("ranked")) { Para c=byId.get(id.asString());order.addArray().add(c.noteId().toString()).add(c.textSha256()); }
+                    ObjectNode value=mapper.createObjectNode().put("status","ranked");value.set("ranked",order);
+                    write(()->memos.save(job.userId(),job.noteId(),null,"ranking",r.key(),value,null));
+                    if(!item.path("ranked").isEmpty()) chosen.put(r.query().id(),byId.get(item.path("ranked").get(0).asString()));
+                }
+                return null;
+            }).toList());
+            return chosen;
+        }
+        /** 후보는 검색 순위가 드러나지 않게 candidateId 순으로 보낸다. 글은 앞 700자다. */
+        private ObjectNode rankingsRequest(List<Ranked> batch,String topicName) {
+            ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",properties.rankProfile());request.put("topicName",topicName);
+            ArrayNode items=request.putArray("queries");
+            for(Ranked r:batch) {
+                ObjectNode query=items.addObject().put("paragraphId",r.query().id().toString());query.set("headingPath",mapper.valueToTree(r.query().headingPath()));query.put("text",r.query().text());
+                ArrayNode list=query.putArray("candidates");
+                for(Para c:r.candidates().stream().sorted(Comparator.comparing(c->c.id().toString())).toList()) {
+                    ObjectNode candidate=list.addObject().put("candidateId",c.id().toString()).put("topicName",AnalogyText.cut(c.topicName(),TOPIC));
+                    candidate.set("headingPath",mapper.valueToTree(c.headingPath()));candidate.put("text",AnalogyText.cut(c.text(),PICK_TEXT));
+                }
+            }
+            return request;
+        }
+        private String rankingKey(Para query,String topicName,List<Para> top) {
+            var identity=top.stream().map(c->List.of(c.noteId().toString(),c.textSha256(),AnalogyText.cut(c.topicName(),TOPIC),String.join("\u001f",c.headingPath()))).map(List::toString).sorted().toList();
+            return key("ranking",properties.rankProfile(),query.headingPath(),query.text(),topicName,identity);
+        }
+
+        /**
+         * 카드 후보 하나: 대응 작성과 검사. 두 문단의 글이 같으면 보관한 결과(통과·탈락·검사 전)를 쓰고 시도로 세지 않는다.
+         * 검사에서 pass가 아닌 항목은 버리고, 남은 항목이 둘 이상이고 공통 발상과 다른 점이 모두 pass일 때만 카드다.
+         */
+        private void card(Pick pick) {
+            Para query=pick.query(),candidate=pick.candidate();
+            JsonNode other=others.computeIfAbsent(candidate.noteId(),noteId->read(()->paragraphs.note(job.userId(),noteId)));
+            if(other==null || !AiResponseValidator.hash(other.path("body").asString()).equals(candidate.bodySha256())) return;   // 그 사이 바뀐 노트
+            String aBody=note.path("body").asString(),bBody=other.path("body").asString();
+            String key=key("mapping",properties.mapProfile(),properties.verifyProfile(),query.headingPath(),aBody.substring(query.start(),query.end()),
+                    candidate.headingPath(),bBody.substring(candidate.start(),candidate.end()));
+            JsonNode memo=read(()->memos.find(job.userId(),"mapping",key));
+            String state=memo==null?"":memo.path("value").path("status").asString();
+            if(state.equals("none") || state.equals("fail")) return;
+            if(state.equals("pass")) { accept(query,candidate,other,pick.similarity(),absolute(memo.path("value").path("card"),query,candidate,other));return; }
+            ObjectNode card;JsonNode provenance;
+            if(state.equals("mapped")) {
+                card=absolute(memo.path("value").path("card"),query,candidate,other);provenance=memo.path("value").path("provenance");
+                if(card==null) return;
+            } else {
+                attempts++;
+                JsonNode response=call("map:"+key,AiOperation.ANALOGY_MAPPINGS,pairRequest(properties.mapProfile(),query,candidate,other),properties.mapProfile());
+                if(!"card".equals(response.path("status").asString())) { remember(key,candidate,mapper.createObjectNode().put("status","none"));return; }
+                card=(ObjectNode)response.path("card").deepCopy();
+                ObjectNode stamp=(ObjectNode)response.path("meta").deepCopy();stamp.remove("durationMs");provenance=mapper.createArrayNode().add(stamp);
+                ObjectNode mapped=mapper.createObjectNode().put("status","mapped");mapped.set("card",relative(card,query,candidate));mapped.set("provenance",provenance);
+                remember(key,candidate,mapped);
+            }
+            ObjectNode request=pairRequest(properties.verifyProfile(),query,candidate,other);request.set("card",card);request.set("generationProvenance",provenance);
+            JsonNode verdict=call("verify:"+key,AiOperation.ANALOGY_VERIFICATIONS,request,properties.verifyProfile());
+            var pass=new HashSet<String>();
+            for(var item:verdict.path("itemVerdicts")) if("pass".equals(item.path("outcome").asString())) pass.add(item.path("itemRef").asString());
+            ArrayNode kept=mapper.createArrayNode();for(var item:card.path("items")) if(pass.contains(item.path("itemRef").asString())) kept.add(item);
+            if(kept.size()>=2 && "pass".equals(verdict.path("ideaVerdict").path("outcome").asString()) && "pass".equals(verdict.path("differenceVerdict").path("outcome").asString())) {
+                card.set("items",kept);
+                ObjectNode passed=mapper.createObjectNode().put("status","pass");passed.set("card",relative(card,query,candidate));
+                remember(key,candidate,passed);
+                accept(query,candidate,other,pick.similarity(),card);
+            } else remember(key,candidate,mapper.createObjectNode().put("status","fail"));
+        }
+        private void remember(String key,Para candidate,ObjectNode value) {
+            write(()->memos.save(job.userId(),job.noteId(),candidate.noteId(),"mapping",key,value,null));
+        }
+        private ObjectNode pairRequest(String profile,Para query,Para candidate,JsonNode other) {
+            ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",profile);
+            request.putArray("documents").add(index.snapshot(note)).add(index.snapshot(other));
+            request.set("a",side(note,query));request.set("b",side(other,candidate));
+            return request;
+        }
+        private ObjectNode side(JsonNode doc,Para paragraph) {
+            String body=doc.path("body").asString();
+            ObjectNode side=mapper.createObjectNode().put("noteId",doc.path("noteId").asString()).put("noteVersion",doc.path("noteVersion").asInt())
+                    .put("bodySha256",AiResponseValidator.hash(body));
+            side.set("headingPath",mapper.valueToTree(paragraph.headingPath()));
+            return side.put("startOffset",paragraph.start()).put("endOffset",paragraph.end()).put("quote",body.substring(paragraph.start(),paragraph.end()));
+        }
+        /** 근거 위치를 문단 시작에서 센 값으로 바꿔 보관한다. 노트의 다른 곳을 고쳐도 같은 문단이면 다시 쓸 수 있다. */
+        private ObjectNode relative(ObjectNode card,Para query,Para candidate) {
+            ObjectNode out=mapper.createObjectNode().put("idea",card.path("idea").asString()).put("difference",card.path("difference").asString());
+            ArrayNode items=out.putArray("items");
+            for(var item:card.path("items")) {
+                ObjectNode copy=items.addObject().put("itemRef",item.path("itemRef").asString()).put("aItem",item.path("aItem").asString()).put("bItem",item.path("bItem").asString());
+                for(String side:new String[]{"a","b"}) {
+                    JsonNode evidence=item.path(side+"Evidence");int base=side.equals("a")?query.start():candidate.start();
+                    copy.putObject(side).put("start",evidence.path("startOffset").asInt()-base).put("end",evidence.path("endOffset").asInt()-base).put("quote",evidence.path("quote").asString());
+                }
+            }
+            return out;
+        }
+        /**
+         * 보관한 카드의 근거를 지금 본문에서 다시 찾는다. 문단 시작에서 센 위치가 맞지 않으면 문단 안에서 저장 위치에 가장 가까운 같은 글을 쓴다
+         * (받아들인 지식의 locate와 같은 방식). 찾지 못한 항목은 버리고, 둘 미만이면 null이다.
+         */
+        private ObjectNode absolute(JsonNode stored,Para query,Para candidate,JsonNode other) {
+            ObjectNode card=mapper.createObjectNode().put("idea",stored.path("idea").asString());ArrayNode items=card.putArray("items");
+            for(var item:stored.path("items")) {
+                ObjectNode copy=mapper.createObjectNode().put("itemRef",item.path("itemRef").asString()).put("aItem",item.path("aItem").asString()).put("bItem",item.path("bItem").asString());
+                boolean found=true;
+                for(String side:new String[]{"a","b"}) {
+                    JsonNode doc=side.equals("a")?note:other;Para paragraph=side.equals("a")?query:candidate;String body=doc.path("body").asString(),quote=item.path(side).path("quote").asString();
+                    int at=locate(body,quote,paragraph,paragraph.start()+item.path(side).path("start").asInt());
+                    if(at<0) { found=false;break; }
+                    copy.putObject(side+"Evidence").put("noteId",doc.path("noteId").asString()).put("noteVersion",doc.path("noteVersion").asInt())
+                            .put("bodySha256",AiResponseValidator.hash(body)).put("startOffset",at).put("endOffset",at+quote.length()).put("quote",quote);
+                }
+                if(found) items.add(copy);
+            }
+            card.put("difference",stored.path("difference").asString());
+            return items.size()>=2?card:null;
+        }
+        private static int locate(String body,String quote,Para paragraph,int stored) {
+            if(quote.isEmpty()) return -1;
+            if(stored>=paragraph.start() && stored+quote.length()<=paragraph.end() && body.startsWith(quote,stored)) return stored;
+            int best=-1;String region=body.substring(paragraph.start(),paragraph.end());
+            for(int at=region.indexOf(quote);at>=0;at=region.indexOf(quote,at+1)) if(best<0 || Math.abs(paragraph.start()+at-stored)<Math.abs(best-stored)) best=paragraph.start()+at;
+            return best;
+        }
+        private void accept(Para query,Para candidate,JsonNode other,double similarity,JsonNode card) {
+            if(card==null) return;
+            var items=new ArrayList<AnalogyCard.Item>();
+            for(var item:card.path("items")) {
+                JsonNode a=item.path("aEvidence"),b=item.path("bEvidence");
+                items.add(new AnalogyCard.Item(item.path("aItem").asString(),item.path("bItem").asString(),a.path("startOffset").asInt(),a.path("endOffset").asInt(),a.path("quote").asString(),
+                        b.path("startOffset").asInt(),b.path("endOffset").asInt(),b.path("quote").asString()));
+            }
+            cards.add(new AnalogyCard(
+                    new AnalogyCard.Side(job.noteId(),note.path("noteVersion").asInt(),query.headingPath(),query.positionKey(),query.textSha256()),
+                    new AnalogyCard.Side(candidate.noteId(),other.path("noteVersion").asInt(),candidate.headingPath(),candidate.positionKey(),candidate.textSha256()),
+                    card.path("idea").asString(),card.path("difference").asString(),similarity,items));
+        }
+
+        @Override public ObjectNode context() {
+            ObjectNode context=mapper.createObjectNode();context.put("analysisJobId",job.id().toString());context.put("stageExecutionId",job.id().toString());
+            context.put("userId",job.userId().toString());context.set("noteId",note.path("noteId"));context.set("noteVersion",note.path("noteVersion"));
+            context.set("inputRevision",note.path("inputRevision"));context.put("graphRevision",job.graphRevision());context.put("pipelineVersion",AnalogyIndexService.PIPELINE_VERSION);
+            return context;
+        }
+        /**
+         * 이 작업의 단계 기록(stage_key "analogy:" + key)으로 멱등을 지키고, 보내기 전마다 흐름 마감·양보·작업의 대체를, 재전송 앞에서도
+         * 마감·양보와 reserveAttempt의 lease·입력·runtime을 확인한다. meta가 맞지 않거나 422 UNSUPPORTED_PROFILE이어도 격리하지 않고 이 응답만 버린다.
+         */
+        @Override public JsonNode call(String key,AiOperation operation,ObjectNode request,String profile) {
+            String stage="analogy:"+key;
+            ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((job.id()+":"+stage).getBytes(StandardCharsets.UTF_8)).toString());
+            guard();
+            if(!work.current(job)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
+            String hash=AiResponseValidator.hash(request.toString());
+            JsonNode previous=work.checkpoint(job,stage,hash);
+            if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
+            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAttempt(job,stage,operation.name(),request); });
+            meta(profile,result.body());
+            work.checkpoint(job,stage,operation.name(),request,result);
+            JsonNode usage=result.body().path("usage");
+            if(usage.isObject()) { input.addAndGet(usage.path("inputTokens").asLong());output.addAndGet(usage.path("outputTokens").asLong());measured.set(true); }
+            return result.body();
+        }
+        private void guard() {
+            if(!Instant.now().isBefore(deadline)) throw new AiCallException(AiCallException.Reason.TIMEOUT);
+            if(read(()->runs.waiting(job.id(),job.noteId()))) throw new AnalogyStop(AnalogyStop.YIELDED);
+        }
+        private void meta(String profile,JsonNode body) {
+            if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);
+        }
+    }
+
+    private Para para(JsonNode row,UUID rootId,String topicName) {
+        return new Para(UUID.fromString(row.path("id").asString()),UUID.fromString(row.path("noteId").asString()),row.path("ordinal").asInt(),
+                AnalogyIndexService.strings(row.path("headingPath")),row.path("text").asString(),row.path("textSha256").asString(),row.path("positionKey").asString(),
+                row.path("startOffset").asInt(),row.path("endOffset").asInt(),AnalogyIndexService.decode(row.path("embedding").asString()).getFirst(),
+                rootId,topicName,row.path("bodySha256").asString(""));
+    }
+    /** 요청 본문(UTF-8)이 2 MiB를 넘지 않게 max개까지 묶는다. 하나만으로 넘으면 INPUT_LIMIT이다. */
+    private <T> List<List<T>> sized(List<T> items,int max,Function<List<T>,ObjectNode> build) {
+        var out=new ArrayList<List<T>>();int at=0;
+        while(at<items.size()) {
+            int n=Math.min(max,items.size()-at);
+            while(n>0 && mapper.writeValueAsBytes(build.apply(items.subList(at,at+n))).length>AiHttpClient.REQUEST_LIMIT) n=n==1?0:n/2;
+            if(n==0) throw new AiCallException(AiCallException.Reason.INPUT_LIMIT);
+            out.add(List.copyOf(items.subList(at,at+n)));at+=n;
+        }
+        return out;
+    }
+    /** 동시에 보내고 모두 끝날 때까지 기다린다. 실패가 여럿이면 대체 > 양보 > 그 밖(입력 순서의 첫 실패) 순으로 하나를 던진다. */
+    private static <T> List<T> all(List<Callable<T>> tasks) {
+        var futures=tasks.stream().map(Concurrent::start).toList();var out=new ArrayList<T>(tasks.size());RuntimeException chosen=null;
+        for(var future:futures) {
+            try { out.add(Concurrent.join(future)); }
+            catch(RuntimeException failure) { if(chosen==null || rank(failure)>rank(chosen)) chosen=failure; }
+        }
+        if(chosen!=null) throw chosen;
+        return out;
+    }
+    private static int rank(RuntimeException failure) {
+        if(failure instanceof AnalysisWorkService.LeaseLostException || failure instanceof AnalogyStop stop && AnalogyStop.SUPERSEDED.equals(stop.reason())) return 2;
+        return failure instanceof AnalogyStop?1:0;
+    }
+    private String key(Object... parts) {
+        ArrayNode values=mapper.createArrayNode();for(Object part:parts) values.add(mapper.valueToTree(part));
+        return AiResponseValidator.hash(values.toString());
+    }
+    private <T> T read(Supplier<T> query) { return transaction.execute(status->query.get()); }
+    private void write(Runnable change) { transaction.executeWithoutResult(status->change.run()); }
+}

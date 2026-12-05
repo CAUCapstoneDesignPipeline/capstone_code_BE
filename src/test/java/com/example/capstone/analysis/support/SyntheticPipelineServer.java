@@ -19,6 +19,11 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     private final HttpServer server;
     private final java.util.concurrent.ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
     public final List<JsonNode> requests=new CopyOnWriteArrayList<>();
+    /** POST 경로(요청 순서). */
+    public final List<String> paths=new CopyOnWriteArrayList<>();
+    /** 비슷한 개념 추천 다섯 요청의 대역. analogyReady가 true일 때만 readiness에 그 profile이 나오고 임베딩이 표지 단어 벡터가 된다(AI_ANALOGY_LLM). */
+    public final SyntheticAnalogy analogy=new SyntheticAnalogy();
+    public volatile boolean analogyReady;
     public volatile String mode="normal";
     public volatile String readiness="ready";
     public volatile java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(0),release=new java.util.concurrent.CountDownLatch(0);
@@ -61,10 +66,18 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     if(path.equals("/health/ready")) {
                         if(readiness.equals("timeout"))Thread.sleep(4000);
                         if(readiness.equals("unavailable")) { exchange.sendResponseHeaders(503,-1);return; }
-                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);response=ready;
+                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);if(analogyReady)SyntheticAnalogy.PROFILES.forEach(((ArrayNode)ready.path("profileVersions"))::add);response=ready;
                     } else {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
-                        JsonNode request=mapper.readTree(bytes);requests.add(request);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }response=respond(path,request);
+                        JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
+                        if(SyntheticAnalogy.handles(path) || analogyReady && path.equals("/embeddings")) {
+                            var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
+                            if(reply!=null) {
+                                byte[] raw=reply.body().getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");
+                                exchange.sendResponseHeaders(reply.status(),raw.length);exchange.getResponseBody().write(raw);return;
+                            }
+                        }
+                        response=respond(path,request);
                     }
                     byte[] encoded=mapper.writeValueAsBytes(response);exchange.getResponseHeaders().set("Content-Type","application/json");
                     String correlation=exchange.getRequestHeaders().getFirst("X-Request-Id");if(correlation!=null) exchange.getResponseHeaders().set("X-Request-Id",correlation);
@@ -90,7 +103,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                 relations.addObject().put("ref","r1").put("sourceRef","left").put("targetRef","right").put("typeCode","supports").put("confidence",1).putArray("evidenceRefs").add("e1");
             }
             case "/embeddings" -> {
-                r.put("dimensions",1024);ArrayNode items=r.putArray("items");for(var input:q.path("items")) { var item=items.addObject();item.set("itemId",input.path("itemId"));ArrayNode v=item.putArray("vector");for(int i=0;i<1024;i++) v.add(i==0?1.0:0.0); }
+                r.put("dimensions",1024);ArrayNode items=r.putArray("items");for(var input:q.path("items")) { var item=items.addObject();item.set("itemId",input.path("itemId"));if(analogyReady) { item.set("vector",SyntheticAnalogy.vector(mapper,input.path("text").asString()));continue; }ArrayNode v=item.putArray("vector");for(int i=0;i<1024;i++) v.add(i==0?1.0:0.0); }
             }
             case "/merge-decisions", "/verifications/bridges" -> {
                 boolean merge=path.equals("/merge-decisions");ArrayNode decisions=r.putArray(merge?"decisions":"verdicts");
@@ -172,7 +185,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
             case "/verifications/explanations" -> {
                 r.put("overall","pass");r.putArray("gaps");var verdicts=r.putArray("claimVerdicts");for(var claim:q.path("explanation").path("claims")) { var v=verdicts.addObject().put("claimRef",claim.path("claimRef").asString()).put("outcome","pass").put("reason","합성 검증");v.set("evidenceIds",claim.path("evidenceIds")); }
             }
-            default -> throw new IllegalArgumentException("Unsupported synthetic operation "+path);
+            default -> { if(SyntheticAnalogy.handles(path)) analogy.respond(path,q,r); else throw new IllegalArgumentException("Unsupported synthetic operation "+path); }
         }
         if(attested && !mode.equals("profile-mismatch")) {
             var choices=ATTESTED_META.get(q.path("profileVersion").asString());
