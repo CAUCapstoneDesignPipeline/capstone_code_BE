@@ -3,6 +3,7 @@ package com.example.capstone.concept.dto.response;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import com.example.capstone.candidate.dto.response.RecommendationResponse;
 
@@ -45,7 +46,11 @@ public record BridgeGraphResponse(
             @Schema(description = "a와 다른 전제 근거 노트") Side b,
             @Schema(nullable = true, requiredMode = Schema.RequiredMode.REQUIRED) RecommendationResponse.ExternalKnowledge externalKnowledge,
             @Schema(description = "a.topic.id와 b.topic.id가 다르면 true") boolean crossTopic,
-            @Schema(description = "근거 문장이 지금 노트 본문에 하나라도 없으면 true (근거 소실)") boolean evidenceLost) {
+            @Schema(description = "근거 문장이 지금 노트 본문에 하나라도 없으면 true (근거 소실)") boolean evidenceLost,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(allowableValues = {"conclusion", "analogy"}, description = "추천 종류. 비슷한 개념 추천이 이 사용자에게 켜져 있을 때만 온다. 없으면 conclusion이다") String kind,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "kind=analogy인 연결에만 온다. A·B는 이 연결의 a·b와 같은 쪽이다") RecommendationResponse.Analogy analogy) {
     }
 
     /** 답 대기 추천이 이을 주제 쌍과 그 수. a.id와 b.id가 같으면 주제 안 연결이다 */

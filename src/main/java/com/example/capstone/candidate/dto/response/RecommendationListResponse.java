@@ -3,6 +3,7 @@ package com.example.capstone.candidate.dto.response;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import com.example.capstone.concept.dto.response.BridgeGraphResponse.TopicRef;
 
@@ -21,12 +22,21 @@ public record RecommendationListResponse(@Schema(requiredMode=Schema.RequiredMod
             @Schema(description="evidenceA 노트의 지금 최상위 주제") TopicRef topicA,
             @Schema(description="evidenceB 노트의 지금 최상위 주제") TopicRef topicB,
             @Schema(description="가장 새 결과가 나온 시각") Instant createdAt,
-            @Schema(minimum="0",description="같은 두 근거 노트에서 이미 최종 답(이해함·알고 있던 내용)을 받은 다른 주장 수") int answeredSameNotes) {
+            @Schema(minimum="0",description="같은 두 근거 노트에서 이미 최종 답(이해함·알고 있던 내용)을 받은 같은 종류의 다른 주장 수") int answeredSameNotes,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(allowableValues={"conclusion","analogy"},description="비슷한 개념 추천이 이 사용자에게 켜져 있을 때만 모든 카드에 온다") String kind,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description="kind=analogy인 카드에만 온다") RecommendationResponse.Analogy analogy) {
         public Item withAnsweredSameNotes(int count) {
-            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,count);
+            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,count,kind,analogy);
+        }
+        /** evidenceA가 이 노트가 되게 A·B를 돌린다(비슷한 개념 카드면 analogy 안의 A·B도 함께). 이미 이 노트가 A면 그대로다. */
+        public Item anchoredTo(UUID note) {
+            if(note.equals(evidenceA.noteId())) return this;
+            return new Item(id,revision,freshness,evidenceB,evidenceA,externalKnowledge,conclusion,relatedKeywords,status,topicB,topicA,createdAt,answeredSameNotes,kind,analogy==null?null:analogy.flipped());
         }
         public RecommendationResponse card() {
-            return new RecommendationResponse(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords);
+            return new RecommendationResponse(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,kind,analogy);
         }
     }
 }

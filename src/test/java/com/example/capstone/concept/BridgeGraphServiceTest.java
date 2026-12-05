@@ -31,7 +31,8 @@ class BridgeGraphServiceTest {
     private final FeatureFlagService features = mock(FeatureFlagService.class);
     private final RecommendationRepository recommendations = mock(RecommendationRepository.class);
     private final TopicService topics = mock(TopicService.class);
-    private final BridgeGraphService service = new BridgeGraphService(features, recommendations, topics);
+    private final BridgeGraphService service = new BridgeGraphService(features, recommendations,
+            mock(com.example.capstone.analysis.repository.AnalogyRecommendationRepository.class), topics, mapper);
     private final UUID user = UUID.randomUUID();
     private final UUID os = UUID.randomUUID(), db = UUID.randomUUID(), net = UUID.randomUUID();
     private final UUID memory = UUID.randomUUID(), virtual = UUID.randomUUID();

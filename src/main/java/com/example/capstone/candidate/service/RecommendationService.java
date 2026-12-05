@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.analysis.repository.AnalogyRecommendationRepository;
 import com.example.capstone.analysis.repository.AnalysisReviewRepository;
 import com.example.capstone.analysis.repository.AnalysisWorkRepository;
 import com.example.capstone.analysis.repository.RecommendationRepository;
@@ -21,18 +22,25 @@ import com.example.capstone.topic.service.TopicService;
 import com.example.capstone.candidate.dto.response.RecommendationResponse;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
+import com.example.capstone.global.feature.service.FeatureFlagService;
 import com.example.capstone.user.repository.AppUserRepository;
 
 /**
  * 추천 작업은 노트 분석 작업을 공개용 모양으로 투영한 것이다.
  * 대체된 작업은 같은 노트의 최신 작업을 따르고, 끝난 작업은 노트가 지워질 때까지 보관한다.
  * 추천 하나는 주장(지문 여럿을 묶음)이고, 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 본문에 있는지로 정한다({@link RecommendationRepository#open}).
+ * 비슷한 개념 추천(kind=analogy, {@link AnalogyRecommendationRepository})은 이 사용자에게 기능이 켜져 있을 때만 두 종류를 합쳐 준다.
+ * 꺼져 있으면 기존 추천 조회만 쓰므로 응답 본문이 그 카드가 없을 때와 글자 그대로 같고(kind·analogy 필드도 없다), 그 카드의 id는 없는 추천과 같게 404다.
+ * MCP 도구는 켜져 있어도 새 결론 카드만 준다({@link #getConclusions}).
  */
 @Service
 public class RecommendationService {
     /** 한 작업이 돌려주는 추천 수 상한. */
     public static final int LIMIT=RecommendationRepository.CARD_LIMIT;
+    /** 한 작업이 돌려주는 비슷한 개념 추천 수 상한(새 결론 추천 뒤에 붙는다). */
+    public static final int ANALOGY_LIMIT=AnalogyRecommendationRepository.CARD_LIMIT;
     public static final String RECOMMENDED="RECOMMENDED",NONE="NO_RECOMMENDATIONS",FAILED="RECOMMENDATION_FAILED";
+    public static final String CONCLUSION="conclusion",ANALOGY="analogy";
     private final AnalysisService analysis;
     private final RecommendationRepository repository;
     private final AnalysisWorkRepository work;
@@ -40,13 +48,26 @@ public class RecommendationService {
     private final AppUserRepository users;
     private final TopicService topics;
     private final ObjectMapper mapper;
-    public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper) {
-        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;
+    private final AnalogyRecommendationRepository analogies;
+    private final FeatureFlagService features;
+    public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper,
+            AnalogyRecommendationRepository analogies,FeatureFlagService features) {
+        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;this.analogies=analogies;this.features=features;
     }
     /** 같은 노트에 끝나지 않은 작업이 있으면 그 작업을 준다. AI가 꺼져 있으면 분석 요청과 같은 503 AI_UNAVAILABLE이다. */
     public RecommendationJobResponse request(UUID user,UUID note) { return get(user,analysis.request(user,note).id()); }
+    /** {@link #request}와 같되 비슷한 개념 추천은 켜져 있어도 주지 않는다(MCP 도구). */
+    public RecommendationJobResponse requestConclusions(UUID user,UUID note) { return getConclusions(user,analysis.request(user,note).id()); }
+    /**
+     * 켜진 계정에는 새 결론 추천 최대 {@value #LIMIT}개 뒤에 비슷한 개념 추천 최대 {@value #ANALOGY_LIMIT}개를 가장 새 것부터 준다.
+     * outcome도 두 종류를 합쳐 정한다.
+     */
     @Transactional(readOnly=true)
-    public RecommendationJobResponse get(UUID user,UUID id) {
+    public RecommendationJobResponse get(UUID user,UUID id) { return get(user,id,features.analogyEnabled(user)); }
+    /** 켜져 있어도 새 결론 추천만 주고 outcome도 그 카드만으로 정한다. 비슷한 개념 카드만 있는 작업이 카드 0개에 RECOMMENDED가 되지 않게 한다. */
+    @Transactional(readOnly=true)
+    public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false); }
+    private RecommendationJobResponse get(UUID user,UUID id,boolean analogy) {
         JsonNode job=repository.job(user,id);if(job==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천 작업을 찾을 수 없습니다.");
         UUID note=UUID.fromString(job.path("noteId").asString());JsonNode effective=job;
         if("superseded".equals(text(job,"lifecycleState"))) {
@@ -59,7 +80,8 @@ public class RecommendationService {
             case "queued","running" -> response(job,"pending",null,List.of(),null);
             case "succeeded" -> {
                 // 이 작업이 낸 결과가 아니라, 끝난 시점에 이 노트가 근거인 답할 수 있는 추천을 준다(재분석에서 다시 나오지 않아도 근거가 남아 있으면 남는다).
-                List<RecommendationResponse> cards=forNote(user,note).stream().limit(LIMIT).map(RecommendationListResponse.Item::card).toList();
+                List<RecommendationResponse> cards=new java.util.ArrayList<>(forNote(user,note,analogy).stream().limit(LIMIT).map(RecommendationListResponse.Item::card).toList());
+                if(analogy) analogies.openFor(user,note,ANALOGY_LIMIT).stream().map(row->item(row,null,ANALOGY).anchoredTo(note).card()).forEach(cards::add);
                 yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt"));
             }
             // 연속 대체 상한에 걸려 이어 실행하지 않은 작업은 결과 없이 끝난 것으로 본다.
@@ -70,6 +92,7 @@ public class RecommendationService {
     /** 사용자가 지금 답할 수 있는 추천 전체(사이드바의 노트별 개수와 "발견" 목록). 근거 노트의 주제는 최상위 주제로 올린다. */
     @Transactional(readOnly=true)
     public RecommendationListResponse list(UUID user) {
+        boolean analogy=features.analogyEnabled(user);
         TopicHierarchy hierarchy=new TopicHierarchy(topics.list(user).topics());
         // 같은 노트 쌍에서 이미 최종 답을 받은 주장 수. 화면이 같은 노트 쌍의 묶음에 "이미 답한 연결이 있다"고 알린다(#200)
         var answered=new java.util.HashMap<String,Integer>();
@@ -78,15 +101,28 @@ public class RecommendationService {
             if((action.equals("understood") || action.equals("known")) && row.path("a").isObject() && row.path("b").isObject())
                 answered.merge(pair(row.path("a").path("noteId").asString(),row.path("b").path("noteId").asString()),1,Integer::sum);
         }
-        return new RecommendationListResponse(repository.open(user).stream().map(row->item(row,hierarchy))
+        var items=new java.util.ArrayList<>(repository.open(user).stream().map(row->item(row,hierarchy,analogy?CONCLUSION:null))
                 .map(item->item.withAnsweredSameNotes(answered.getOrDefault(pair(item.evidenceA().noteId().toString(),item.evidenceB().noteId().toString()),0))).toList());
+        if(analogy) {
+            // 같은 종류끼리만 센다. 비슷한 개념 추천의 수가 새 결론 추천의 값에 들어가지 않는다.
+            var answeredAnalogy=new java.util.HashMap<String,Integer>();
+            for(JsonNode row:analogies.bridges(user)) {
+                String action=row.path("action").asString();
+                if((action.equals("understood") || action.equals("known")) && row.path("a").isObject() && row.path("b").isObject())
+                    answeredAnalogy.merge(pair(row.path("a").path("noteId").asString(),row.path("b").path("noteId").asString()),1,Integer::sum);
+            }
+            analogies.open(user).stream().map(row->item(row,hierarchy,ANALOGY))
+                    .map(item->item.withAnsweredSameNotes(answeredAnalogy.getOrDefault(pair(item.evidenceA().noteId().toString(),item.evidenceB().noteId().toString()),0))).forEach(items::add);
+            // 두 종류를 한 순서로 준다: 가장 새 결과가 나온 순, 같으면 id 순.
+            items.sort(java.util.Comparator.comparing(RecommendationListResponse.Item::createdAt).reversed().thenComparing(item->item.id().toString()));
+            if(items.size()>RecommendationRepository.OPEN_LIMIT) items.subList(RecommendationRepository.OPEN_LIMIT,items.size()).clear();
+        }
+        return new RecommendationListResponse(items);
     }
     private static String pair(String a,String b) { return a.compareTo(b)<=0?a+"|"+b:b+"|"+a; }
     /** 이 노트가 근거 a나 b인 답할 수 있는 추천. evidenceA가 이 노트가 되게 돌려 둔다. 주제는 채우지 않는다. */
-    private List<RecommendationListResponse.Item> forNote(UUID user,UUID note) {
-        return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null))
-                .map(item->note.equals(item.evidenceA().noteId())?item:new RecommendationListResponse.Item(item.id(),item.revision(),item.freshness(),item.evidenceB(),item.evidenceA(),
-                        item.externalKnowledge(),item.conclusion(),item.relatedKeywords(),item.status(),item.topicB(),item.topicA(),item.createdAt(),item.answeredSameNotes())).toList();
+    private List<RecommendationListResponse.Item> forNote(UUID user,UUID note,boolean analogy) {
+        return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null,analogy?CONCLUSION:null)).map(item->item.anchoredTo(note)).toList();
     }
     /**
      * understood는 채택 검토(새로 이해함)로, known도 채택 검토(이미 알던 지식, learning=already_known)로 기록한다.
@@ -99,10 +135,13 @@ public class RecommendationService {
     @Transactional
     public void feedback(UUID user,UUID id,RecommendationFeedbackRequest request) {
         users.lockById(user).orElseThrow(()->new ApiException(ErrorCode.UNAUTHENTICATED,"로그인이 필요합니다."));
-        JsonNode result=repository.lockResult(user,id);if(result==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천을 찾을 수 없습니다.");
+        JsonNode result=repository.lockResult(user,id);boolean analogy=false;
+        // 비슷한 개념 추천의 id는 기능이 꺼진 계정에는 없는 추천과 같게 404다.
+        if(result==null && features.analogyEnabled(user)) { result=analogies.lockResult(user,id);analogy=result!=null; }
+        if(result==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천을 찾을 수 없습니다.");
         // 답은 주장에 붙는다. 지문 id로 와도 그 주장의 답으로 본다 (#200)
         UUID claim=UUID.fromString(result.path("claim_id").asString());
-        String answered=repository.finalAnswer(user,claim),action=request.action();
+        String answered=analogy?analogies.finalAnswer(user,claim):repository.finalAnswer(user,claim),action=request.action();
         if(answered!=null) { if(answered.equals(action)) return;throw conflict("이미 답한 추천입니다."); }
         // 근거 문장이 지금 본문에서 사라진 추천에는 어떤 답도 기록하지 않는다. 재분석으로 대체됐을 뿐(stale) 문장이 남아 있으면 답할 수 있다.
         if(!result.path("intact").asBoolean())
@@ -115,12 +154,14 @@ public class RecommendationService {
         }
         repository.feedback(user,resultId,action);
     }
-    private RecommendationListResponse.Item item(JsonNode row,TopicHierarchy hierarchy) {
+    /** kind는 비슷한 개념 추천이 켜진 계정에만 주고(그 밖에는 null이라 필드가 빠진다), 비슷한 개념 카드의 내용은 행의 analogy에서 읽는다. */
+    private RecommendationListResponse.Item item(JsonNode row,TopicHierarchy hierarchy,String kind) {
         JsonNode external=row.path("externalKnowledge");
         var knowledge=external.isObject()?new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(),external.path("sourceUrl").asString()):null;
         return new RecommendationListResponse.Item(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),"current",evidence(row.path("a")),evidence(row.path("b")),knowledge,
                 row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)),
-                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"),0);
+                row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"),0,
+                kind,ANALOGY.equals(kind)?mapper.treeToValue(row.path("analogy"),RecommendationResponse.Analogy.class):null);
     }
     public static RecommendationResponse.Evidence evidence(JsonNode e) {
         return new RecommendationResponse.Evidence(UUID.fromString(e.path("noteId").asString()),e.path("noteTitle").asString(),e.path("noteVersion").asInt(),
