@@ -24,7 +24,7 @@ final class AnalogySql {
      * 근거가 살아 있는지(intact)도 그 결과 기준이다.
      */
     static final String MEMBERS="a_members as(select distinct on(r.claim_id) r.id,r.user_id,r.claim_id,r.recommendation_revision,r.revision,r.conclusion,r.created_at,"
-            +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.difference,"+INTACT+" intact"
+            +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.a_text_sha256,g.b_text_sha256,g.difference,"+INTACT+" intact"
             +" from analysis_result r join analysis_analogy g on g.result_id=r.id and g.user_id=r.user_id"
             +" where r.user_id=:user and r.kind='analogy' and r.derivation_status='conclusion' and r.soundness='sound' and r.review_status<>'rejected'"
             +" order by r.claim_id,r.created_at desc,r.id desc)";

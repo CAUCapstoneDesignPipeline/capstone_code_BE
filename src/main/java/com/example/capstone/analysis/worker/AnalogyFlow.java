@@ -202,11 +202,28 @@ public class AnalogyFlow {
                 if(candidate!=null) picks.add(new Pick(r.query(),candidate,AnalogyRanking.similarity(r.query().vector(),hypotheses.get(r.query().id()).generated(),candidate.vector())));
             }
             picks.sort(Comparator.comparingDouble((Pick p)->-p.similarity()).thenComparingInt(p->p.query().ordinal()));
-            var used=new HashSet<UUID>();
-            for(Pick pick:picks) {
-                if(cards.size()>=slots || attempts>=ATTEMPTS) break;
-                if(used.add(pick.candidate().id())) card(pick);     // 같은 후보 문단은 유사도가 가장 높은 질의에만 쓴다.
+            // 같은 후보 문단은 유사도가 가장 높은 질의에만 쓴다.
+            var used=new HashSet<UUID>();var unique=new ArrayList<Pick>();
+            for(Pick pick:picks) if(used.add(pick.candidate().id())) unique.add(pick);
+            // 이미 정리된 쌍(최종 답이 있음, 또는 근거가 살아 있고 두 문단 글이 그대로인 답 대기 카드)은 대응을 쓰지 않는다.
+            // 시도 6번과 빈자리를 쓰지 않고, 그 답 대기 카드는 그대로 남아 계속 보인다.
+            Map<AnalogyResultRepository.Pair,AnalogyResultRepository.Prior> prior=read(()->results.prior(user,unique.stream().map(this::pair).toList()));
+            int fresh=0;
+            for(Pick pick:unique) {
+                if(fresh>=slots || attempts>=ATTEMPTS) break;
+                var state=prior.get(pair(pick));
+                if(state==AnalogyResultRepository.Prior.SETTLED) continue;
+                int before=cards.size();
+                card(pick);
+                // 글이 바뀐 답 대기 카드를 다시 쓴 것은 같은 카드라 빈자리를 쓰지 않는다.
+                if(cards.size()>before && state!=AnalogyResultRepository.Prior.OPEN) fresh++;
             }
+        }
+        private AnalogyResultRepository.Pair pair(Pick pick) {
+            return new AnalogyResultRepository.Pair(side(job.noteId(),pick.query()),side(pick.candidate().noteId(),pick.candidate()));
+        }
+        private AnalogyCard.Side side(UUID noteId,Para paragraph) {
+            return new AnalogyCard.Side(noteId,0,paragraph.headingPath(),paragraph.positionKey(),paragraph.textSha256());
         }
 
         /** 요청 노트를 이 작업의 본문으로 색인한다. */

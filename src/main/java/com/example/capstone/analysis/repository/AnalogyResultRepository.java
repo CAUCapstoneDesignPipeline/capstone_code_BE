@@ -18,7 +18,7 @@ import com.example.capstone.analysis.domain.AnalysisResultKind;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 
 /**
- * 비슷한 개념 카드의 저장. 흐름은 이 두 메서드만 부른다.
+ * 비슷한 개념 카드의 저장. 흐름은 publish·openCardCount·prior만 부른다.
  * 카드 하나는 analysis_result(kind=analogy) 한 행, analysis_analogy 한 행, analysis_analogy_item 2~3행이다.
  * 근거는 analysis_result_evidence가 아니라 analysis_analogy_item에 둔다(노트를 직접 가리킨다).
  * 지문과 주장은 사용자 + 종류 + 두 쪽(노트 id, 문단 위치 키)이며 두 쪽을 노트 id 순으로 놓아 방향이 없다.
@@ -64,6 +64,49 @@ public class AnalogyResultRepository {
         return AnalogyRecommendationRepository.openCount(db,userId,noteId);
     }
 
+    /** 흐름이 대응을 쓰기 전에 보는 문단 쌍 하나. 방향은 상관없다(지문이 두 쪽을 노트 id 순으로 놓는다). */
+    public record Pair(AnalogyCard.Side a, AnalogyCard.Side b) { }
+    /**
+     * 그 쌍의 카드가 이미 있을 때의 상태. SETTLED는 다시 쓰지 않는다: 최종 답(이해함·알고 있던 내용)이 있거나, 답 대기 카드
+     * (답이 없거나 이해가 안 됨만 남김)의 근거가 살아 있고 두 문단의 글(textSha256)이 그 카드를 쓸 때와 같다.
+     * OPEN은 근거가 살아 있는 답 대기 카드가 있지만 문단 글이 바뀌었다: 다시 쓸 수 있고, 다시 써도 같은 카드라 답 대기 카드 수가 늘지 않는다.
+     */
+    public enum Prior { SETTLED, OPEN }
+
+    /**
+     * 문단 쌍마다 이미 정리됐는지(계약 "같은 추천으로 보는 기준"). 지문은 {@link #publish}와 같은 식이며 주장의 가장 새 결과와 그 주장의 답으로 정한다.
+     * 결과에 없는 쌍은 카드가 없거나, 있어도 근거를 잃은 답 대기 카드다(다시 쓰면 답 대기 카드가 하나 는다).
+     */
+    public Map<Pair,Prior> prior(UUID userId, List<Pair> pairs) {
+        var claims=new LinkedHashMap<Pair,UUID>();
+        for(Pair pair:pairs) if(pair.a()!=null && pair.b()!=null && pair.a().noteId()!=null && pair.b().noteId()!=null)
+            claims.put(pair,AnalysisResultRepository.claimId(AiResponseValidator.hash("analogy-claim-v1"+RS+input(userId,pair.a(),pair.b()))));
+        if(claims.isEmpty()) return Map.of();
+        var rows=new java.util.HashMap<UUID,JsonNode>();
+        for(JsonNode row:db.rows("with "+AnalogySql.MEMBERS+","+AnalogySql.ANSWERED+"""
+          select jsonb_build_object('claim',r.claim_id,'action',a.action,'intact',r.intact,
+           'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256)::text
+          from a_members r left join a_answered a on a.claim_id=r.claim_id where r.claim_id in (:claims)
+          """,Map.of("user",userId,"claims",List.copyOf(new HashSet<>(claims.values())))))
+            rows.put(UUID.fromString(row.path("claim").asString()),row);
+        var out=new LinkedHashMap<Pair,Prior>();
+        claims.forEach((pair,claim)->{
+            JsonNode row=rows.get(claim);if(row==null) return;
+            String action=row.path("action").asString("");
+            if(action.equals("understood") || action.equals("known")) { out.put(pair,Prior.SETTLED);return; }
+            if(!row.path("intact").asBoolean()) return;
+            out.put(pair,same(row,pair.a()) && same(row,pair.b())?Prior.SETTLED:Prior.OPEN);
+        });
+        return out;
+    }
+    /** 카드를 쓸 때의 그 쪽 문단 글이 지금과 같은가. 카드의 a·b는 그 결과를 낸 작업 기준이라 노트 id로 맞춘다. */
+    private static boolean same(JsonNode row,AnalogyCard.Side side) {
+        String note=side.noteId().toString();
+        if(note.equals(row.path("aNote").asString(""))) return row.path("aSha").asString("").equals(side.textSha256());
+        if(note.equals(row.path("bNote").asString(""))) return row.path("bSha").asString("").equals(side.textSha256());
+        return false;
+    }
+
     /** a가 작업의 요청 노트가 되게 한다. 흐름이 b쪽을 요청 노트로 넘기면 두 쪽을 맞바꾼다(카드의 A는 지금 노트다). */
     private static AnalogyCard anchored(Work work,AnalogyCard card) {
         if(work.noteId()==null || !work.noteId().equals(card.b().noteId()) || work.noteId().equals(card.a().noteId())) return card;
@@ -104,7 +147,7 @@ public class AnalogyResultRepository {
     private static Keys keys(UUID user,AnalogyCard card) {
         boolean swap=card.a().noteId().toString().compareTo(card.b().noteId().toString())>0;
         var first=swap?card.b():card.a();var second=swap?card.a():card.b();
-        String input=user+RS+AnalysisResultKind.ANALOGY+RS+first.noteId()+US+first.positionKey()+RS+second.noteId()+US+second.positionKey();
+        String input=input(user,card.a(),card.b());
         String fingerprint=AiResponseValidator.hash("analogy-fingerprint-v1"+RS+input);
         String claim=AiResponseValidator.hash("analogy-claim-v1"+RS+input);
         var content=new StringBuilder(card.idea()).append(RS).append(card.difference());
@@ -116,6 +159,12 @@ public class AnalogyResultRepository {
         }
         UUID recommendation=UUID.nameUUIDFromBytes(("recommendation:"+fingerprint).getBytes(StandardCharsets.UTF_8));
         return new Keys(fingerprint,recommendation,claim,AnalysisResultRepository.claimId(claim),AiResponseValidator.hash(content.toString()));
+    }
+    /** 지문·주장 키의 입력: 사용자 + 종류 + (노트 id, 위치 키) 두 개를 노트 id(문자열) 순으로. */
+    private static String input(UUID user,AnalogyCard.Side a,AnalogyCard.Side b) {
+        boolean swap=a.noteId().toString().compareTo(b.noteId().toString())>0;
+        var first=swap?b:a;var second=swap?a:b;
+        return user+RS+AnalysisResultKind.ANALOGY+RS+first.noteId()+US+first.positionKey()+RS+second.noteId()+US+second.positionKey();
     }
     private static String span(String name,int start,int end,String quote) { return name+US+start+":"+end+US+quote; }
 
