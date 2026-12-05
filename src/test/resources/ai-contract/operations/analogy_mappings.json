@@ -1,0 +1,194 @@
+{
+  "source": "capstone_docs api/ai-openapi.yaml /analogy/mappings examples",
+  "request": {
+    "context": {
+      "analysisJobId": "c2edd326-c87e-54b2-ac67-f153a076ca6f",
+      "stageExecutionId": "dc758a3c-fe39-5c4f-8bea-e629885f442d",
+      "userId": "08f40cd5-00bb-51a7-aaf9-26fef7db4e8b",
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "graphRevision": 7,
+      "pipelineVersion": "pipeline-fixture-1"
+    },
+    "profileVersion": "analogy-map-fixture-1",
+    "documents": [
+      {
+        "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+        "noteVersion": 3,
+        "inputRevision": 4,
+        "title": "이더넷",
+        "body": "# 이더넷 🧵\n\n## 프레임 길이 상한\n\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다.\n",
+        "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+        "topic": {
+          "id": "bbd9fab8-6983-547d-a40f-5ef95c69076f",
+          "name": "네트워크"
+        }
+      },
+      {
+        "noteId": "4f73a57d-08ef-57d4-bcea-0c490c096add",
+        "noteVersion": 5,
+        "inputRevision": 6,
+        "title": "CPU 스케줄링",
+        "body": "# CPU 스케줄링\n\n## Round Robin\n\nFCFS에서는 먼저 온 프로세스가 끝날 때까지 CPU를 쓴다. 실행이 긴 프로세스가 앞에 있으면 뒤의 프로세스가 오래 기다린다.\nRound Robin은 time quantum이 끝나면 실행 중인 프로세스를 선점하고 ready queue의 다음 프로세스에 CPU를 준다.\n",
+        "bodySha256": "76ad47e57a118aa7ceebbb1274e596772761913bea98210de80595f15baec274",
+        "topic": {
+          "id": "f47af5dd-fe9c-5b47-b8d9-44c145a91ccd",
+          "name": "운영체제"
+        }
+      }
+    ],
+    "a": {
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+      "headingPath": [
+        "이더넷 🧵",
+        "프레임 길이 상한"
+      ],
+      "startOffset": 10,
+      "endOffset": 143,
+      "quote": "## 프레임 길이 상한\n\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다."
+    },
+    "b": {
+      "noteId": "4f73a57d-08ef-57d4-bcea-0c490c096add",
+      "noteVersion": 5,
+      "bodySha256": "76ad47e57a118aa7ceebbb1274e596772761913bea98210de80595f15baec274",
+      "headingPath": [
+        "CPU 스케줄링",
+        "Round Robin"
+      ],
+      "startOffset": 12,
+      "endOffset": 178,
+      "quote": "## Round Robin\n\nFCFS에서는 먼저 온 프로세스가 끝날 때까지 CPU를 쓴다. 실행이 긴 프로세스가 앞에 있으면 뒤의 프로세스가 오래 기다린다.\nRound Robin은 time quantum이 끝나면 실행 중인 프로세스를 선점하고 ready queue의 다음 프로세스에 CPU를 준다."
+    }
+  },
+  "response": {
+    "context": {
+      "analysisJobId": "c2edd326-c87e-54b2-ac67-f153a076ca6f",
+      "stageExecutionId": "dc758a3c-fe39-5c4f-8bea-e629885f442d",
+      "userId": "08f40cd5-00bb-51a7-aaf9-26fef7db4e8b",
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "graphRevision": 7,
+      "pipelineVersion": "pipeline-fixture-1"
+    },
+    "meta": {
+      "profileVersion": "analogy-map-fixture-1",
+      "provider": "fixture",
+      "model": "analogy-generate-model",
+      "modelRevision": "fixture-revision-1",
+      "promptVersion": "analogy-map-prompt-1",
+      "schemaVersion": "1.0",
+      "preprocessingVersion": "markdown-source-map-1",
+      "durationMs": 12000
+    },
+    "status": "card",
+    "card": {
+      "idea": "먼저 자원을 잡은 쪽이 계속 쓰지 못하도록 한 번에 쓸 수 있는 양에 상한을 두고, 상한에 닿으면 다른 쪽에 기회를 준다.",
+      "items": [
+        {
+          "itemRef": "m-1",
+          "aItem": "버스",
+          "bItem": "CPU",
+          "aEvidence": {
+            "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+            "noteVersion": 3,
+            "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+            "startOffset": 24,
+            "endOffset": 44,
+            "quote": "여러 노드가 버스 하나를 함께 쓴다."
+          },
+          "bEvidence": {
+            "noteId": "4f73a57d-08ef-57d4-bcea-0c490c096add",
+            "noteVersion": 5,
+            "bodySha256": "76ad47e57a118aa7ceebbb1274e596772761913bea98210de80595f15baec274",
+            "startOffset": 28,
+            "endOffset": 62,
+            "quote": "FCFS에서는 먼저 온 프로세스가 끝날 때까지 CPU를 쓴다."
+          }
+        },
+        {
+          "itemRef": "m-2",
+          "aItem": "먼저 전송을 시작한 노드의 독점",
+          "bItem": "실행이 긴 프로세스의 독점",
+          "aEvidence": {
+            "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+            "noteVersion": 3,
+            "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+            "startOffset": 45,
+            "endOffset": 85,
+            "quote": "먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다."
+          },
+          "bEvidence": {
+            "noteId": "4f73a57d-08ef-57d4-bcea-0c490c096add",
+            "noteVersion": 5,
+            "bodySha256": "76ad47e57a118aa7ceebbb1274e596772761913bea98210de80595f15baec274",
+            "startOffset": 63,
+            "endOffset": 99,
+            "quote": "실행이 긴 프로세스가 앞에 있으면 뒤의 프로세스가 오래 기다린다."
+          }
+        },
+        {
+          "itemRef": "m-3",
+          "aItem": "프레임 길이 상한 1500바이트",
+          "bItem": "time quantum",
+          "aEvidence": {
+            "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+            "noteVersion": 3,
+            "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+            "startOffset": 90,
+            "endOffset": 111,
+            "quote": "프레임 길이를 1500바이트로 제한하고"
+          },
+          "bEvidence": {
+            "noteId": "4f73a57d-08ef-57d4-bcea-0c490c096add",
+            "noteVersion": 5,
+            "bodySha256": "76ad47e57a118aa7ceebbb1274e596772761913bea98210de80595f15baec274",
+            "startOffset": 113,
+            "endOffset": 147,
+            "quote": "time quantum이 끝나면 실행 중인 프로세스를 선점하고"
+          }
+        }
+      ],
+      "difference": "Round Robin은 ready queue의 다음 프로세스에 CPU를 주지만, 이더넷은 프레임 하나를 보낸 뒤 모든 노드가 다시 경쟁한다."
+    },
+    "noneReason": null,
+    "droppedItems": 0,
+    "usage": {
+      "inputTokens": 2100,
+      "outputTokens": 520
+    }
+  },
+  "responseNone": {
+    "context": {
+      "analysisJobId": "c2edd326-c87e-54b2-ac67-f153a076ca6f",
+      "stageExecutionId": "dc758a3c-fe39-5c4f-8bea-e629885f442d",
+      "userId": "08f40cd5-00bb-51a7-aaf9-26fef7db4e8b",
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "graphRevision": 7,
+      "pipelineVersion": "pipeline-fixture-1"
+    },
+    "meta": {
+      "profileVersion": "analogy-map-fixture-1",
+      "provider": "fixture",
+      "model": "analogy-generate-model",
+      "modelRevision": "fixture-revision-1",
+      "promptVersion": "analogy-map-prompt-1",
+      "schemaVersion": "1.0",
+      "preprocessingVersion": "markdown-source-map-1",
+      "durationMs": 12000
+    },
+    "status": "none",
+    "card": null,
+    "noneReason": "too_few_items",
+    "droppedItems": 2,
+    "usage": {
+      "inputTokens": 2100,
+      "outputTokens": 380
+    }
+  }
+}

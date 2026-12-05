@@ -11,7 +11,13 @@ public enum AiOperation {
     LINKS("note-links", "LinksRequest", "LinksResponse"),
     FACTS("facts", "FactsRequest", "FactsResponse"),
     DERIVE("derivations", "DeriveRequest", "DeriveResponse"),
-    EXTERNAL_KNOWLEDGE("external-knowledge", "ExternalKnowledgeRequest", "ExternalKnowledgeResponse");
+    EXTERNAL_KNOWLEDGE("external-knowledge", "ExternalKnowledgeRequest", "ExternalKnowledgeResponse"),
+    // 비슷한 개념 추천(docs #55). 스키마 사본은 ai/analogy-schemas.json이고 분석에 필요한 profile 목록에는 넣지 않는다.
+    ANALOGY_PARAGRAPHS("analogy/paragraphs", "AnalogySegmentRequest", "AnalogySegmentResponse"),
+    ANALOGY_HYPOTHESES("analogy/hypotheses", "AnalogyHypothesesRequest", "AnalogyHypothesesResponse"),
+    ANALOGY_RANKINGS("analogy/rankings", "AnalogyRankingsRequest", "AnalogyRankingsResponse"),
+    ANALOGY_MAPPINGS("analogy/mappings", "AnalogyMappingRequest", "AnalogyMappingResponse"),
+    ANALOGY_VERIFICATIONS("verifications/analogies", "AnalogyVerifyRequest", "AnalogyVerifyResponse");
 
     private final String path;
     private final String requestSchema;

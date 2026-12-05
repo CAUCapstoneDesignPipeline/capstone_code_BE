@@ -28,6 +28,11 @@ class AiOperationReferencesTest {
                 case DERIVE -> { for(var d:response.path("derivations")) if(d.path("rule").asString().equals("R2")) ((ObjectNode)d).putNull("dependsOn"); }
                 case FACTS -> ((ObjectNode)object(response,"facts",0).path("evidence")).put("noteId","00000000-0000-4000-8000-000000000099");
                 case EXTERNAL_KNOWLEDGE -> response.put("status","none");
+                case ANALOGY_PARAGRAPHS -> object(response,"paragraphs",0).put("endLine",object(response,"paragraphs",0).path("endLine").asInt()+1);
+                case ANALOGY_HYPOTHESES -> ((ObjectNode)object(response,"hypotheses",0).path("analogs").get(0)).put("topic","알고리즘");
+                case ANALOGY_RANKINGS -> ((tools.jackson.databind.node.ArrayNode)object(response,"rankings",0).path("ranked")).set(0,"00000000-0000-4000-8000-000000000099");
+                case ANALOGY_MAPPINGS -> { ObjectNode item=(ObjectNode)response.path("card").path("items").get(0);item.set("bEvidence",item.path("aEvidence").deepCopy()); }
+                case ANALOGY_VERIFICATIONS -> ((ObjectNode)response.path("meta")).set("model",request.path("generationProvenance").get(0).path("model"));
                 default -> fail();
             }
             assertThrows(AiCallException.class,()->validator.validate(operation,request,response),operation.name());

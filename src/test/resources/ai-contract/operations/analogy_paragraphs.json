@@ -1,0 +1,74 @@
+{
+  "source": "capstone_docs api/ai-openapi.yaml /analogy/paragraphs examples",
+  "request": {
+    "context": {
+      "analysisJobId": "c2edd326-c87e-54b2-ac67-f153a076ca6f",
+      "stageExecutionId": "568f4f92-1b80-55d3-815d-20015fa07514",
+      "userId": "08f40cd5-00bb-51a7-aaf9-26fef7db4e8b",
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "graphRevision": 7,
+      "pipelineVersion": "pipeline-fixture-1"
+    },
+    "profileVersion": "analogy-segment-fixture-1",
+    "note": {
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "title": "이더넷",
+      "body": "# 이더넷 🧵\n\n## 프레임 길이 상한\n\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다.\n",
+      "bodySha256": "3faacf5e7766ba79656af2da4bdb2896da1afd4d9aeb96ec4ac1c49934794b68",
+      "topic": {
+        "id": "bbd9fab8-6983-547d-a40f-5ef95c69076f",
+        "name": "네트워크"
+      }
+    }
+  },
+  "response": {
+    "context": {
+      "analysisJobId": "c2edd326-c87e-54b2-ac67-f153a076ca6f",
+      "stageExecutionId": "568f4f92-1b80-55d3-815d-20015fa07514",
+      "userId": "08f40cd5-00bb-51a7-aaf9-26fef7db4e8b",
+      "noteId": "543e9018-3291-5bf1-bf67-b0e8757f8b4f",
+      "noteVersion": 3,
+      "inputRevision": 4,
+      "graphRevision": 7,
+      "pipelineVersion": "pipeline-fixture-1"
+    },
+    "meta": {
+      "profileVersion": "analogy-segment-fixture-1",
+      "provider": "fixture",
+      "model": "analogy-segment-rules",
+      "modelRevision": "fixture-revision-1",
+      "promptVersion": "analogy-segment-rules-1",
+      "schemaVersion": "1.0",
+      "preprocessingVersion": "markdown-source-map-1",
+      "durationMs": 40
+    },
+    "paragraphs": [
+      {
+        "ordinal": 0,
+        "headingPath": [
+          "이더넷 🧵",
+          "프레임 길이 상한"
+        ],
+        "headingOccurrence": 0,
+        "part": 0,
+        "parts": 1,
+        "startOffset": 10,
+        "endOffset": 143,
+        "quote": "## 프레임 길이 상한\n\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다.",
+        "startLine": 3,
+        "endLine": 6,
+        "text": "여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다.",
+        "embeddingText": "이더넷 🧵 > 프레임 길이 상한\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.\n그래서 프레임 길이를 1500바이트로 제한하고, 프레임 하나를 보낸 뒤에는 모든 노드가 다시 경쟁한다.",
+        "charCount": 90
+      }
+    ],
+    "excluded": {
+      "short": 0,
+      "empty": 1
+    }
+  }
+}
