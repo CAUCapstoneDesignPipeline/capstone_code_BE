@@ -31,7 +31,11 @@ public class RecommendationRepository {
          where e.result_id=r.id and e.user_id=r.user_id and (r.kind<>'derivation' or e.claim_ref='premise') and %s
          order by s.original_note_id,e.start_offset,e.end_offset,e.id limit 1)
         """;
-    private static final String ELIGIBLE="r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
+    /**
+     * 추천 카드의 자격 조건. 비슷한 개념 추천(kind=analogy)은 근거를 따로 저장하고 이 저장소의 조회가 읽지 않으므로 종류로 뺀다.
+     * 이 조건이 있어 기능이 꺼졌을 때(또는 새 결론 카드만 줄 때) 비슷한 개념 결과와 그 답이 어느 조회에도 섞이지 않는다.
+     */
+    private static final String ELIGIBLE="r.kind<>'analogy' and r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
     /**
      * 결과 r이 인용한 근거 문장이 모두 지금 노트 본문에 글자 그대로 있는지. 근거 노트가 지워졌으면 false다.
      * 저장된 freshness와 달리 매번 지금 본문과 대조하므로, 지운 문장을 되돌리면 다시 true가 된다.
