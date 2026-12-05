@@ -1,7 +1,9 @@
 package com.example.capstone.topic.service;
 
 import java.time.Clock;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +31,8 @@ import com.example.capstone.user.repository.AppUserRepository;
  */
 @Service
 public class TopicService {
+    /** 앱 팔레트의 주제 색 칸 수 (--color-topic-1 ~ 24) */
+    public static final int COLOR_SLOTS=24;
     private final TopicRepository topics;
     private final NoteRepository notes;
     private final AppUserRepository users;
@@ -49,16 +53,30 @@ public class TopicService {
         if(parentId!=null) owned(userId,parentId);
         Topic topic=new Topic(userId,parentId,name,topics.maxOrder(userId,parentId)+1,clock.instant());
         checkName(userId,parentId,name,topic.getId());
+        // 최상위 주제는 빈 칸 가운데 가장 작은 번호를 받는다 (MCP로 만든 주제도 이 경로를 탄다)
+        if(parentId==null) topic.paint(freeSlots(userId,null).poll());
         save(topic);
         return response(topic,0);
     }
     @Transactional
-    public TopicResponse rename(UUID userId,UUID id,String rawName) {
-        String name=TextValidation.title(rawName,"name","주제 이름",50);
+    public TopicResponse rename(UUID userId,UUID id,String rawName) { return update(userId,id,rawName,null); }
+    /** 이름이나 색 칸을 바꾼다. null인 값은 바꾸지 않으며 둘 다 null이면 입력 오류다. */
+    @Transactional
+    public TopicResponse update(UUID userId,UUID id,String rawName,Integer colorSlot) {
+        if(rawName==null && colorSlot==null) throw TextValidation.invalid("body","empty","바꿀 내용을 보내세요.");
+        String name=rawName==null?null:TextValidation.title(rawName,"name","주제 이름",50);
+        if(colorSlot!=null && (colorSlot<1 || colorSlot>COLOR_SLOTS)) {
+            throw TextValidation.invalid("colorSlot","out_of_range","색은 1번부터 24번 사이에서 고르세요.");
+        }
         lock(userId);
         Topic topic=owned(userId,id);
-        checkName(userId,topic.getParentId(),name,id);
-        topic.rename(name); save(topic);
+        if(colorSlot!=null && topic.getParentId()!=null) {
+            throw TextValidation.invalid("colorSlot","not_root","색은 최상위 주제만 바꿀 수 있습니다.");
+        }
+        if(name!=null) { checkName(userId,topic.getParentId(),name,id); topic.rename(name); }
+        // 다른 주제가 쓰는 칸도 고를 수 있다. 그 주제의 색은 바꾸지 않는다
+        if(colorSlot!=null) topic.paint(colorSlot);
+        save(topic);
         return response(topic,notes.countByUserIdAndTopicId(userId,id));
     }
     /** 부모를 바꾼다. 새 부모의 마지막 순서로 들어가고, 원래 부모의 형제 순서는 0부터 다시 매긴다. */
@@ -75,7 +93,12 @@ public class TopicService {
         UUID previous=topic.getParentId();
         if(!Objects.equals(previous,parentId)) {
             checkName(userId,parentId,topic.getName(),id);
-            topic.moveTo(parentId,topics.maxOrder(userId,parentId)+1);
+            // 하위 주제는 색을 갖지 않고, 최상위로 올라오면 그때 빈 칸을 받는다.
+            // 조회가 변경을 먼저 반영(flush)하므로 칸과 순서를 다 구한 뒤 한꺼번에 바꾼다 (DB CHECK: 칸은 최상위만)
+            Integer slot=parentId==null?freeSlots(userId,id).poll():null;
+            int order=topics.maxOrder(userId,parentId)+1;
+            topic.moveTo(parentId,order);
+            topic.paint(slot);
             save(topic);
             renumber(userId,previous);
         }
@@ -122,7 +145,12 @@ public class TopicService {
         // 하위 주제가 지울 주제와 같은 이름이면 주제를 지우기 전까지 잠시 이름이 겹친다.
         topics.deferNameCheck();
         int next=topics.maxOrder(userId,target)+1;
-        for(Topic child:children) child.moveTo(target,next++);
+        // 최상위 주제를 지우면 하위 주제가 최상위가 되어 차례로 빈 칸을 받는다 (지우는 주제의 칸도 빈 칸으로 본다)
+        var free=target==null?freeSlots(userId,id):new ArrayDeque<Integer>();
+        for(Topic child:children) {
+            child.moveTo(target,next++);
+            if(target==null) child.paint(free.poll());
+        }
         topics.flush();
         long count=notes.countByUserIdAndTopicId(userId,id);
         int moved=notes.reassignTopic(userId,id,target,clock.instant());
@@ -143,6 +171,19 @@ public class TopicService {
     }
     private boolean isSelfOrDescendant(UUID userId,UUID id,UUID candidate) {
         return path(userId,candidate).stream().anyMatch(topic -> topic.getId().equals(id));
+    }
+    /** 최상위 주제가 쓰지 않는 색 칸을 작은 번호부터. except는 지우거나 옮기는 주제라 그 주제의 칸은 빈 칸으로 센다 */
+    private ArrayDeque<Integer> freeSlots(UUID userId,UUID except) {
+        var used=new HashMap<Integer,Integer>();
+        for(Short slot:topics.rootColorSlots(userId)) used.merge(slot.intValue(),1,Integer::sum);
+        if(except!=null) {
+            // 같은 칸을 다른 최상위 주제도 쓰면 그 칸은 여전히 쓰는 중이다
+            topics.findByIdAndUserId(except,userId).filter(t -> t.getParentId()==null).map(Topic::getColorSlot)
+                    .ifPresent(own -> used.computeIfPresent(own,(slot,count) -> count>1?count-1:null));
+        }
+        var free=new ArrayDeque<Integer>();
+        for(int slot=1;slot<=COLOR_SLOTS;slot++) if(!used.containsKey(slot)) free.add(slot);
+        return free;
     }
     private void renumber(UUID userId,UUID parentId) {
         int order=0;
@@ -169,6 +210,6 @@ public class TopicService {
     }
     private ApiException duplicate() { return new ApiException(ErrorCode.TOPIC_NAME_TAKEN,"같은 이름의 주제가 이미 있습니다."); }
     private TopicResponse response(Topic topic,long count) {
-        return new TopicResponse(topic.getId(),topic.getParentId(),topic.getName(),topic.getSortOrder(),count,topic.getCreatedAt());
+        return new TopicResponse(topic.getId(),topic.getParentId(),topic.getName(),topic.getSortOrder(),count,topic.getColorSlot(),topic.getCreatedAt());
     }
 }
