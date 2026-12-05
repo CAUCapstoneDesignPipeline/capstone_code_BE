@@ -201,6 +201,22 @@ resource "google_artifact_registry_repository" "ai" {
   repository_id = "capstone-ai"
   format        = "DOCKER"
   docker_config { immutable_tags = true }
+  # 운영 현재·직전 release 이미지는 늘 최신 몇 개 안에 있다(자동 배포가 push마다 새 이미지를 만든다).
+  # 최신 KEEP 개수는 남기고, 그 밖에서 7일이 지난 버전만 지운다. KEEP이 DELETE보다 우선한다.
+  cleanup_policy_dry_run = false
+  cleanup_policies {
+    id     = "keep-recent"
+    action = "KEEP"
+    most_recent_versions { keep_count = 5 }
+  }
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      tag_state  = "ANY"
+      older_than = "604800s"
+    }
+  }
   depends_on = [google_project_service.required]
   lifecycle { prevent_destroy = true }
 }
