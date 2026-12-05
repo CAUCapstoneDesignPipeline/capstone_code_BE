@@ -28,6 +28,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import com.example.capstone.topic.dto.request.TopicNameRequest;
+import com.example.capstone.topic.dto.request.TopicUpdateRequest;
 import com.example.capstone.topic.dto.response.TopicResponse;
 import com.example.capstone.topic.dto.response.TopicListResponse;
 import com.example.capstone.topic.service.TopicService;
@@ -111,13 +112,13 @@ public class TopicController {
     public ResponseEntity<TopicResponse> create(@AuthenticationPrincipal Jwt jwt,@RequestBody TopicNameRequest request) {
         return ResponseEntity.status(201).body(topics.create(UUID.fromString(jwt.getSubject()),request.name(),request.parentId()));
     }
-    @Operation(summary = "주제 이름 변경",
-            description = "본인 주제의 이름을 변경합니다. 생성과 동일한 이름 검증·중복 규칙을 적용합니다. 자기 자신의 기존 이름으로 변경할 수 있습니다.")
+    @Operation(summary = "주제 이름·색 변경",
+            description = "본인 주제의 이름이나 색 칸(colorSlot)을 변경합니다. 보낸 값만 바꾸며 둘 다 없으면 400(field=body, reason=empty)입니다. 이름은 생성과 동일한 검증·중복 규칙을 적용하고 자기 자신의 기존 이름으로 변경할 수 있습니다. colorSlot은 1~24이며(아니면 reason=out_of_range) 최상위 주제만 바꿀 수 있습니다(하위 주제는 reason=not_root). 다른 주제가 쓰는 칸도 고를 수 있고 그 주제의 색은 바꾸지 않습니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "처리 성공", content = @Content(mediaType = "application/json", schema = @Schema(implementation = TopicResponse.class))),
         @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: 요청 형식·필드 값을 확인하세요. error.details.fields가 있으면 field와 reason으로 입력 오류를 표시합니다.",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
-                        examples = {@ExampleObject(name = "VALIDATION_FAILED", value = "{\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"요청 값이 올바르지 않습니다.\"}}")})),
+                        examples = {@ExampleObject(name = "VALIDATION_FAILED", value = "{\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"색은 최상위 주제만 바꿀 수 있습니다.\",\"details\":{\"fields\":[{\"field\":\"colorSlot\",\"reason\":\"not_root\"}]}}}")})),
         @ApiResponse(responseCode = "401", description = "UNAUTHENTICATED: 액세스 토큰이 없거나 만료되었습니다. refresh 성공 후 새 토큰으로 재시도하고, refresh도 401이면 로그인 화면으로 이동합니다.",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
                         examples = {@ExampleObject(name = "UNAUTHENTICATED", value = "{\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"로그인이 필요합니다.\"}}")})),
@@ -129,8 +130,8 @@ public class TopicController {
                         examples = {@ExampleObject(name = "TOPIC_NAME_TAKEN", value = "{\"error\":{\"code\":\"TOPIC_NAME_TAKEN\",\"message\":\"같은 이름의 주제가 이미 있습니다.\"}}")}))
     })
     @PatchMapping("/api/topics/{id}")
-    public TopicResponse rename(@AuthenticationPrincipal Jwt jwt,@Parameter(description = "현재 사용자 소유의 UUID. 없거나 타인 소유이면 404입니다.") @PathVariable UUID id,@RequestBody TopicNameRequest request) {
-        return topics.rename(UUID.fromString(jwt.getSubject()),id,request.name());
+    public TopicResponse update(@AuthenticationPrincipal Jwt jwt,@Parameter(description = "현재 사용자 소유의 UUID. 없거나 타인 소유이면 404입니다.") @PathVariable UUID id,@RequestBody TopicUpdateRequest request) {
+        return topics.update(UUID.fromString(jwt.getSubject()),id,request.name(),request.colorSlot());
     }
     @Operation(summary = "주제 이동(부모 변경)",
             description = "주제를 parentId 아래로 옮깁니다. null이면 최상위로 옮깁니다. 하위 주제와 노트는 함께 따라갑니다. 새 부모의 마지막 순서로 들어가고 원래 부모의 순서는 0부터 다시 매깁니다. 같은 부모로 보내면 아무것도 바꾸지 않습니다.")

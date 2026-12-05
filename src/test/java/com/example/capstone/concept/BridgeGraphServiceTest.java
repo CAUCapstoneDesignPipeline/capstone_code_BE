@@ -40,11 +40,11 @@ class BridgeGraphServiceTest {
     private void hierarchy() {
         // 사이드바 순서: 데이터베이스(0), 운영체제(1), 네트워크(2). 운영체제 > 메모리 > 가상 메모리.
         when(topics.list(user)).thenReturn(new TopicListResponse(List.of(
-                new TopicResponse(db, null, "데이터베이스", 0, 2, now),
-                new TopicResponse(memory, os, "메모리", 0, 3, now),
-                new TopicResponse(virtual, memory, "가상 메모리", 0, 4, now),
-                new TopicResponse(os, null, "운영체제", 1, 1, now),
-                new TopicResponse(net, null, "네트워크", 2, 0, now)), 5));
+                new TopicResponse(db, null, "데이터베이스", 0, 2, 1, now),
+                new TopicResponse(memory, os, "메모리", 0, 3, null, now),
+                new TopicResponse(virtual, memory, "가상 메모리", 0, 4, null, now),
+                new TopicResponse(os, null, "운영체제", 1, 1, 2, now),
+                new TopicResponse(net, null, "네트워크", 2, 0, 3, now)), 5));
     }
 
     @Test
