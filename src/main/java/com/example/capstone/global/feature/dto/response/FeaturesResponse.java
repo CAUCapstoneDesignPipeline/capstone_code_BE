@@ -1,5 +1,6 @@
 package com.example.capstone.global.feature.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 @Schema(description = "로그인 사용자에게 보일 기능. 모르는 필드는 앱이 무시한다")
@@ -11,5 +12,9 @@ public record FeaturesResponse(
         boolean graphV2StarfieldEnabled,
         @Schema(description = "전체 그래프 v2의 라이트 모드 모래알 배경(기능 플래그 graph_v2_sand). graph_v2·graph_v2_starfield와 따로 켜고 끈다. 기본 false",
                 requiredMode = Schema.RequiredMode.REQUIRED)
-        boolean graphV2SandEnabled) {
+        boolean graphV2SandEnabled,
+        @Schema(description = "비슷한 개념 추천(기능 플래그 analogy)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "다른 값과 달리 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean analogyEnabled) {
 }

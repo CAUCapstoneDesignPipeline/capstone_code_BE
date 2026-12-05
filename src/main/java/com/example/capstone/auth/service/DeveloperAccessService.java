@@ -28,9 +28,18 @@ public class DeveloperAccessService {
 
     @Transactional(readOnly = true)
     public void require(UUID userId) {
-        String email = users.findById(userId).map(AppUser::getEmail).map(DeveloperProperties::normalize).orElse("");
-        if (email.isEmpty() || !emails.contains(email)) {
+        if (!isDeveloper(userId)) {
             throw new ApiException(ErrorCode.FORBIDDEN, "개발자 계정만 사용할 수 있습니다.");
         }
+    }
+
+    /** 개발자 API를 쓸 수 있는 계정인지. 없는 계정이나 이메일이 없는 계정은 false이고 예외를 던지지 않는다. */
+    @Transactional(readOnly = true)
+    public boolean isDeveloper(UUID userId) {
+        if (userId == null) {
+            return false;
+        }
+        String email = users.findById(userId).map(AppUser::getEmail).map(DeveloperProperties::normalize).orElse("");
+        return !email.isEmpty() && emails.contains(email);
     }
 }
