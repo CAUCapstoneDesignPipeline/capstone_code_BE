@@ -1,0 +1,33 @@
+package com.example.capstone.analysis.config;
+
+import java.time.Duration;
+import java.util.Set;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+/**
+ * 비슷한 개념 추천 흐름(docs #55)의 BE 설정. 운영 배포 도구는 이 값을 넘기지 않으므로 모두 코드 기본값으로 동작하고,
+ * 운영에서 켜고 끄는 수단은 DB의 analogy 플래그 하나다. profile은 분석에 필요한 profile 목록(AiPipelineConfiguration)과
+ * 정책 지문에 넣지 않고 응답 meta는 AiPipelineConfiguration.accepts로만 확인한다.
+ * queryLimit와 시간(flowLimit·minimumTime·deadlineMargin)은 계약이 BE에 맡긴 시작값이다. 묶음 8개·후보 50개·시도 6번·카드 3장은
+ * 계약의 상한이라 여기서 바꾸지 않는다. embeddingChars는 임베딩 요청 하나에 싣는 글자 수 합의 상한이다.
+ */
+@ConfigurationProperties("capstone.ai.analogy")
+public record AnalogyProperties(
+        @DefaultValue("analogy-segment-1") String segmentProfile,
+        @DefaultValue("analogy-hypotheses-llm-1") String hypothesesProfile,
+        @DefaultValue("analogy-rank-llm-1") String rankProfile,
+        @DefaultValue("analogy-map-llm-1") String mapProfile,
+        @DefaultValue("analogy-verify-llm-1") String verifyProfile,
+        @DefaultValue("24") int queryLimit,
+        @DefaultValue("300s") Duration flowLimit,
+        @DefaultValue("120s") Duration minimumTime,
+        @DefaultValue("60s") Duration deadlineMargin,
+        @DefaultValue("2000") int embeddingChars,
+        @DefaultValue("10s") Duration readinessCache,
+        @DefaultValue("3") int indexAttempts) {
+    public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
+    public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
+    public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }
+    public int attempts() { return Math.max(1, Math.min(indexAttempts, 10)); }
+}
