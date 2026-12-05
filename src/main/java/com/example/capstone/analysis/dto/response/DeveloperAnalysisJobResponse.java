@@ -1,5 +1,6 @@
 package com.example.capstone.analysis.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -8,7 +9,7 @@ import java.util.UUID;
 public record DeveloperAnalysisJobResponse(UUID id, DeveloperAnalysisJobSummaryResponse.User user, UUID noteId, int noteVersion,
         String status, String lifecycleState, String failureCode, int attempt, Instant createdAt, Instant startedAt,
         Instant finishedAt, Long durationMs, String extractor, Instant deadline, List<Stage> stages, List<Input> inputs,
-        Results results) {
+        Results results, @JsonInclude(JsonInclude.Include.NON_NULL) Analogy analogy) {
     public record Stage(String stageKey, String operation, int attempts, long durationMs, boolean completed, Instant createdAt) {
     }
 
@@ -16,6 +17,12 @@ public record DeveloperAnalysisJobResponse(UUID id, DeveloperAnalysisJobSummaryR
     }
 
     public record Results(long total, long recommendable, Feedback feedback) {
+    }
+
+    /** 비슷한 개념 추천 흐름의 실행 기록. reason은 completed면 null로 보내고, 토큰은 알 수 없으면 필드를 뺀다. */
+    public record Analogy(String status, String reason, int queries, int candidates, int attempts, int cards, long durationMs,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long inputTokens, @JsonInclude(JsonInclude.Include.NON_NULL) Long outputTokens,
+            Feedback feedback) {
     }
 
     public record Feedback(long understood, long known, long confused) {

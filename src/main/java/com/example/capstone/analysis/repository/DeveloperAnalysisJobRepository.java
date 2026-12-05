@@ -25,7 +25,7 @@ public class DeveloperAnalysisJobRepository {
         from analysis_job j join note n on n.id=j.note_id join app_user u on u.id=n.user_id
         """;
     /** RecommendationRepository의 추천 카드 조건과 같다. */
-    private static final String RECOMMENDABLE = "r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
+    private static final String RECOMMENDABLE = "r.kind<>'analogy' and r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
 
     private final AnalysisStore db;
 
@@ -84,11 +84,26 @@ public class DeveloperAnalysisJobRepository {
 
     public JsonNode results(UUID job) {
         return db.one("""
-            select jsonb_build_object('total',(select count(*) from analysis_result r where r.job_id=:job),
+            select jsonb_build_object('total',(select count(*) from analysis_result r where r.job_id=:job and r.kind<>'analogy'),
              'recommendable',(select count(*) from analysis_result r where r.job_id=:job and %s),
              'feedback',(select jsonb_build_object('understood',count(*) filter(where f.action='understood'),
                'known',count(*) filter(where f.action='known'),'confused',count(*) filter(where f.action='confused'))
-              from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id where r.job_id=:job))::text
+              from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id where r.job_id=:job and r.kind<>'analogy'))::text
             """.formatted(RECOMMENDABLE), Map.of("job", job));
+    }
+
+    /** 비슷한 개념 추천 흐름의 실행 기록. 흐름을 따져 본 작업에만 행이 있어 없으면 null이다. 토큰은 알 수 없으면 null이다. */
+    public JsonNode analogy(UUID job) {
+        return db.one("""
+            select jsonb_build_object('status',a.status,'reason',a.reason,'queries',a.queries,'candidates',a.candidates,
+             'attempts',a.attempts,'cards',a.cards,
+             'durationMs',case when a.status='skipped' then 0 else (extract(epoch from a.finished_at-a.started_at)*1000)::bigint end,
+             'inputTokens',a.input_tokens,'outputTokens',a.output_tokens,
+             'feedback',(select jsonb_build_object('understood',count(*) filter(where f.action='understood'),
+               'known',count(*) filter(where f.action='known'),'confused',count(*) filter(where f.action='confused'))
+              from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
+              where r.job_id=a.job_id and r.kind='analogy'))::text
+            from analysis_analogy_run a where a.job_id=:job
+            """, Map.of("job", job));
     }
 }
