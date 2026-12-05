@@ -1,0 +1,647 @@
+package com.example.capstone.analysis;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
+import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.analysis.domain.AnalogyCard;
+import com.example.capstone.analysis.repository.AcceptedKnowledgeRepository;
+import com.example.capstone.analysis.repository.AnalogyResultRepository;
+import com.example.capstone.analysis.service.AnalysisWorkService;
+import com.example.capstone.analysis.support.ScriptedAiServer;
+import com.example.capstone.analysis.worker.AnalysisPipeline;
+import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
+import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
+import com.example.capstone.mcp.McpIntegrationSupport;
+import com.example.capstone.note.repository.NoteRepository;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 비슷한 개념 카드의 저장(AnalogyResultRepository)과 조회(#207, docs #55). 작업 게시와 같은 경로(AnalysisWorkService.complete)로 결과를 만들고
+ * 추천 작업·목록·답하기·챗봇·그래프 v2가 계약의 모양으로 돌려주는지, 꺼진 계정의 응답이 그 행이 없을 때와 글자 그대로 같은지 본다.
+ */
+@SpringBootTest(properties={"capstone.ai.execution.readiness-cache=0s","capstone.ai.enabled=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
+        "capstone.ai.execution.required-profiles=fixture","capstone.ai.execution.worker-enabled=false","capstone.ai.external-knowledge.enabled=true",
+        "capstone.mcp.enabled=true","capstone.mcp.write-enabled=true","capstone.developer.emails=dev@example.com"})
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
+@ActiveProfiles("test")
+@Testcontainers
+@Import(AnalogyReadIntegrationTest.PipelineConfig.class)
+class AnalogyReadIntegrationTest extends McpIntegrationSupport {
+    @Container @ServiceConnection static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:16.15");
+    static final ScriptedAiServer server=server();
+    static ScriptedAiServer server() { try { return new ScriptedAiServer("synthetic-token-only",2097152); } catch(Exception e) { throw new IllegalStateException(); } }
+    static final PipelineOutput EMPTY=new PipelineOutput(List.of(),List.of(),List.of());
+    static final AtomicReference<Function<Work,PipelineOutput>> action=new AtomicReference<>(work->EMPTY);
+    @TestConfiguration static class PipelineConfig { @Bean @Primary AnalysisPipeline pipeline() { return work->action.get().apply(work); } }
+    @DynamicPropertySource static void ai(DynamicPropertyRegistry p) {
+        p.add("capstone.ai.client.base-url",()->server.baseUri().toString());p.add("capstone.ai.client.service-token",()->"synthetic-token-only");
+    }
+    static final String E_BODY="# 이더넷\n\n여러 노드가 버스 하나를 함께 쓴다. 프레임 길이를 1500바이트로 제한하고 충돌하면 다시 보낸다.\n";
+    static final String S_BODY="# CPU 스케줄링\n\nFCFS에서는 먼저 온 프로세스가 끝날 때까지 CPU를 쓴다. time quantum이 끝나면 실행 중인 프로세스를 선점하고 다음 프로세스에 넘긴다.\n";
+    static final String E1="여러 노드가 버스 하나를 함께 쓴다.",E2="프레임 길이를 1500바이트로 제한하고";
+    static final String S1="FCFS에서는 먼저 온 프로세스가 끝날 때까지 CPU를 쓴다.",S2="time quantum이 끝나면 실행 중인 프로세스를 선점하고";
+    static final String IDEA="먼저 자원을 잡은 쪽이 계속 쓰지 못하도록 한 번에 쓸 수 있는 양에 상한을 두고, 상한에 닿으면 다른 쪽에 기회를 준다.";
+    static final String DIFFERENCE="Round Robin은 ready queue의 다음 프로세스에 CPU를 주지만, 이더넷은 프레임 하나를 보낸 뒤 모든 노드가 다시 경쟁한다.";
+
+    @Autowired AnalysisWorkService work;
+    @Autowired AnalogyResultRepository analogyResults;
+    @Autowired AcceptedKnowledgeRepository acceptedKnowledge;
+    @Autowired NoteRepository notes;
+    @Autowired TransactionTemplate tx;
+
+    record N(UUID id,String title,String body) { }
+
+    @BeforeEach void reset() throws Exception {
+        action.set(w->EMPTY);server.clearRequests();drainReplies();flag(true,"all");
+        jdbc.update("update feature_flag set enabled=true where key='graph_v2'");
+    }
+
+    // ---- 저장과 조회 ----
+
+    @Test void 저장한_카드가_계약의_모양으로_조회되고_결론_다섯_장_뒤에_온다() throws Exception {
+        UUID net=topic("네트워크"),os=topic("운영체제");
+        N e=newNote("이더넷",net,E_BODY),s=newNote("CPU 스케줄링",os,S_BODY);
+        String jobId=analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한 1500바이트",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),s.id()),"결론1"),result(w,List.of(e.id(),s.id()),"결론2")));
+
+        JsonNode job=job(jobId);
+        assertEquals(List.of("id","noteId","status","outcome","recommendations","createdAt","completedAt"),fields(job));
+        assertEquals("RECOMMENDED",job.path("outcome").asString());
+        JsonNode cards=job.path("recommendations");assertEquals(3,cards.size());
+        assertEquals(List.of("conclusion","conclusion","analogy"),cards.valueStream().map(c->c.path("kind").asString()).toList());
+        assertEquals(List.of("id","revision","freshness","evidenceA","evidenceB","externalKnowledge","conclusion","relatedKeywords","kind"),fields(cards.get(0)));
+        assertFalse(cards.get(0).has("analogy"));
+
+        JsonNode card=cards.get(2);
+        assertEquals(List.of("id","revision","freshness","evidenceA","evidenceB","externalKnowledge","conclusion","relatedKeywords","kind","analogy"),fields(card));
+        assertEquals(1,card.path("revision").asInt());assertEquals("current",card.path("freshness").asString());
+        assertEquals(IDEA,card.path("conclusion").asString());assertTrue(card.path("externalKnowledge").isNull());assertTrue(card.path("relatedKeywords").isArray());assertTrue(card.path("relatedKeywords").isEmpty());
+        assertEquals(List.of("noteId","noteTitle","noteVersion","startOffset","endOffset","quote"),fields(card.path("evidenceA")));
+        assertEquals(e.id().toString(),card.path("evidenceA").path("noteId").asString());assertEquals("이더넷",card.path("evidenceA").path("noteTitle").asString());
+        assertEquals(E1,card.path("evidenceA").path("quote").asString());assertEquals(E_BODY.indexOf(E1),card.path("evidenceA").path("startOffset").asInt());
+        assertEquals(E_BODY.indexOf(E1)+E1.length(),card.path("evidenceA").path("endOffset").asInt());
+        assertEquals(s.id().toString(),card.path("evidenceB").path("noteId").asString());assertEquals(S1,card.path("evidenceB").path("quote").asString());
+        JsonNode analogy=card.path("analogy");
+        assertEquals(List.of("idea","mappings","difference","headingPathA","headingPathB"),fields(analogy));
+        assertEquals(IDEA,analogy.path("idea").asString());assertEquals(DIFFERENCE,analogy.path("difference").asString());
+        assertEquals(List.of("이더넷"),strings(analogy.path("headingPathA")));assertEquals(List.of("CPU 스케줄링"),strings(analogy.path("headingPathB")));
+        assertEquals(2,analogy.path("mappings").size());
+        assertEquals(List.of("itemA","itemB","evidenceA","evidenceB"),fields(analogy.path("mappings").get(0)));
+        assertEquals("버스",analogy.path("mappings").get(0).path("itemA").asString());assertEquals("CPU",analogy.path("mappings").get(0).path("itemB").asString());
+        assertEquals(card.path("evidenceA"),analogy.path("mappings").get(0).path("evidenceA"));assertEquals(card.path("evidenceB"),analogy.path("mappings").get(0).path("evidenceB"));
+        assertEquals(E2,analogy.path("mappings").get(1).path("evidenceA").path("quote").asString());assertEquals(S2,analogy.path("mappings").get(1).path("evidenceB").path("quote").asString());
+
+        // 저장 행: 인계 문서의 "저장 조건 열" 규칙과 지문·주장
+        var row=jdbc.queryForMap("select kind,conclusion,derivation_status,soundness,review_status,freshness,recommendation_revision,claim_id,detail::text d,conditions::text c,novelty_note_ids::text n from analysis_result where kind='analogy' and user_id=?",userId);
+        assertEquals("analogy",row.get("kind"));assertEquals(IDEA,row.get("conclusion"));assertEquals("conclusion",row.get("derivation_status"));assertEquals("sound",row.get("soundness"));
+        assertEquals("unreviewed",row.get("review_status"));assertEquals("current",row.get("freshness"));assertEquals(1,row.get("recommendation_revision"));
+        assertEquals(card.path("id").asString(),row.get("claim_id").toString());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_analogy g join analysis_result r on r.id=g.result_id where r.user_id=?",Integer.class,userId));
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_analogy_item i join analysis_result r on r.id=i.result_id where r.user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result_evidence e join analysis_result r on r.id=e.result_id where r.user_id=? and r.kind='analogy'",Integer.class,userId));
+
+        // 목록: 두 종류가 한 순서(가장 새 결과 순)로 오고 kind가 모두 붙는다
+        JsonNode list=json(call("GET","/api/recommendations",null).andExpect(status().isOk())).path("recommendations");
+        assertEquals(3,list.size());
+        JsonNode item=list.valueStream().filter(c->c.path("kind").asString().equals("analogy")).findFirst().orElseThrow();
+        assertEquals(List.of("id","revision","freshness","evidenceA","evidenceB","externalKnowledge","conclusion","relatedKeywords","status","topicA","topicB","createdAt","answeredSameNotes","kind","analogy"),fields(item));
+        assertEquals("pending",item.path("status").asString());assertEquals(0,item.path("answeredSameNotes").asInt());
+        assertEquals(net.toString(),item.path("topicA").path("id").asString());assertEquals(os.toString(),item.path("topicB").path("id").asString());
+        assertEquals(card.path("id").asString(),item.path("id").asString());assertEquals(analogy,item.path("analogy"));
+        assertEquals(2,list.valueStream().filter(c->c.path("kind").asString().equals("conclusion")).count());
+    }
+
+    @Test void 요청한_노트가_A가_되게_A_B와_대응_항목의_양쪽도_돌린다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        String otherJob=analyze(s.id(),List.of(),null);
+
+        JsonNode flipped=job(otherJob).path("recommendations").get(0);
+        assertEquals(s.id().toString(),flipped.path("evidenceA").path("noteId").asString());assertEquals(S1,flipped.path("evidenceA").path("quote").asString());
+        assertEquals(e.id().toString(),flipped.path("evidenceB").path("noteId").asString());assertEquals(E1,flipped.path("evidenceB").path("quote").asString());
+        JsonNode analogy=flipped.path("analogy");
+        assertEquals(List.of("CPU 스케줄링"),strings(analogy.path("headingPathA")));assertEquals(List.of("이더넷"),strings(analogy.path("headingPathB")));
+        assertEquals("CPU",analogy.path("mappings").get(0).path("itemA").asString());assertEquals("버스",analogy.path("mappings").get(0).path("itemB").asString());
+        assertEquals(flipped.path("evidenceA"),analogy.path("mappings").get(0).path("evidenceA"));assertEquals(flipped.path("evidenceB"),analogy.path("mappings").get(0).path("evidenceB"));
+        assertEquals(S2,analogy.path("mappings").get(1).path("evidenceA").path("quote").asString());
+        assertEquals(IDEA,flipped.path("conclusion").asString());
+        // 목록은 가장 새 결과를 낸 작업의 요청 노트가 A다
+        JsonNode listed=json(call("GET","/api/recommendations",null)).path("recommendations").get(0);
+        assertEquals(e.id().toString(),listed.path("evidenceA").path("noteId").asString());
+    }
+
+    @Test void 같은_지문을_다시_저장하면_카드_id가_유지되고_내용이_바뀔_때만_revision이_오른다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        var items=List.of(item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2));
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,items.toArray(AnalogyCard.Item[]::new))),null);
+        JsonNode first=cards(e.id()).get(0);String id=first.path("id").asString();assertEquals(1,first.path("revision").asInt());
+
+        // 같은 내용으로 다시 저장: 같은 id·같은 revision, 결과 행은 작업마다 하나
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,items.toArray(AnalogyCard.Item[]::new))),null);
+        JsonNode again=cards(e.id()).get(0);assertEquals(id,again.path("id").asString());assertEquals(1,again.path("revision").asInt());
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and claim_id=?",Integer.class,UUID.fromString(id)));
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+
+        // 공통 발상 문장이 바뀌어도 id는 같고 revision이 오른다
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA+" 다시 쓴 문장",DIFFERENCE,items.toArray(AnalogyCard.Item[]::new))),null);
+        JsonNode rewritten=cards(e.id()).get(0);assertEquals(id,rewritten.path("id").asString());assertEquals(2,rewritten.path("revision").asInt());
+        assertEquals(IDEA+" 다시 쓴 문장",rewritten.path("conclusion").asString());
+
+        // 반대쪽 노트에서 찾은 같은 문단 쌍(a·b가 뒤바뀜)도 같은 카드이고, 같은 내용이면 revision은 그대로다
+        var swapped=List.of(item(s,"CPU",S1,e,"버스",E1),item(s,"time quantum",S2,e,"프레임 길이 상한",E2));
+        analyze(s.id(),List.of(card(s,e,"p1",IDEA+" 다시 쓴 문장",DIFFERENCE,swapped.toArray(AnalogyCard.Item[]::new))),null);
+        JsonNode fromOther=cards(s.id()).get(0);assertEquals(id,fromOther.path("id").asString());assertEquals(2,fromOther.path("revision").asInt());
+        assertEquals(s.id().toString(),fromOther.path("evidenceA").path("noteId").asString());
+        assertEquals(s.id(),jdbc.queryForObject("select g.a_note_id from analysis_analogy g join analysis_result r on r.id=g.result_id where r.claim_id=? order by r.created_at desc,r.id desc limit 1",UUID.class,UUID.fromString(id)));
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+
+        // 근거 구간이 달라져도 revision이 오른다
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA+" 다시 쓴 문장",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"선점",S2))),null);
+        assertEquals(3,cards(e.id()).get(0).path("revision").asInt());
+
+        // 다른 문단 위치는 다른 카드, 다른 종류(새 결론)와도 id가 섞이지 않는다
+        analyze(e.id(),List.of(card(e,s,"p2",IDEA,DIFFERENCE,items.toArray(AnalogyCard.Item[]::new))),null);
+        JsonNode both=json(call("GET","/api/recommendations",null)).path("recommendations");assertEquals(2,both.size());
+        assertNotEquals(both.get(0).path("id").asString(),both.get(1).path("id").asString());
+    }
+
+    @Test void 노트를_지우거나_근거_문장을_고치면_근거_소실로_처리한다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),t=newNote("다른 노트",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,t,"p1",IDEA+"2",DIFFERENCE,item(e,"버스",E1,t,"CPU",S1),item(e,"프레임 길이 상한",E2,t,"time quantum",S2))),null);
+        assertEquals(2,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        // 최종 답(이해함·알고 있던 내용)이 있는 카드는 검토 이벤트(추가 전용)가 결과를 가리켜 지금 노트를 지울 때 함께 지워지지 않는다. 여기서는 이해가 안 됨으로 답한다.
+        UUID answered=cardWith(e.id(),s.id());feedback(answered,"confused");
+        UUID waiting=cardWith(e.id(),t.id());
+        assertEquals(2,cards(e.id()).size());
+
+        // 근거 문장을 본문에서 지우면 답 대기 카드는 거두고(목록·작업에서 빠짐) 답을 기록할 수 없다. 문장을 되돌리면 다시 나온다.
+        call("PUT","/api/notes/"+t.id(),mapper.writeValueAsString(Map.of("title",t.title(),"body","근거 문장이 모두 없는 본문이다.","version",0))).andExpect(status().isOk());
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        assertEquals(1,cards(e.id()).size());
+        assertEquals(409,feedbackStatus(waiting,"known"));
+        assertEquals("evidence_lost",json(call("POST","/api/recommendations/"+waiting+"/feedback","{\"action\":\"known\"}")).path("error").path("details").path("freshness").asString());
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_feedback f join analysis_result r on r.id=f.result_id where r.claim_id=?",Integer.class,waiting));
+        call("PUT","/api/notes/"+t.id(),mapper.writeValueAsString(Map.of("title",t.title(),"body",t.body(),"version",1))).andExpect(status().isOk());
+        assertEquals(2,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        assertEquals(2,cards(e.id()).size());
+
+        // 다른 쪽 노트를 지우면(삭제 보호에 걸리지 않는다) b_note_id만 NULL이 되고 행은 남는다. 답한 카드는 그래프에 근거 소실로만 센다.
+        call("DELETE","/api/notes/"+s.id(),null).andExpect(status().isNoContent());
+        assertNull(jdbc.queryForObject("select g.b_note_id from analysis_analogy g join analysis_result r on r.id=g.result_id where r.claim_id=?",UUID.class,answered));
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_analogy_item i join analysis_result r on r.id=i.result_id where r.claim_id=?",Integer.class,answered));
+        assertEquals(1,cards(e.id()).size());
+        JsonNode graph=json(call("GET","/api/graph/bridges",null));
+        assertEquals(1,graph.path("summary").path("evidenceLost").asInt());assertEquals(0,graph.path("summary").path("confused").asInt());assertTrue(graph.path("bridges").isEmpty());
+        assertEquals(1,graph.path("summary").path("pending").asInt());
+
+        // 지금 노트를 지우면 그 작업의 카드도 함께 지워진다
+        call("DELETE","/api/notes/"+e.id(),null).andExpect(status().isNoContent());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_analogy where user_id=?",Integer.class,userId));
+    }
+
+    @Test void 이해가_안_됨_카드는_그래프에_남고_근거를_잃으면_근거_소실로_센다() throws Exception {
+        UUID net=topic("네트워크"),os=topic("운영체제");
+        N e=newNote("이더넷",net,E_BODY),s=newNote("CPU 스케줄링",os,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"p1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        UUID id=cardWith(e.id(),s.id());feedback(id,"confused");
+        JsonNode before=json(call("GET","/api/graph/bridges",null)).path("bridges");assertEquals(1,before.size());assertFalse(before.get(0).path("evidenceLost").asBoolean());
+        assertEquals("confused",before.get(0).path("status").asString());
+        call("PUT","/api/notes/"+s.id(),mapper.writeValueAsString(Map.of("title",s.title(),"body","근거 문장이 모두 없는 본문이다.","version",0))).andExpect(status().isOk());
+        JsonNode after=json(call("GET","/api/graph/bridges",null));
+        assertEquals(1,after.path("bridges").size());assertTrue(after.path("bridges").get(0).path("evidenceLost").asBoolean());assertEquals(1,after.path("summary").path("evidenceLost").asInt());
+        assertTrue(cards(e.id()).isEmpty());
+        assertTrue(json(call("GET","/api/recommendations",null)).path("recommendations").isEmpty());
+    }
+
+    @Test void 결론은_다섯_장_비슷한_개념은_가장_새_것부터_세_장이고_outcome은_둘을_합쳐_정한다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        // 비슷한 개념 카드만 있는 작업도 RECOMMENDED다
+        String only=analyze(e.id(),List.of(card(e,s,"k0",IDEA+"0",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        assertEquals("RECOMMENDED",job(only).path("outcome").asString());assertEquals(1,job(only).path("recommendations").size());
+        for(int i=1;i<4;i++) analyze(e.id(),List.of(card(e,s,"k"+i,IDEA+i,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        String last=analyze(e.id(),List.of(),w->{ var out=new ArrayList<JsonNode>();for(int i=0;i<7;i++) out.add(result(w,List.of(e.id(),s.id()),"결론"+i));return out; });
+        JsonNode cards=job(last).path("recommendations");
+        assertEquals(8,cards.size());
+        assertEquals(List.of("conclusion","conclusion","conclusion","conclusion","conclusion","analogy","analogy","analogy"),cards.valueStream().map(c->c.path("kind").asString()).toList());
+        assertEquals(List.of(IDEA+"3",IDEA+"2",IDEA+"1"),cards.valueStream().skip(5).map(c->c.path("conclusion").asString()).toList());
+        // 목록은 상한 없이(500개까지) 모두 준다
+        assertEquals(11,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+    }
+
+    @Test void openCardCount는_답_없음과_이해가_안_됨만_남긴_카드를_세고_최종_답과_근거_소실은_세지_않는다() throws Exception {
+        N n0=newNote("기준",null,E_BODY);
+        N[] others=new N[7];for(int i=0;i<others.length;i++) others[i]=newNote("상대"+i,null,S_BODY);
+        var cards=new ArrayList<AnalogyCard>();
+        for(int i=0;i<6;i++) cards.add(card(n0,others[i],"c"+i,IDEA+i,DIFFERENCE,item(n0,"버스",E1,others[i],"CPU",S1),item(n0,"프레임 길이 상한",E2,others[i],"time quantum",S2)));
+        // 기준 노트가 B쪽인 카드
+        cards.add(card(others[6],n0,"c6",IDEA+6,DIFFERENCE,item(others[6],"CPU",S1,n0,"버스",E1),item(others[6],"time quantum",S2,n0,"프레임 길이 상한",E2)));
+        analyze(n0.id(),cards,null);
+        assertEquals(7,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+
+        assertEquals(7,count(n0.id()));
+        feedback(cardWith(n0.id(),others[0].id()),"understood");     // 최종 답
+        feedback(cardWith(n0.id(),others[1].id()),"known");          // 최종 답
+        feedback(cardWith(n0.id(),others[2].id()),"confused");       // 이해가 안 됨만: 답 대기
+        assertEquals(5,count(n0.id()));
+        // 근거 소실: 상대 노트의 문장을 지우면 세지 않는다
+        call("PUT","/api/notes/"+others[3].id(),mapper.writeValueAsString(Map.of("title",others[3].title(),"body","근거가 없는 본문이다.","version",0))).andExpect(status().isOk());
+        assertEquals(4,count(n0.id()));
+        // 노트가 지워지면(b가 NULL) 세지 않는다
+        call("DELETE","/api/notes/"+others[4].id(),null).andExpect(status().isNoContent());
+        assertEquals(3,count(n0.id()));
+        // 상대 노트에서 보면 자기가 근거인 카드만 센다. 다른 계정은 0이다.
+        assertEquals(1,count(others[5].id()));assertEquals(1,count(others[6].id()));assertEquals(0,count(others[0].id()));
+        assertEquals(0,count(otherId,n0.id()));
+        assertEquals(0,count(userId,UUID.randomUUID()));
+        // 이해가 안 됨 뒤에 최종 답을 받으면 더는 세지 않는다
+        feedback(cardWith(n0.id(),others[2].id()),"understood");
+        assertEquals(2,count(n0.id()));
+    }
+
+    // ---- 답하기 · 챗봇 · 그래프 ----
+
+    @Test void 답하기_세_가지와_충돌은_기존_추천과_같은_규칙이고_검토_이벤트는_후보_API에_보이지_않는다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"u",IDEA+"이해",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,s,"k",IDEA+"앎",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,s,"c",IDEA+"모름",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),s.id()),"새 결론")));
+        UUID understood=cardById(e.id(),IDEA+"이해"),known=cardById(e.id(),IDEA+"앎"),confused=cardById(e.id(),IDEA+"모름");
+        String conflict=feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"known");
+        assertEquals("204/204/409",conflict);
+        assertEquals("accepted",reviewStatus(understood));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,understood));
+        assertEquals("new_understanding",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,understood));
+        assertEquals(204,feedbackStatus(known,"known"));
+        assertEquals("already_known",jdbc.queryForObject("select e.learning from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",String.class,known));
+        assertEquals(204,feedbackStatus(confused,"confused"));assertEquals(204,feedbackStatus(confused,"confused"));
+        assertEquals("unreviewed",reviewStatus(confused));assertEquals(0,jdbc.queryForObject("select count(*) from analysis_review_event e join analysis_result r on r.id=e.result_id where r.claim_id=?",Integer.class,confused));
+        // 이해가 안 됨 뒤에는 목록에 남고 최종 답을 받을 수 있다
+        assertEquals(List.of("모름"),json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(c->c.path("kind").asString().equals("analogy"))
+                .map(c->c.path("conclusion").asString().replace(IDEA,"")).toList());
+        assertEquals("confused",json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(c->c.path("kind").asString().equals("analogy")).findFirst().orElseThrow().path("status").asString());
+        assertEquals(204,feedbackStatus(confused,"known"));
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        JsonNode invalid=json(call("POST","/api/recommendations/"+known+"/feedback","{\"action\":\"maybe\"}").andExpect(status().isBadRequest()));
+        assertEquals("action",invalid.path("error").path("details").path("fields").get(0).path("field").asString());
+        // 다른 사용자의 카드 id는 기존과 같은 404, 없는 id도 404
+        call("POST","/api/recommendations/"+understood+"/feedback","{\"action\":\"understood\"}",otherBearer).andExpect(status().isNotFound());
+        call("POST","/api/recommendations/"+UUID.randomUUID()+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNotFound());
+        call("POST","/api/recommendations/"+understood+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}",otherBearer).andExpect(status().isNotFound());
+        // 검토 이벤트는 켜져 있어도 GET /reviews에 나오지 않고, 결과 id는 후보 API에서 404다
+        assertTrue(json(call("GET","/api/reviews",null)).path("reviews").isEmpty());
+        UUID resultId=jdbc.queryForObject("select id from analysis_result where claim_id=? order by created_at desc limit 1",UUID.class,understood);
+        call("GET","/api/candidates/"+resultId,null).andExpect(status().isNotFound());
+        call("POST","/api/candidates/"+resultId+"/review",review("k1")).andExpect(status().isNotFound());
+        assertTrue(json(call("GET","/api/candidates?view=history&limit=5",null)).path("results").valueStream().noneMatch(r->r.path("id").asString().equals(resultId.toString())));
+        assertEquals(1,json(call("GET","/api/candidates?view=history&limit=5",null)).path("results").size());
+    }
+
+    @Test void 챗봇은_같은_경로로_카드의_공통_발상과_다른_점_앞의_대응_항목_두_개를_배경_자료로_보낸다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),plain=newNote("제목 없는 노트",null,E_BODY);
+        var depth=new AnalogyCard.Side(e.id(),0,List.of("이더넷 🧵","프레임 길이 상한"),"이더넷|d|0",AiResponseValidator.hash("x1"));
+        var rr=new AnalogyCard.Side(s.id(),0,List.of("CPU 스케줄링","Round Robin"),"CPU|d|0",AiResponseValidator.hash("x2"));
+        analyze(e.id(),List.of(new AnalogyCard(depth,rr,IDEA,DIFFERENCE,0.7,List.of(item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                // 제목 경로가 없는 쪽은 노트 제목을 쓴다
+                new AnalogyCard(new AnalogyCard.Side(e.id(),0,List.of(),"이더넷|n|0",AiResponseValidator.hash("x3")),new AnalogyCard.Side(plain.id(),0,List.of(),"제목없음|n|0",AiResponseValidator.hash("x4")),
+                        IDEA+"2",DIFFERENCE,0.6,List.of(item(e,"버스",E1,plain,"버스2",E1),item(e,"프레임",E2,plain,"프레임2",E2)))),null);
+        UUID card=cardById(e.id(),IDEA),second=cardById(e.id(),IDEA+"2");
+        for(UUID id:List.of(card,second)) {
+            server.enqueue(new ScriptedAiServer.Reply(200,"event: start\ndata: {}\n\nevent: delta\ndata: {\"text\":\"쉽게 말하면\"}\n\nevent: done\ndata: {\"stopReason\":\"end_turn\"}\n\n",Map.of("Content-Type","text/event-stream")));
+            String conversation=UUID.randomUUID().toString();
+            var started=call("POST","/api/recommendations/"+id+"/chat","{\"conversationId\":\""+conversation+"\",\"messages\":[{\"role\":\"user\",\"content\":\"무슨 뜻이야?\"}]}").andReturn();
+            assertTrue(started.getRequest().isAsyncStarted(),started.getResponse().getStatus()+" "+started.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            started.getAsyncResult(10000);
+            String stream=started.getResponse().getContentAsString(StandardCharsets.UTF_8);
+            assertTrue(stream.contains("event:delta") && stream.contains("event:done"));
+            JsonNode knowledge=mapper.readTree(chatRequest(conversation).body()).path("knowledge");
+            assertEquals(List.of("newKeyword","conclusion","evidence","external"),fields(knowledge));
+            boolean first=id.equals(card);
+            assertEquals(first?"프레임 길이 상한 ↔ Round Robin":"이더넷 ↔ 제목 없는 노트",knowledge.path("newKeyword").asString());
+            assertEquals((first?IDEA:IDEA+"2")+"\n다른 점: "+DIFFERENCE,knowledge.path("conclusion").asString());
+            JsonNode evidence=knowledge.path("evidence");assertEquals(4,evidence.size());
+            assertEquals(List.of("A","B","A","B"),evidence.valueStream().map(x->x.path("label").asString()).toList());
+            assertEquals(first?List.of("버스","CPU","프레임 길이 상한","time quantum"):List.of("버스","버스2","프레임","프레임2"),evidence.valueStream().map(x->x.path("keyword").asString()).toList());
+            assertEquals(List.of("이더넷",first?"CPU 스케줄링":"제목 없는 노트","이더넷",first?"CPU 스케줄링":"제목 없는 노트"),evidence.valueStream().map(x->x.path("note").asString()).toList());
+            assertEquals(first?List.of(E1,S1,E2,S2):List.of(E1,E1,E2,E2),evidence.valueStream().map(x->x.path("text").asString()).toList());
+            assertTrue(knowledge.path("external").isEmpty());
+        }
+    }
+
+    @Test void 그래프_v2는_켜진_계정에_연결의_kind와_analogy를_주고_답_대기는_함께_센다() throws Exception {
+        UUID net=topic("네트워크"),os=topic("운영체제"),db=topic("데이터베이스");
+        N e=newNote("이더넷",net,E_BODY),s=newNote("CPU 스케줄링",os,S_BODY),c=newNote("인덱스",db,"B+트리 인덱스는 범위 검색이 빠르다.");
+        analyze(e.id(),List.of(card(e,s,"g1",IDEA+"이해",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,s,"g2",IDEA+"대기",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),c.id()),"새 결론 이해"),result(w,List.of(e.id(),c.id()),"새 결론 대기")));
+        UUID analogyAnswered=cardById(e.id(),IDEA+"이해");
+        UUID conclusionAnswered=json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(x->x.path("conclusion").asString().equals("새 결론 이해")).map(x->UUID.fromString(x.path("id").asString())).findFirst().orElseThrow();
+        feedback(analogyAnswered,"understood");feedback(conclusionAnswered,"understood");
+        JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()));
+        JsonNode bridges=graph.path("bridges");assertEquals(2,bridges.size());
+        JsonNode analogy=bridges.valueStream().filter(b->b.path("kind").asString().equals("analogy")).findFirst().orElseThrow();
+        JsonNode conclusion=bridges.valueStream().filter(b->b.path("kind").asString().equals("conclusion")).findFirst().orElseThrow();
+        assertEquals(List.of("id","revision","status","answeredAt","conclusion","relatedKeywords","a","b","externalKnowledge","crossTopic","evidenceLost","kind","analogy"),fields(analogy));
+        assertEquals(List.of("id","revision","status","answeredAt","conclusion","relatedKeywords","a","b","externalKnowledge","crossTopic","evidenceLost","kind"),fields(conclusion));
+        assertEquals(analogyAnswered.toString(),analogy.path("id").asString());assertEquals("understood",analogy.path("status").asString());assertEquals(IDEA+"이해",analogy.path("conclusion").asString());
+        assertTrue(analogy.path("relatedKeywords").isEmpty());assertTrue(analogy.path("externalKnowledge").isNull());assertTrue(analogy.path("crossTopic").asBoolean());assertFalse(analogy.path("evidenceLost").asBoolean());
+        assertEquals(net.toString(),analogy.path("a").path("topic").path("id").asString());assertEquals(E1,analogy.path("a").path("evidence").path("quote").asString());
+        assertEquals(os.toString(),analogy.path("b").path("topic").path("id").asString());assertEquals(S1,analogy.path("b").path("evidence").path("quote").asString());
+        assertEquals(2,analogy.path("analogy").path("mappings").size());assertEquals(analogy.path("a").path("evidence"),analogy.path("analogy").path("mappings").get(0).path("evidenceA"));
+        assertEquals(2,graph.path("summary").path("understood").asInt());assertEquals(2,graph.path("summary").path("pending").asInt());
+        // 답 대기: 새 결론 하나(이더넷-인덱스)와 비슷한 개념 하나(이더넷-CPU)가 각자 노트 쌍으로 센다
+        assertEquals(2,graph.path("pendingNotes").size());
+        // 이더넷(네트워크)은 두 연결(CPU 스케줄링·인덱스)의 한쪽이고, 운영체제·데이터베이스는 하나씩이다
+        Map<String,Integer> cross=new LinkedHashMap<>();for(JsonNode topic:graph.path("topics")) cross.put(topic.path("name").asString(),topic.path("crossCount").asInt());
+        assertEquals(Map.of("네트워크",2,"운영체제",1,"데이터베이스",1),cross);
+    }
+
+    @Test void answeredSameNotes는_같은_종류끼리만_센다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"a1",IDEA+"1",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,s,"a2",IDEA+"2",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,s,"a3",IDEA+"3",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),s.id()),"새 결론1"),result(w,List.of(e.id(),s.id()),"새 결론2"),result(w,List.of(e.id(),s.id()),"새 결론3")));
+        feedback(cardById(e.id(),IDEA+"1"),"understood");feedback(cardById(e.id(),IDEA+"2"),"known");
+        UUID conclusion=conclusionId("새 결론1");feedback(conclusion,"understood");
+        Map<String,Integer> counts=new LinkedHashMap<>();
+        for(JsonNode item:json(call("GET","/api/recommendations",null)).path("recommendations")) counts.put(item.path("kind").asString()+":"+item.path("conclusion").asString(),item.path("answeredSameNotes").asInt());
+        assertEquals(Map.of("analogy:"+IDEA+"3",2,"conclusion:새 결론2",1,"conclusion:새 결론3",1),counts);
+    }
+
+    // ---- 꺼진 계정 = 지금과 같음 ----
+
+    @Test void 꺼진_계정의_응답은_비슷한_개념_행이_없을_때와_글자_그대로_같다() throws Exception {
+        UUID net=topic("네트워크"),os=topic("운영체제"),db=topic("데이터베이스");
+        N e=newNote("이더넷",net,E_BODY),s=newNote("CPU 스케줄링",os,S_BODY),c=newNote("인덱스",db,"B+트리 인덱스는 범위 검색이 빠르다."),d=newNote("메모",null,S_BODY);
+        flag(false,"developers");
+        String eJob=analyze(e.id(),List.of(),w->List.of(result(w,List.of(e.id(),c.id()),"결론 이해"),result(w,List.of(e.id(),c.id()),"결론 대기"),result(w,List.of(e.id(),s.id()),"결론 앎")));
+        String sJob=analyze(s.id(),List.of(),null);
+        flag(true,"all");
+        UUID understood=conclusionId("결론 이해"),known=conclusionId("결론 앎");
+        feedback(understood,"understood");feedback(known,"known");
+        UUID conclusionResult=jdbc.queryForObject("select id from analysis_result where claim_id=? and kind<>'analogy'",UUID.class,understood);
+        List<UUID> allNotes=List.of(e.id(),s.id(),c.id(),d.id());
+        flag(false,"developers");
+
+        Map<String,String> baseline=snapshot(eJob,sJob,e.id(),s.id(),conclusionResult,allNotes);
+        assertTrue(baseline.get("job").contains("결론 대기"));
+
+        // 비슷한 개념 카드와 그에 대한 답을 만든다(켠 상태에서). 카드는 d의 작업에서 만든다: e·s의 작업을 다시 돌리면
+        // 이전 결과의 freshness가 stale로 바뀌어 비슷한 개념 행과 상관없이 응답이 달라진다.
+        flag(true,"all");
+        var same=new AnalogyCard.Item[] {item(d,"CPU",S1,e,"버스",E1),item(d,"time quantum",S2,e,"프레임 길이 상한",E2)};
+        String dJob=analyze(d.id(),List.of(card(d,e,"z1",IDEA+"이해",DIFFERENCE,same),card(d,e,"z2",IDEA+"앎",DIFFERENCE,same),card(d,s,"z3",IDEA+"모름",DIFFERENCE,item(d,"가",S1,s,"나",S1),item(d,"다",S2,s,"라",S2)),
+                card(d,e,"z4",IDEA+"대기",DIFFERENCE,same)),null);
+        UUID analogyUnderstood=cardById(d.id(),IDEA+"이해"),analogyKnown=cardById(d.id(),IDEA+"앎"),analogyConfused=cardById(d.id(),IDEA+"모름");
+        feedback(analogyUnderstood,"understood");feedback(analogyKnown,"known");feedback(analogyConfused,"confused");
+        // 비슷한 개념 답이 새 결론의 답보다 오래됐다: 받아들인 지식을 상한 뒤에 거르면 limit 1 자리를 차지한다
+        jdbc.update("update recommendation_feedback f set created_at=now()-interval '2 days' from analysis_result r where r.id=f.result_id and r.kind='analogy' and f.action='understood'");
+        assertEquals(4,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+        JsonNode on=json(call("GET","/api/recommendation-jobs/"+eJob,null));
+        assertEquals("analogy",on.path("recommendations").valueStream().map(x->x.path("kind").asString()).reduce((x,y)->y).orElseThrow());
+
+        // 꺼짐(enabled=false)과 개발자 계정만 단계의 일반 계정은 모두 baseline과 같다
+        for(boolean enabled:new boolean[] {false,true}) {
+            flag(enabled,"developers");
+            assertSameBodies(baseline,snapshot(eJob,sJob,e.id(),s.id(),conclusionResult,allNotes),"enabled="+enabled);
+            assertEquals(4,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+            // 비슷한 개념 카드 id로 답하기·챗봇을 부르면 없는 추천과 같은 404, 후보·검토 API도 404다
+            for(UUID id:List.of(analogyUnderstood,analogyKnown,analogyConfused)) {
+                call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNotFound());
+                call("POST","/api/recommendations/"+id+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}").andExpect(status().isNotFound());
+            }
+            for(UUID resultId:jdbc.queryForList("select id from analysis_result where kind='analogy' and user_id=?",UUID.class,userId)) {
+                call("GET","/api/candidates/"+resultId,null).andExpect(status().isNotFound());
+                call("POST","/api/candidates/"+resultId+"/review",review("k-"+resultId)).andExpect(status().isNotFound());
+            }
+            // 개발자 작업에서만 있던 노트도 이 계정에는 결과가 없는 작업이다
+            JsonNode dOff=job(dJob);assertEquals("NO_RECOMMENDATIONS",dOff.path("outcome").asString());assertTrue(dOff.path("recommendations").isEmpty());
+        }
+        // 켜진 계정은 같은 DB에서 비슷한 개념 카드를 본다(위 비교가 헛돌지 않는다는 확인)
+        flag(true,"all");
+        assertNotEquals(baseline.get("list"),text(call("GET","/api/recommendations",null)));
+        assertNotEquals(baseline.get("graph"),text(call("GET","/api/graph/bridges",null)));
+        // 개발자 단계에서는 개발자 계정에만 보인다
+        flag(true,"developers");
+        jdbc.update("update app_user set email='dev@example.com' where id=?",userId);
+        try {
+            assertNotEquals(baseline.get("list"),text(call("GET","/api/recommendations",null)));
+            assertNotEquals(baseline.get("job"),text(call("GET","/api/recommendation-jobs/"+eJob,null)));
+        } finally { jdbc.update("update app_user set email='fixture@example.com' where id=?",userId); }
+        assertSameBodies(baseline,snapshot(eJob,sJob,e.id(),s.id(),conclusionResult,allNotes),"restored");
+        // 저장된 행은 지우지 않았고, 외부 지식 대기열에도 비슷한 개념 결과가 없다
+        assertEquals(4,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.kind='analogy'",Integer.class));
+        assertTrue(jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.kind<>'analogy' and r.user_id=?",Integer.class,userId)>0);
+    }
+
+    @Test void 받아들인_지식은_개수_상한을_세기_전에_비슷한_개념_답을_뺀다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),c=newNote("인덱스",null,"B+트리 인덱스는 범위 검색이 빠르다.");
+        analyze(e.id(),List.of(card(e,s,"k1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),c.id()),"새 결론")));
+        feedback(cardById(e.id(),IDEA),"understood");
+        // 비슷한 개념 답이 더 오래됐다: 밖에서 거르면 limit 1 자리를 차지해 받아들인 새 결론이 밀려난다
+        jdbc.update("update recommendation_feedback f set created_at=now()-interval '3 days' from analysis_result r where r.id=f.result_id and r.kind='analogy'");
+        feedback(conclusionId("새 결론"),"understood");
+        List<UUID> all=List.of(e.id(),s.id(),c.id());
+        assertEquals(1,tx.execute(x->acceptedKnowledge.forNotes(userId,all,1)).size());
+        JsonNode first=tx.execute(x->acceptedKnowledge.forNotes(userId,all,1)).getFirst();
+        assertEquals("새 결론",first.path("conclusion").asString());
+        assertEquals(1,tx.execute(x->acceptedKnowledge.forNotes(userId,all,200)).size());
+    }
+
+    @Test void 삭제_보호와_외부_지식_대기열과_MCP_도구는_새_결론_카드만_본다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),d=newNote("메모",null,E_BODY);
+        // 비슷한 개념 결과만 있는 작업의 노트(d)와 그 상대 노트(s)는 삭제 보호에 걸리지 않는다
+        analyze(d.id(),List.of(card(d,s,"m1",IDEA,DIFFERENCE,item(d,"버스",E1,s,"CPU",S1),item(d,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        assertFalse(notes.hasEvidence(userId,d.id()));assertFalse(notes.hasEvidence(userId,s.id()));
+        // 새 결론 결과가 있으면 보호한다
+        String jobId=analyze(e.id(),List.of(card(e,s,"m2",IDEA+"2",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
+                w->List.of(result(w,List.of(e.id(),s.id()),"결론")));
+        assertTrue(notes.hasEvidence(userId,e.id()));assertFalse(notes.hasEvidence(userId,d.id()));
+        // 외부 지식은 새 결론 카드에만 대기열을 만든다
+        assertEquals(1,jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.user_id=?",Integer.class,userId));
+        // MCP: 켜진 계정에도 새 결론 카드만, outcome도 새 결론 카드만으로 정한다
+        JsonNode tool=callTool("get_recommendations",Map.of("jobId",jobId)).path("structuredContent").path("job");
+        assertEquals(1,tool.path("recommendations").size());assertEquals("결론",tool.path("recommendations").get(0).path("conclusion").asString());
+        assertFalse(tool.path("recommendations").get(0).has("kind"));assertEquals("RECOMMENDED",tool.path("outcome").asString());
+        assertEquals(2,job(jobId).path("recommendations").size());
+        String analogyOnly=analyze(d.id(),List.of(),null);
+        JsonNode byNote=callTool("get_recommendations",Map.of("noteId",d.id().toString())).path("structuredContent").path("job");
+        assertEquals(analogyOnly,byNote.path("id").asString());assertEquals("NO_RECOMMENDATIONS",byNote.path("outcome").asString());assertTrue(byNote.path("recommendations").isEmpty());
+        assertEquals("RECOMMENDED",job(analogyOnly).path("outcome").asString());
+        assertEquals(1,job(analogyOnly).path("recommendations").size());
+        // 요청 도구도 같다. 남은 작업은 끝내 둔다(다음 시험이 다른 작업을 가져가지 않게).
+        ready();
+        JsonNode request=callTool("request_recommendations",Map.of("noteId",d.id().toString()));
+        JsonNode requested=request.path("structuredContent").path("job");
+        assertEquals("pending",requested.path("status").asString(),request.toString());assertFalse(requested.has("kind"));
+        work.complete(work.claim(),EMPTY);
+    }
+
+    @Test void 저장할_수_없는_카드는_건너뛰고_같은_지문의_중복_카드는_하나만_쓴다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        UUID gone=UUID.randomUUID();
+        var badName=card(e,s,"b1",IDEA,DIFFERENCE,new AnalogyCard.Item("",".",0,3,"가나다",0,3,"라마바"),item(e,"버스",E1,s,"CPU",S1));
+        var missingNote=new AnalogyCard(new AnalogyCard.Side(e.id(),0,List.of("이더넷"),"이더넷|g|0",AiResponseValidator.hash("g1")),new AnalogyCard.Side(gone,0,List.of("없음"),"없음|g|0",AiResponseValidator.hash("g2")),
+                IDEA,DIFFERENCE,0.5,List.of(item(e,"버스",E1,s,"CPU",S1),item(e,"프레임",E2,s,"선점",S2)));
+        var good=card(e,s,"ok",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2));
+        String jobId=analyze(e.id(),List.of(badName,missingNote,good,good),null);
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,UUID.fromString(jobId)));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+    }
+
+    @Test void 다른_사용자의_카드는_보이지_않는다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY);
+        String jobId=analyze(e.id(),List.of(card(e,s,"o1",IDEA,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        UUID id=cardById(e.id(),IDEA);
+        call("GET","/api/recommendation-jobs/"+jobId,null,otherBearer).andExpect(status().isNotFound());
+        assertTrue(json(call("GET","/api/recommendations",null,otherBearer)).path("recommendations").isEmpty());
+        call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\"known\"}",otherBearer).andExpect(status().isNotFound());
+        assertTrue(json(call("GET","/api/graph/bridges",null,otherBearer)).path("bridges").isEmpty());
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+    }
+
+    // ---- 보조 ----
+
+    private Map<String,String> snapshot(String eJob,String sJob,UUID e,UUID s,UUID conclusionResult,List<UUID> allNotes) throws Exception {
+        var out=new LinkedHashMap<String,String>();
+        out.put("job",text(call("GET","/api/recommendation-jobs/"+eJob,null)));
+        out.put("otherJob",text(call("GET","/api/recommendation-jobs/"+sJob,null)));
+        out.put("list",text(call("GET","/api/recommendations",null)));
+        out.put("graph",text(call("GET","/api/graph/bridges",null)));
+        out.put("history",text(call("GET","/api/candidates?view=history&limit=5",null)));
+        out.put("candidates",text(call("GET","/api/candidates",null)));
+        out.put("candidate",text(call("GET","/api/candidates/"+conclusionResult,null)));
+        out.put("reviews",text(call("GET","/api/reviews",null)));
+        out.put("features",text(call("GET","/api/features",null)));
+        out.put("mcpJob",callTool("get_recommendations",Map.of("jobId",eJob)).toString());
+        out.put("mcpNote",callTool("get_recommendations",Map.of("noteId",s.toString())).toString());
+        out.put("accepted",mapper.writeValueAsString(tx.execute(x->acceptedKnowledge.forNotes(userId,allNotes,200))));
+        out.put("acceptedOne",mapper.writeValueAsString(tx.execute(x->acceptedKnowledge.forNotes(userId,allNotes,1))));
+        out.put("protection",allNotes.stream().map(id->String.valueOf(notes.hasEvidence(userId,id))).reduce("",(x,y)->x+y+","));
+        return out;
+    }
+    /** 앞 시험이 쓰지 않고 남긴 대본 응답이 다음 시험의 요청에 쓰이지 않게 비운다. */
+    private static void drainReplies() throws Exception {
+        var field=ScriptedAiServer.class.getDeclaredField("replies");field.setAccessible(true);
+        ((java.util.Collection<?>)field.get(server)).clear();
+    }
+    private static void assertSameBodies(Map<String,String> expected,Map<String,String> actual,String label) {
+        assertEquals(expected.keySet(),actual.keySet());
+        for(String key:expected.keySet()) {
+            String x=expected.get(key),y=actual.get(key);
+            if(x.equals(y)) continue;
+            int at=0;while(at<x.length() && at<y.length() && x.charAt(at)==y.charAt(at)) at++;
+            fail(label+" "+key+" differs at "+at+": expected ..."+x.substring(Math.max(0,at-80),Math.min(x.length(),at+160))+" but was ..."+y.substring(Math.max(0,at-80),Math.min(y.length(),at+160)));
+        }
+    }
+    private String text(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        var response=result.andReturn().getResponse();
+        return response.getStatus()+" "+response.getContentAsString(StandardCharsets.UTF_8);
+    }
+    private static String review(String key) {
+        return "{\"expectedRevision\":1,\"action\":\"accept\",\"reason\":null,\"learning\":\"new_understanding\",\"editedConclusion\":null,\"idempotencyKey\":\""+key+"\"}";
+    }
+    private int count(UUID note) { return count(userId,note); }
+    private int count(UUID user,UUID note) { return tx.execute(x->analogyResults.openCardCount(user,note)); }
+    private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
+    private N newNote(String title,UUID topic,String body) throws Exception {
+        UUID id=note(title,topic,body);
+        return new N(id,title,jdbc.queryForObject("select body from note where id=?",String.class,id));
+    }
+    private AnalogyCard.Item item(N a,String aItem,String aQuote,N b,String bItem,String bQuote) {
+        int as=a.body().indexOf(aQuote),bs=b.body().indexOf(bQuote);
+        return new AnalogyCard.Item(aItem,bItem,Math.max(as,0),Math.max(as,0)+aQuote.length(),aQuote,Math.max(bs,0),Math.max(bs,0)+bQuote.length(),bQuote);
+    }
+    private AnalogyCard card(N a,N b,String key,String idea,String difference,AnalogyCard.Item... items) {
+        return new AnalogyCard(side(a,key),side(b,key),idea,difference,0.8,List.of(items));
+    }
+    private AnalogyCard.Side side(N n,String key) {
+        return new AnalogyCard.Side(n.id(),0,List.of(n.title()),n.title()+"|"+key+"|0",AiResponseValidator.hash(n.body()+key));
+    }
+    /** 추천 작업을 접수하고 claim해서 비슷한 개념 카드를 게시한 뒤 새 결론 결과와 함께 작업을 끝낸다. */
+    private String analyze(UUID note,List<AnalogyCard> cards,Function<Work,List<JsonNode>> conclusions) throws Exception {
+        ready();
+        String job=json(call("POST","/api/notes/"+note+"/recommendation-jobs",null).andExpect(status().isAccepted())).path("id").asString();
+        Work claimed=work.claim();assertEquals(UUID.fromString(job),claimed.id());
+        List<JsonNode> results=conclusions==null?List.of():conclusions.apply(claimed);
+        tx.executeWithoutResult(status->analogyResults.publish(claimed,cards));
+        work.complete(claimed,new PipelineOutput(List.of(),List.of(),results));
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,UUID.fromString(job)));
+        return job;
+    }
+    private JsonNode job(String id) throws Exception { return json(call("GET","/api/recommendation-jobs/"+id,null).andExpect(status().isOk())); }
+    /** 이 노트의 가장 최근 작업이 보여 주는 비슷한 개념 카드. */
+    private List<JsonNode> cardsOf(UUID note) throws Exception {
+        String jobId=jdbc.queryForObject("select id from analysis_job where note_id=? order by created_at desc,id desc limit 1",String.class,note);
+        return job(jobId).path("recommendations").valueStream().filter(c->"analogy".equals(c.path("kind").asString())).toList();
+    }
+    private List<JsonNode> cards(UUID note) throws Exception { return cardsOf(note); }
+    private UUID cardWith(UUID a,UUID b) throws Exception {
+        return json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(c->"analogy".equals(c.path("kind").asString()))
+                .filter(c->java.util.Set.of(c.path("evidenceA").path("noteId").asString(),c.path("evidenceB").path("noteId").asString()).equals(java.util.Set.of(a.toString(),b.toString())))
+                .map(c->UUID.fromString(c.path("id").asString())).findFirst().orElseGet(()->{
+                    // 답한 카드는 목록에 없으므로 저장소에서 찾는다
+                    return jdbc.queryForObject("select r.claim_id from analysis_result r join analysis_analogy g on g.result_id=r.id where r.user_id=? and ((g.a_note_id=? and g.b_note_id=?) or (g.a_note_id=? and g.b_note_id=?)) order by r.created_at desc limit 1",
+                            UUID.class,userId,a,b,b,a);
+                });
+    }
+    private UUID cardById(UUID note,String idea) throws Exception {
+        return UUID.fromString(json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(c->idea.equals(c.path("conclusion").asString())).findFirst().orElseThrow().path("id").asString());
+    }
+    private UUID conclusionId(String conclusion) throws Exception {
+        return UUID.fromString(json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(c->conclusion.equals(c.path("conclusion").asString())).findFirst().orElseThrow().path("id").asString());
+    }
+    private void feedback(UUID id,String action) throws Exception { assertEquals(204,feedbackStatus(id,action)); }
+    private int feedbackStatus(UUID id,String action) throws Exception { return call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\""+action+"\"}").andReturn().getResponse().getStatus(); }
+    private String reviewStatus(UUID claim) { return jdbc.queryForObject("select review_status from analysis_result where claim_id=? order by created_at desc,id desc limit 1",String.class,claim); }
+    private static List<String> fields(JsonNode node) { var out=new ArrayList<String>();node.propertyNames().forEach(out::add);return out; }
+    private static List<String> strings(JsonNode array) { return array.valueStream().map(JsonNode::asString).toList(); }
+    private ScriptedAiServer.RecordedRequest chatRequest(String conversation) throws InterruptedException {
+        while(true) { var request=server.takeRequest(java.time.Duration.ofSeconds(5));if(request.path().endsWith("/chat") && new String(request.body(),StandardCharsets.UTF_8).contains(conversation)) return request; }
+    }
+    private void ready() { server.enqueue(new ScriptedAiServer.Reply(200,"{\"status\":\"ready\",\"schemaVersion\":\"1.0\",\"profileVersions\":[\"fixture\"]}",Map.of())); }
+    private ObjectNode result(Work job,List<UUID> noteIds,String conclusion) {
+        ObjectNode r=mapper.createObjectNode();UUID id=UUID.randomUUID();r.put("id",id.toString());r.put("ref",id.toString());r.put("identitySha256",AiResponseValidator.hash(id.toString()));r.put("kind","graph");r.put("conclusion",conclusion);r.putArray("conditions");r.putArray("trace");
+        ObjectNode detail=r.putObject("detail");detail.put("hypothesis",false);var concepts=detail.putObject("path").putArray("concepts");
+        for(String label:List.of("재시도","멱등성",conclusion)) concepts.addObject().put("conceptId",UUID.randomUUID().toString()).put("label",label);
+        r.put("derivationStatus","conclusion");r.put("soundness","sound");r.putArray("dependsOn");
+        var novelty=r.putArray("noveltyNoteIds");var evidence=r.putArray("evidence");
+        for(UUID note:noteIds) {
+            JsonNode doc=job.documents().stream().filter(d->d.path("noteId").asString().equals(note.toString())).findFirst().orElseThrow();
+            novelty.add(note.toString());var e=evidence.addObject();e.set("snapshotId",doc.path("snapshotId"));e.put("claimRef","c"+noteIds.indexOf(note));e.put("startOffset",0);e.put("endOffset",doc.path("body").asString().length());e.put("quote",doc.path("body").asString());
+        }
+        return r;
+    }
+}
