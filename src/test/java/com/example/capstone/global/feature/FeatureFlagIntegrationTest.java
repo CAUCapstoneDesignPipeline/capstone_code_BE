@@ -37,7 +37,8 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
     @BeforeEach
     void reset() {
-        jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now()");
+        jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now(),"
+                + "audience=case when key='analogy' then 'developers' else 'all' end");
         developerUser = users.saveAndFlush(new AppUser("dev@example.com", "개발자", Instant.now()));
         developer = tokens.issue(developerUser.getId());
     }
@@ -55,12 +56,15 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(3, list.path("features").size());
-        assertEquals("graph_v2_sand", list.path("features").get(1).path("key").asString());
-        assertFalse(list.path("features").get(1).path("enabled").asBoolean(true));
-        assertEquals("graph_v2_starfield", list.path("features").get(2).path("key").asString());
+        assertEquals(4, list.path("features").size());
+        JsonNode analogy = list.path("features").get(0);
+        assertEquals("analogy", analogy.path("key").asString());
+        assertFalse(analogy.path("enabled").asBoolean(true));
+        assertEquals("graph_v2_sand", list.path("features").get(2).path("key").asString());
         assertFalse(list.path("features").get(2).path("enabled").asBoolean(true));
-        JsonNode flag = list.path("features").get(0);
+        assertEquals("graph_v2_starfield", list.path("features").get(3).path("key").asString());
+        assertFalse(list.path("features").get(3).path("enabled").asBoolean(true));
+        JsonNode flag = list.path("features").get(1);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
         assertTrue(flag.has("updatedBy") && flag.path("updatedBy").isNull());
@@ -81,7 +85,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2Enabled").value(true));
         call("GET", "/api/features", null, otherBearer).andExpect(jsonPath("$.graphV2Enabled").value(true));
         call("GET", "/api/graph/bridges", null).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
-        JsonNode listed = json(call("GET", "/api/developer/features", null, developer)).path("features").get(0);
+        JsonNode listed = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2");
         assertEquals(changed, listed);
 
         // 같은 값으로 다시 보내도 200이고 시각을 새로 기록한다.
@@ -164,8 +168,17 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("PUT", FLAG, "{\"enabled\":true}", developer).andExpect(status().isOk());
         AppUser second = users.saveAndFlush(new AppUser("dev@example.com", "개발자2", Instant.now()));
         jdbc.update("delete from app_user where id=?", developerUser.getId());
-        JsonNode flag = json(call("GET", "/api/developer/features", null, tokens.issue(second.getId()))).path("features").get(0);
+        JsonNode flag = flag(json(call("GET", "/api/developer/features", null, tokens.issue(second.getId()))), "graph_v2");
         assertTrue(flag.path("enabled").asBoolean());
         assertTrue(flag.path("updatedBy").isNull());
+    }
+
+    private JsonNode flag(JsonNode list, String key) {
+        for (JsonNode flag : list.path("features")) {
+            if (key.equals(flag.path("key").asString())) {
+                return flag;
+            }
+        }
+        throw new AssertionError("no flag " + key);
     }
 }
