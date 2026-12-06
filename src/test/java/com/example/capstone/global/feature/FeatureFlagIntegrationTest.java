@@ -13,6 +13,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.example.capstone.global.feature.service.FeatureFlagService;
 import com.example.capstone.support.ApiIntegrationSupport;
 import com.example.capstone.user.domain.AppUser;
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,24 +22,34 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** 기능 플래그(설계서 5장): 저장·조회·변경과 graph_v2가 꺼졌을 때 GET /graph/bridges의 404. */
+/**
+ * 기능 플래그(설계서 5장): 저장·조회·변경과 graph_v2가 꺼졌을 때 GET /graph/bridges의 404.
+ * analogy(docs #55)의 세 단계(꺼짐·개발자 계정만·전체)와 audience 처리, 꺼진 계정의 GET /features가 이전과 같음.
+ */
 @SpringBootTest(properties = {"capstone.developer.emails=dev@example.com"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
 class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     private static final String FLAG = "/api/developer/features/graph_v2";
+    private static final String ANALOGY = "/api/developer/features/analogy";
+    /** 이 기능을 더하기 전의 GET /features 응답(세 플래그가 모두 꺼졌을 때). */
+    private static final String FEATURES_BEFORE = "{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false}";
 
     @Container
     @ServiceConnection
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16.15");
+
+    @Autowired
+    FeatureFlagService featureFlags;
 
     String developer;
     AppUser developerUser;
 
     @BeforeEach
     void reset() {
-        jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now()");
+        jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now(),"
+                + "audience=case when key='analogy' then 'developers' else 'all' end");
         developerUser = users.saveAndFlush(new AppUser("dev@example.com", "개발자", Instant.now()));
         developer = tokens.issue(developerUser.getId());
     }
@@ -55,12 +67,16 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(3, list.path("features").size());
-        assertEquals("graph_v2_sand", list.path("features").get(1).path("key").asString());
-        assertFalse(list.path("features").get(1).path("enabled").asBoolean(true));
-        assertEquals("graph_v2_starfield", list.path("features").get(2).path("key").asString());
+        assertEquals(4, list.path("features").size());
+        JsonNode analogy = list.path("features").get(0);
+        assertEquals("analogy", analogy.path("key").asString());
+        assertFalse(analogy.path("enabled").asBoolean(true));
+        assertEquals("developers", analogy.path("audience").asString());
+        assertEquals("graph_v2_sand", list.path("features").get(2).path("key").asString());
         assertFalse(list.path("features").get(2).path("enabled").asBoolean(true));
-        JsonNode flag = list.path("features").get(0);
+        assertEquals("graph_v2_starfield", list.path("features").get(3).path("key").asString());
+        assertFalse(list.path("features").get(3).path("enabled").asBoolean(true));
+        JsonNode flag = list.path("features").get(1);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
         assertTrue(flag.has("updatedBy") && flag.path("updatedBy").isNull());
@@ -81,7 +97,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("GET", "/api/features", null).andExpect(jsonPath("$.graphV2Enabled").value(true));
         call("GET", "/api/features", null, otherBearer).andExpect(jsonPath("$.graphV2Enabled").value(true));
         call("GET", "/api/graph/bridges", null).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
-        JsonNode listed = json(call("GET", "/api/developer/features", null, developer)).path("features").get(0);
+        JsonNode listed = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2");
         assertEquals(changed, listed);
 
         // 같은 값으로 다시 보내도 200이고 시각을 새로 기록한다.
@@ -164,8 +180,153 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         call("PUT", FLAG, "{\"enabled\":true}", developer).andExpect(status().isOk());
         AppUser second = users.saveAndFlush(new AppUser("dev@example.com", "개발자2", Instant.now()));
         jdbc.update("delete from app_user where id=?", developerUser.getId());
-        JsonNode flag = json(call("GET", "/api/developer/features", null, tokens.issue(second.getId()))).path("features").get(0);
+        JsonNode flag = flag(json(call("GET", "/api/developer/features", null, tokens.issue(second.getId()))), "graph_v2");
         assertTrue(flag.path("enabled").asBoolean());
         assertTrue(flag.path("updatedBy").isNull());
+    }
+
+    @Test
+    void 비슷한_개념_추천이_꺼져_있으면_모든_계정의_features가_이전과_글자_그대로_같다() throws Exception {
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+        // 꺼진 채로 audience만 all이 저장돼 있어도 켜지지 않는다
+        jdbc.update("update feature_flag set audience='all' where key='analogy'");
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+    }
+
+    @Test
+    void 개발자_계정만_단계에서는_개발자_계정에만_analogyEnabled가_온다() throws Exception {
+        call("PUT", ANALOGY, "{\"enabled\":true}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.audience").value("developers"));
+
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"analogyEnabled\":true}",
+                body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, bearer)));
+        assertTrue(featureFlags.analogyEnabled(developerUser.getId()));
+        assertFalse(featureFlags.analogyEnabled(otherId));
+        assertFalse(featureFlags.analogyEnabled(java.util.UUID.randomUUID()));
+    }
+
+    @Test
+    void 전체_단계에서는_모든_계정에_analogyEnabled가_온다() throws Exception {
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.audience").value("all"));
+        call("GET", "/api/features", null, developer).andExpect(jsonPath("$.analogyEnabled").value(true));
+        call("GET", "/api/features", null, otherBearer).andExpect(jsonPath("$.analogyEnabled").value(true))
+                .andExpect(jsonPath("$.graphV2Enabled").value(false));
+        assertTrue(featureFlags.analogyEnabled(otherId));
+        // 다른 플래그는 analogy와 따로다
+        call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 켤_때_audience를_생략하면_저장된_값을_두고_끄면_developers로_되돌린다() throws Exception {
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(jsonPath("$.audience").value("all"));
+        call("PUT", ANALOGY, "{\"enabled\":true}", developer).andExpect(status().isOk()).andExpect(jsonPath("$.audience").value("all"));
+        assertEquals("all", storedAudience());
+
+        call("PUT", ANALOGY, "{\"enabled\":false}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.audience").value("developers"));
+        assertEquals("developers", storedAudience());
+        // 한 번 전체로 넓혔다 끈 뒤 enabled만 보내면 개발자 계정만 단계다
+        call("PUT", ANALOGY, "{\"enabled\":true}", developer).andExpect(jsonPath("$.audience").value("developers"));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+        // 끌 때 audience가 와도 developers로 저장한다
+        call("PUT", ANALOGY, "{\"enabled\":false,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.audience").value("developers"));
+        assertEquals("developers", storedAudience());
+        assertFalse(featureFlags.analogyEnabled(developerUser.getId()));
+
+        // 켜면서 developers를 보내면 그 값이다
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk());
+        JsonNode narrowed = json(call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"developers\"}", developer)
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store")));
+        assertEquals(java.util.List.of("key", "enabled", "audience", "updatedBy", "updatedAt"), fields(narrowed));
+        assertEquals(developerUser.getId().toString(), narrowed.path("updatedBy").path("id").asString());
+        assertEquals(narrowed, flag(json(call("GET", "/api/developer/features", null, developer)), "analogy"));
+    }
+
+    @Test
+    void audience가_허용_값이_아니거나_analogy가_아닌_key에_보내면_400이다() throws Exception {
+        for (String body : new String[] {"{\"enabled\":true,\"audience\":\"everyone\"}", "{\"enabled\":true,\"audience\":\"ALL\"}",
+                "{\"enabled\":true,\"audience\":\"\"}", "{\"enabled\":true,\"audience\":null}", "{\"enabled\":true,\"audience\":1}",
+                "{\"enabled\":false,\"audience\":[\"all\"]}"}) {
+            call("PUT", ANALOGY, body, developer).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.error.details.fields[0].field").value("audience"))
+                    .andExpect(jsonPath("$.error.details.fields[0].reason").value("invalid"));
+        }
+        for (String key : new String[] {"graph_v2", "graph_v2_starfield", "graph_v2_sand"}) {
+            for (String body : new String[] {"{\"enabled\":true,\"audience\":\"all\"}", "{\"enabled\":false,\"audience\":\"developers\"}"}) {
+                call("PUT", "/api/developer/features/" + key, body, developer).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                        .andExpect(jsonPath("$.error.details.fields[0].field").value("audience"))
+                        .andExpect(jsonPath("$.error.details.fields[0].reason").value("invalid"));
+            }
+        }
+        // 없는 key는 audience가 있어도 다른 요청과 같게 404다
+        for (String key : new String[] {"no_such_flag", "Bad-Key"}) {
+            for (String body : new String[] {"{\"enabled\":true,\"audience\":\"all\"}", "{\"enabled\":false,\"audience\":\"everyone\"}"}) {
+                call("PUT", "/api/developer/features/" + key, body, developer).andExpect(status().isNotFound())
+                        .andExpect(jsonPath("$.error.code").value("NOT_FOUND")).andExpect(jsonPath("$.error.message").value("없는 기능입니다."));
+            }
+        }
+        // enabled가 틀리거나 다른 필드가 섞이면 지금처럼 enabled 오류다
+        for (String body : new String[] {"{\"audience\":\"all\"}", "{\"enabled\":\"true\",\"audience\":\"all\"}",
+                "{\"enabled\":true,\"audience\":\"all\",\"extra\":1}"}) {
+            call("PUT", ANALOGY, body, developer).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.details.fields[0].field").value("enabled"));
+        }
+        // 개발자가 아니면 입력과 상관없이 403이다
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"all\"}").andExpect(status().isForbidden());
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"everyone\"}").andExpect(status().isForbidden());
+
+        assertEquals(0, jdbc.queryForObject("select count(*) from feature_flag where enabled or updated_by is not null", Integer.class));
+        assertEquals("developers", storedAudience());
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key<>'analogy'", String.class));
+    }
+
+    @Test
+    void 기존_세_플래그의_요청과_응답_모양은_그대로다() throws Exception {
+        call("PUT", ANALOGY, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk());
+        for (String key : new String[] {"graph_v2", "graph_v2_starfield", "graph_v2_sand"}) {
+            JsonNode changed = json(call("PUT", "/api/developer/features/" + key, "{\"enabled\":true}", developer).andExpect(status().isOk()));
+            assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(changed));
+            assertEquals(changed, flag(json(call("GET", "/api/developer/features", null, developer)), key));
+            changed = json(call("PUT", "/api/developer/features/" + key, "{\"enabled\":false}", developer).andExpect(status().isOk()));
+            assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(changed));
+        }
+        jdbc.update("update feature_flag set updated_by=null where key='graph_v2_sand'");
+        JsonNode untouched = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2_sand");
+        assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(untouched));
+        assertTrue(untouched.path("updatedBy").isNull());
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key<>'analogy'", String.class));
+    }
+
+    private JsonNode flag(JsonNode list, String key) {
+        for (JsonNode flag : list.path("features")) {
+            if (key.equals(flag.path("key").asString())) {
+                return flag;
+            }
+        }
+        throw new AssertionError("no flag " + key);
+    }
+
+    private static java.util.List<String> fields(JsonNode node) {
+        var out = new java.util.ArrayList<String>();
+        node.propertyNames().forEach(out::add);
+        return out;
+    }
+
+    private String body(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        return result.andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+    }
+
+    private String storedAudience() {
+        return jdbc.queryForObject("select audience from feature_flag where key='analogy'", String.class);
     }
 }

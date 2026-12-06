@@ -7,19 +7,27 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-/** 모든 사용자에게 같은 값으로 적용되는 기능 플래그 하나. */
+/**
+ * 기능 플래그 하나. 기존 플래그는 모든 사용자에게 같은 값이다. analogy만 audience로 켜졌을 때의 범위(개발자 계정만·전체)를
+ * 정하며, 그 밖의 플래그는 audience가 늘 all이다.
+ */
 @Entity
 @Table(name = "feature_flag")
 public class FeatureFlag {
     public static final String GRAPH_V2 = "graph_v2";
     public static final String GRAPH_V2_STARFIELD = "graph_v2_starfield";
     public static final String GRAPH_V2_SAND = "graph_v2_sand";
+    public static final String ANALOGY = "analogy";
+    public static final String AUDIENCE_ALL = "all";
+    public static final String AUDIENCE_DEVELOPERS = "developers";
 
     @Id
     @Column(name = "key", columnDefinition = "text")
     private String key;
     @Column(nullable = false)
     private boolean enabled;
+    @Column(nullable = false, columnDefinition = "text")
+    private String audience;
     @Column(name = "updated_by")
     private UUID updatedBy;
     @Column(name = "updated_at", nullable = false)
@@ -28,15 +36,31 @@ public class FeatureFlag {
     protected FeatureFlag() {
     }
 
-    /** 같은 값으로 바꿔도 바꾼 계정과 시각은 새로 기록한다. */
-    public void change(boolean enabled, UUID by, Instant at) {
+    /** audience로 범위를 정하는 플래그인지. 지금은 analogy뿐이다. */
+    public static boolean scoped(String key) {
+        return ANALOGY.equals(key);
+    }
+
+    /**
+     * 같은 값으로 바꿔도 바꾼 계정과 시각은 새로 기록한다. 범위를 정하는 플래그는 audience가 null이면 저장된 값을 두고,
+     * 끌 때는 요청과 상관없이 developers로 되돌린다. 그 밖의 플래그는 audience를 바꾸지 않는다.
+     */
+    public void change(boolean enabled, String audience, UUID by, Instant at) {
         this.enabled = enabled;
+        if (scoped(key)) {
+            if (!enabled) {
+                this.audience = AUDIENCE_DEVELOPERS;
+            } else if (audience != null) {
+                this.audience = audience;
+            }
+        }
         this.updatedBy = by;
         this.updatedAt = at;
     }
 
     public String getKey() { return key; }
     public boolean isEnabled() { return enabled; }
+    public String getAudience() { return audience; }
     public UUID getUpdatedBy() { return updatedBy; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

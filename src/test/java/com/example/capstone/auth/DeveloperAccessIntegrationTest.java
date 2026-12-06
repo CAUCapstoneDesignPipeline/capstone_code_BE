@@ -20,7 +20,9 @@ import com.example.capstone.user.repository.AppUserRepository;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(properties = "capstone.developer.emails= Dev@Example.com ,second@example.com")
 @ActiveProfiles("test")
@@ -47,6 +49,16 @@ class DeveloperAccessIntegrationTest {
         assertForbidden(user("other@example.com"));
         assertForbidden(user(null));
         assertForbidden(UUID.randomUUID());
+    }
+
+    @Test
+    void 개발자_계정인지를_예외_없이_참_거짓으로_답한다() {
+        assertTrue(access.isDeveloper(user("dev@example.com")));
+        assertTrue(access.isDeveloper(user(" Second@Example.com ")));
+        assertFalse(access.isDeveloper(user("other@example.com")));
+        assertFalse(access.isDeveloper(user(null)));
+        assertFalse(access.isDeveloper(UUID.randomUUID()));
+        assertFalse(access.isDeveloper(null));
     }
 
     private void assertForbidden(UUID userId) {
