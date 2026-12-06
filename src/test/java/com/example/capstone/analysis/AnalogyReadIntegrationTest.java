@@ -463,6 +463,8 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
 
         Map<String,String> baseline=snapshot(eJob,sJob,e.id(),s.id(),conclusionResult,allNotes);
         assertTrue(baseline.get("job").contains("결론 대기"));
+        // 기준도 새 코드가 만든다. 꺼진 계정의 응답에는 이 기능의 필드가 값이 null로라도 들어 있으면 안 된다.
+        assertNoAnalogyFields(baseline);
 
         // 비슷한 개념 카드와 그에 대한 답을 만든다(켠 상태에서). 카드는 d의 작업에서 만든다: e·s의 작업을 다시 돌리면
         // 이전 결과의 freshness가 stale로 바뀌어 비슷한 개념 행과 상관없이 응답이 달라진다.
@@ -611,6 +613,10 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
     private static void drainReplies() throws Exception {
         var field=ScriptedAiServer.class.getDeclaredField("replies");field.setAccessible(true);
         ((java.util.Collection<?>)field.get(server)).clear();
+    }
+    private static void assertNoAnalogyFields(Map<String,String> bodies) {
+        for(var entry:bodies.entrySet()) for(String field:List.of("\"kind\"","\"analogy\"","\"analogyEnabled\""))
+            assertFalse(entry.getValue().contains(field),entry.getKey()+"에 "+field+"가 있다: "+entry.getValue());
     }
     private static void assertSameBodies(Map<String,String> expected,Map<String,String> actual,String label) {
         assertEquals(expected.keySet(),actual.keySet());

@@ -269,6 +269,8 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         for(String table:new String[] {"analysis_analogy_run","analogy_memo","note_paragraph","note_paragraph_index"}) jdbc.update("delete from "+table);
         flag(false,"developers");
         Map<String,String> baseline=snapshot(jobs,notes,conclusionResult);
+        // 기준도 새 코드가 만든다. 꺼진 계정의 응답에는 이 기능의 필드가 값이 null로라도 들어 있으면 안 된다.
+        assertNoAnalogyFields(baseline);
         for(var entry:off.entrySet()) assertSameBodies(baseline,entry.getValue(),entry.getKey());
         assertNotEquals(baseline.get("list"),on.get("list"));assertNotEquals(baseline.get("job:"+first),on.get("job:"+first));assertNotEquals(baseline.get("graph"),on.get("graph"));
     }
@@ -342,6 +344,10 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     private String text(org.springframework.test.web.servlet.ResultActions result) throws Exception {
         var response=result.andReturn().getResponse();
         return response.getStatus()+" "+response.getContentAsString(StandardCharsets.UTF_8);
+    }
+    private static void assertNoAnalogyFields(Map<String,String> bodies) {
+        for(var entry:bodies.entrySet()) for(String field:List.of("\"kind\"","\"analogy\"","\"analogyEnabled\""))
+            assertFalse(entry.getValue().contains(field),entry.getKey()+"에 "+field+"가 있다: "+entry.getValue());
     }
     private static void assertSameBodies(Map<String,String> expected,Map<String,String> actual,String label) {
         assertEquals(expected.keySet(),actual.keySet());
