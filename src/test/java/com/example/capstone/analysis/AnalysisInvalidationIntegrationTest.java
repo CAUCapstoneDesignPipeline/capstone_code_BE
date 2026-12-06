@@ -49,7 +49,10 @@ class AnalysisInvalidationIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_review_event where result_id=?",Integer.class,id));
         assertEquals(2L,jdbc.queryForObject("select input_revision from note where id=?",Long.class,a));
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_job where note_id=?",Integer.class,a));
-        call("DELETE","/api/notes/"+a,null).andExpect(status().isConflict());
+        // 근거로 쓰인 노트도 지운다(#217). 결과와 검토 이력은 남는다
+        call("DELETE","/api/notes/"+a,null).andExpect(status().isNoContent());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_review_event where result_id=?",Integer.class,id));
+        assertEquals("evidence_lost",jdbc.queryForObject("select freshness from analysis_result where id=?",String.class,id));
     }
     @Test void moveKeepsPublicVersionInFlightJobEvidenceAndResults() throws Exception {
         UUID a=note("move",null,"가"),b=note("other",null,"나"),topic=topic("주제");work.submit(userId,a);Work done=work.claim();
@@ -71,8 +74,10 @@ class AnalysisInvalidationIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_snapshot where job_id=? and original_note_id=? and note_id is null",Integer.class,claimed.id(),b));
         assertThrows(AnalysisWorkService.LeaseLostException.class,()->work.complete(claimed,new PipelineOutput(List.of(),List.of(),List.of())));
         call("DELETE","/api/notes/"+a,null).andExpect(status().isNoContent());
-        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_job where id=?",Integer.class,claimed.id()));
-        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_snapshot where job_id=?",Integer.class,claimed.id()));
+        // 노트를 지워도 작업 행은 남지만(V25) 끝난 채라 다시 살아나지 않고 조회에서는 없는 작업이다
+        assertEquals("failed:superseded",jdbc.queryForObject("select status||':'||lifecycle_state from analysis_job where id=?",String.class,claimed.id()));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_snapshot where job_id=? and note_id is not null",Integer.class,claimed.id()));
+        call("GET","/api/recommendation-jobs/"+claimed.id(),null).andExpect(status().isNotFound());
     }
     @Test void topicRenameAndRemovalKeepAnalysisWithoutSchedulingAnalysis() throws Exception {
         UUID topic=topic("old"),a=note("topic-note",topic,"가"),b=note("other",null,"나");work.submit(userId,a);Work done=work.claim();

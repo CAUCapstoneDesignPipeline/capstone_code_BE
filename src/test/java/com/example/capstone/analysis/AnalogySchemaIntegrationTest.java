@@ -226,10 +226,13 @@ class AnalogySchemaIntegrationTest {
         assertThat(query("select stage from analogy_memo")).containsExactly("ranking");
         assertThat(query("select note_id::text from analogy_memo")).containsExactly(seed.noteA().toString());
 
-        // 지금 노트(A)를 지우면 작업과 함께 카드가 지워진다
+        // 지금 노트(A)를 지우면 V25부터 작업 행은 남아 카드도 DB에서는 남고 a_note_id만 빈다.
+        // 그 노트가 요청한 작업의 카드는 노트 삭제 서비스가 함께 지운다(#217, DeleteAndLeaveIntegrationTest).
         execute("insert into analysis_analogy_run(job_id,user_id,status,started_at,finished_at) values (?,?,'completed',now(),now())", seed.job(), seed.user());
         execute("delete from note where id=?", seed.noteA());
-        for (String table : new String[] {"analysis_analogy", "analysis_analogy_item", "analysis_analogy_run", "note_paragraph", "analogy_memo"}) {
+        assertThat(query("select (a_note_id is null)||':'||(b_note_id is null) from analysis_analogy where result_id=?", card)).containsExactly("true:true");
+        assertThat(query("select count(*) from analysis_analogy_run")).containsExactly("1");
+        for (String table : new String[] {"note_paragraph", "analogy_memo"}) {
             assertThat(query("select count(*) from " + table)).as(table).containsExactly("0");
         }
     }

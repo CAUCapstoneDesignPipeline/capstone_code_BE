@@ -16,19 +16,13 @@ public interface NoteRepository extends JpaRepository<Note,UUID> {
     // PostgreSQL FOR UPDATE blocks FK key-share locks from concurrent evidence insertion.
     @Query(value="select n.* from note n where n.id = :id and n.user_id = :userId for update",nativeQuery=true)
     Optional<Note> lockForDelete(UUID userId,UUID id);
-    @Query(value="""
-            select exists(select 1 from evidence_span e join note n on n.id = e.note_id
-            where n.id = :id and n.user_id = :userId)
-             or exists(select 1 from analysis_snapshot s where s.user_id=:userId and s.original_note_id=:id and (
-               exists(select 1 from analysis_result_evidence e where e.snapshot_id=s.id and e.user_id=s.user_id)
-               or exists(select 1 from analysis_fact f where f.snapshot_id=s.id and f.user_id=s.user_id)
-               or exists(select 1 from analysis_graph_item g where g.snapshot_id=s.id and g.user_id=s.user_id and g.kind in ('evidence','relation'))))
-             or exists(select 1 from analysis_job j where j.note_id=:id and j.user_id=:userId and (
-               exists(select 1 from analysis_result r where r.job_id=j.id and r.user_id=j.user_id and r.kind<>'analogy')
-               or exists(select 1 from analysis_fact f where f.job_id=j.id and f.user_id=j.user_id)
-               or exists(select 1 from analysis_graph_item g where g.job_id=j.id and g.user_id=j.user_id)))
-            """,nativeQuery=true)
-    boolean hasEvidence(UUID userId,UUID id);
+    /** 연결 하나에서 온 노트를 잠근다(연결 끊기의 delete). 사용자 범위 안에서만 고른다. */
+    @Query(value="select n.id from note n where n.user_id = :userId and n.link_id = :linkId order by n.id for update",nativeQuery=true)
+    List<UUID> lockLinked(UUID userId,UUID linkId);
+    /** 사용자 userId의 노트 가운데 ids만 지운다. 분석 쪽 정리(AnalysisInvalidationService.notesDeleted)를 먼저 해야 한다. */
+    @Modifying(flushAutomatically=true,clearAutomatically=true)
+    @Query(value="delete from note n where n.user_id = :userId and n.id in (:ids)",nativeQuery=true)
+    int deleteOwned(UUID userId,List<UUID> ids);
     /** 주제 topicId의 노트를 target(null이면 미분류)으로 옮길 때 제목이 겹치는 노트 제목. */
     @Query("""
             select n.title from Note n where n.userId = :userId and n.topicId = :topicId

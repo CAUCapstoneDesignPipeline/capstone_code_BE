@@ -35,6 +35,9 @@ import com.example.capstone.mcp.oauth.McpOAuthSettings;
 @ActiveProfiles("prod")
 @TestPropertySource(properties = "capstone.auth.jwt.secret=test-only-production-validation-key-32-bytes")
 class McpProductionAuthWebMvcTest {
+    /** 인증 단계의 사용자 확인(AccountPresenceFilter)이 쓴다. 이 시험은 DB 없이 돈다. */
+    @MockitoBean
+    private com.example.capstone.user.repository.AppUserRepository accounts;
 
     @Autowired
     private MockMvc mvc;

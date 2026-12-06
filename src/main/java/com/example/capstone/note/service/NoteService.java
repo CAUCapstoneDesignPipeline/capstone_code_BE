@@ -91,15 +91,32 @@ public class NoteService {
     private ApiException moveDuplicate(String title) {
         return new ApiException(ErrorCode.NOTE_TITLE_TAKEN,"옮길 주제에 같은 제목의 노트가 있어 옮기지 못했습니다.",Map.of("titles",List.of(title)));
     }
+    /**
+     * 추천의 근거로 쓰인 노트도 지운다(#217, rules.md "삭제와 탈퇴"). NOTE_DELETE_BLOCKED는 더 이상 내지 않는다.
+     * 그 노트를 인용한 결과는 근거 소실이 되고 결과·답·검토 이력은 남는다. 노트가 입력에 든 대기·진행 작업은 함께 끝난다.
+     */
     @Transactional
     public void delete(UUID userId,UUID id) {
         lock(userId);
         Note note=notes.lockForDelete(userId,id).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND,"삭제된 노트입니다"));
-        if(notes.hasEvidence(userId,id)) {
-            throw new ApiException(ErrorCode.NOTE_DELETE_BLOCKED,"근거가 연결된 노트는 아직 삭제할 수 없습니다.");
-        }
         invalidation.noteDeleted(userId,id);
         notes.delete(note); notes.flush();
+    }
+    /**
+     * 연결 하나에서 온 노트를 모두 지운다(연결 끊기의 notes=delete). 노트마다 {@link #delete}와 같은 규칙이다.
+     * 호출하는 쪽이 사용자 행과 연결 행을 잠그고 연결이 이 사용자의 것임을 확인한 뒤에 부른다. 지운 노트 수를 준다.
+     */
+    @Transactional
+    public int deleteLinked(UUID userId,UUID linkId) {
+        lock(userId);
+        List<UUID> ids=notes.lockLinked(userId,linkId);
+        if(ids.isEmpty()) return 0;
+        invalidation.notesDeleted(userId,ids);
+        int deleted=0;
+        for(int from=0;from<ids.size();from+=500) {
+            deleted+=notes.deleteOwned(userId,ids.subList(from,Math.min(ids.size(),from+500)));
+        }
+        return deleted;
     }
     @Transactional(readOnly=true)
     public NoteResponse get(UUID userId,UUID id) { return NoteResponse.from(owned(userId,id,false)); }
