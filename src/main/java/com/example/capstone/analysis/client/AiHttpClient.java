@@ -43,6 +43,8 @@ public final class AiHttpClient {
     private final HttpClient http;
     private final URI base;
     private final Semaphore permits;
+    /** 뒤에서 도는 비슷한 개념 추천의 호출이 쓰는 자리. 전체 자리에서 하나를 빼(최소 1) 일반 분석에 한 자리가 늘 남는다. */
+    private final Semaphore background;
     @org.springframework.beans.factory.annotation.Autowired
     public AiHttpClient(com.example.capstone.analysis.config.AiProperties flags,AiClientProperties config,ObjectMapper mapper,
             AiSchemaValidator schemas,AiResponseValidator validator,Environment environment) {
@@ -53,6 +55,7 @@ public final class AiHttpClient {
             AiResponseValidator validator, Environment environment) { this(config,mapper,schemas,validator,environment,true); }
     private AiHttpClient(AiClientProperties config,ObjectMapper mapper,AiSchemaValidator schemas,AiResponseValidator validator,Environment environment,boolean strict) {
         this.config=config;this.mapper=mapper;this.schemas=schemas;this.validator=validator;permits=new Semaphore(config.valid()?config.maxConcurrent():1);
+        background=new Semaphore(Math.max(1,(config.valid()?config.maxConcurrent():1)-1));
         Transport transport=null;
         try { if(!config.valid())throw configuration();if(config.baseUrl()!=null && !config.baseUrl().isBlank())transport=transport(config,environment); }
         catch(AiCallException invalid) { if(strict)throw invalid; }
@@ -86,7 +89,7 @@ public final class AiHttpClient {
     public boolean configured() { return http != null; }
     /** readiness는 분석 호출의 동시 실행 자리를 쓰지 않는다. 호출 빈도는 AiActivationService의 짧은 캐시가 줄인다. */
     public void ready(Set<String> requiredProfiles) {
-        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), Instant.now().plusSeconds(3), () -> { }, null, false);
+        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), Instant.now().plusSeconds(3), () -> { }, null, false, false);
         schemas.validate("Readiness", response.body());
         Set<String> actual = new HashSet<>(); response.body().path("profileVersions").forEach(n -> actual.add(n.asString()));
         if (!actual.containsAll(requiredProfiles)) throw new AiCallException(AiCallException.Reason.PROFILE);
@@ -102,6 +105,13 @@ public final class AiHttpClient {
      * (비슷한 개념 추천이 다른 분석 작업에 양보하는 자리). 기다림이 deadline을 넘으면 기다리지 않고 TIMEOUT이다. null이면 지금까지와 같다.
      */
     public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait) {
+        return call(operation,payload,deadline,reserveAttempt,beforeWait,false);
+    }
+    /**
+     * background가 true면 뒤에서 도는 비슷한 개념 추천의 호출이다. 전체 자리(maxConcurrent)를 쓰기 전에 그 흐름 몫의 자리(maxConcurrent-1, 최소 1)를 먼저 얻으므로
+     * 추천이 아무리 많이 보내도 일반 분석이 쓸 자리가 하나 남는다. 두 자리 모두 마감 안에서 기다리고, 얻지 못하면 UNAVAILABLE이다.
+     */
+    public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait, boolean background) {
         schemas.validate(operation.requestSchema(), payload);
         validator.validateRequest(payload);
         byte[] body = mapper.writeValueAsBytes(payload);
@@ -113,17 +123,17 @@ public final class AiHttpClient {
         Duration callLimit=operation == AiOperation.EMBEDDINGS ? config.embeddingTimeout() : config.callTimeout();
         Duration readCeiling=Duration.ofSeconds(operation == AiOperation.EMBEDDINGS ? 35 : 125);
         var result = exchange(operation.path(), body, requestId,
-                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,beforeWait,true);
+                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,beforeWait,true,background);
         validator.validate(operation, payload, result.body());
         return result;
     }
-    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited) {
+    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited,boolean behind) {
         if (!configured()) throw configuration();
         // 한 작업이 여러 호출을 동시에 보내므로 자리가 빌 때까지 마감 안에서 기다린다. 마감까지 자리가 없으면 UNAVAILABLE이다.
+        // 뒤에서 도는 추천은 자기 몫의 자리를 먼저 얻고 전체 자리를 얻는다(얻는 순서가 늘 같아 서로 막히지 않는다).
+        if (limited && behind) acquire(background, deadline);
         if (limited) {
-            long wait = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
-            try { if (!permits.tryAcquire(wait, TimeUnit.MILLISECONDS)) throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+            try { acquire(permits, deadline); } catch (AiCallException unavailable) { if (behind) background.release(); throw unavailable; }
         }
         long started = System.nanoTime();
         try {
@@ -192,7 +202,12 @@ public final class AiHttpClient {
                 }
             }
             throw last;
-        } finally { if (limited) permits.release(); }
+        } finally { if (limited) permits.release(); if (limited && behind) background.release(); }
+    }
+    private static void acquire(Semaphore seats, Instant deadline) {
+        long wait = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
+        try { if (!seats.tryAcquire(wait, TimeUnit.MILLISECONDS)) throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
     }
     /**
      * 챗봇 SSE를 연다. 되돌릴 수 없는 스트림이라 재시도하지 않고 X-Attempt-Id·Idempotency-Key를 보내지 않는다.
