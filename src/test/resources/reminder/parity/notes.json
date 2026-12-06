@@ -1,0 +1,729 @@
+[
+ {
+  "id": "7781d890-8caf-5526-a332-f051cff491ac",
+  "topic": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3",
+  "topicName": "자료구조",
+  "when": 1700001000,
+  "title": "01 해시 테이블",
+  "body": "# 해시 테이블\n\n해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다. 탐색 속도가 평균적으로 상수 시간이다.\n충돌은 두 키가 같은 위치를 가리킬 때 생긴다. 체이닝이나 개방 주소법으로 푼다.\n\n## 해시 함수\n\n좋은 해시 함수는 키를 고르게 흩뜨린다. 해시 테이블이 가득 차면 크기를 두 배로 늘려 다시 해시한다.\n",
+  "concepts": [
+   {"label": "해시 함수", "key": "해시 함수", "mentions": [{"start": 21, "end": 26, "surface": "해시 함수"}, {"start": 125, "end": 130, "surface": "해시 함수"}, {"start": 135, "end": 140, "surface": "해시 함수"}]},
+   {"label": "해시 테이블", "key": "해시 테이블", "mentions": [{"start": 2, "end": 8, "surface": "해시 테이블"}, {"start": 10, "end": 16, "surface": "해시 테이블"}, {"start": 155, "end": 161, "surface": "해시 테이블"}]},
+   {"label": "개방 주소법", "key": "개방 주소법", "mentions": [{"start": 108, "end": 114, "surface": "개방 주소법"}]},
+   {"label": "상수 시간", "key": "상수 시간", "mentions": [{"start": 66, "end": 71, "surface": "상수 시간"}]},
+   {"label": "저장 위치", "key": "저장 위치", "mentions": [{"start": 31, "end": 36, "surface": "저장 위치"}]},
+   {"label": "체이닝", "key": "체이닝", "mentions": [{"start": 102, "end": 105, "surface": "체이닝"}]},
+   {"label": "충돌", "key": "충돌", "mentions": [{"start": 75, "end": 77, "surface": "충돌"}]},
+   {"label": "평균적", "key": "평균적", "mentions": [{"start": 60, "end": 63, "surface": "평균적"}]},
+   {"label": "자료구조", "key": "자료구조", "mentions": [{"start": 45, "end": 49, "surface": "자료구조"}]},
+   {"label": "탐색 속도", "key": "탐색 속도", "mentions": [{"start": 53, "end": 58, "surface": "탐색 속도"}]}
+  ]
+ },
+ {
+  "id": "a03221f1-643c-56b9-ba2c-cba86de12e8b",
+  "topic": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3",
+  "topicName": "자료구조",
+  "when": 1700002000,
+  "title": "02 B-트리와 균형 트리",
+  "body": "# B-트리\n\nB-트리는 한 노드에 여러 키를 담아 디스크를 읽는 횟수를 줄인 균형 탐색 트리이다. 모든 잎이 같은 깊이에 있다.\n노드가 가득 차면 가운데 키를 부모로 올리고 둘로 쪼갠다.\n\n## 이진 탐색 트리와의 차이\n\n이진 탐색 트리는 한쪽으로 기울면 탐색이 느려진다. B-트리는 높이가 낮아 탐색 속도가 일정하다.\n",
+  "concepts": [
+   {"label": "B-트리", "key": "b-트리", "mentions": [{"start": 2, "end": 6, "surface": "B-트리"}, {"start": 8, "end": 12, "surface": "B-트리"}, {"start": 154, "end": 158, "surface": "B-트리"}]},
+   {"label": "이진 탐색 트리", "key": "이진 탐색 트리", "mentions": [{"start": 110, "end": 118, "surface": "이진 탐색 트리"}, {"start": 125, "end": 133, "surface": "이진 탐색 트리"}]},
+   {"label": "노드", "key": "노드", "mentions": [{"start": 16, "end": 18, "surface": "노드"}, {"start": 73, "end": 75, "surface": "노드"}]},
+   {"label": "가운데 키", "key": "가운데 키", "mentions": [{"start": 83, "end": 88, "surface": "가운데 키"}]},
+   {"label": "균형 탐색 트리", "key": "균형 탐색 트리", "mentions": [{"start": 44, "end": 52, "surface": "균형 탐색 트리"}]},
+   {"label": "깊이", "key": "깊이", "mentions": [{"start": 65, "end": 67, "surface": "깊이"}]},
+   {"label": "높이", "key": "높이", "mentions": [{"start": 160, "end": 162, "surface": "높이"}]},
+   {"label": "탐색", "key": "탐색", "mentions": [{"start": 144, "end": 146, "surface": "탐색"}]},
+   {"label": "탐색 트리", "key": "탐색 트리", "mentions": [{"start": 128, "end": 133, "surface": "탐색 트리"}]},
+   {"label": "한쪽", "key": "한쪽", "mentions": [{"start": 135, "end": 137, "surface": "한쪽"}]},
+   {"label": "횟수", "key": "횟수", "mentions": [{"start": 37, "end": 39, "surface": "횟수"}]},
+   {"label": "부모", "key": "부모", "mentions": [{"start": 90, "end": 92, "surface": "부모"}]},
+   {"label": "탐색 속도", "key": "탐색 속도", "mentions": [{"start": 167, "end": 172, "surface": "탐색 속도"}]}
+  ]
+ },
+ {
+  "id": "e7d20f67-224a-5793-a0e8-b20504c14a3b",
+  "topic": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3",
+  "topicName": "자료구조",
+  "when": 1700003000,
+  "title": "03 링 버퍼",
+  "body": "# 링 버퍼\n\nBuffer is a temporary memory area that holds data while it moves between two places. 고정 크기 배열을 원형으로 돌려 쓰는 구조를 정리한다. 가득 차면 가장 오래된 값을 덮어쓴다.\n\n| 구조 | 설명 |\n|---|---|\n| 링 버퍼 | 고정 크기 배열의 끝과 처음을 이어 원형으로 돌려 쓰는 큐 |\n| 연결 리스트 | 노드를 포인터로 이어 길이를 자유롭게 바꾸는 선형 구조 |\n\n링 버퍼는 읽는 위치와 쓰는 위치 두 개만 기억하면 된다. 값을 임시 저장하는 용도로 많이 쓴다.\n",
+  "concepts": [
+   {"label": "링 버퍼", "key": "링 버퍼", "mentions": [{"start": 2, "end": 6, "surface": "링 버퍼"}, {"start": 171, "end": 175, "surface": "링 버퍼"}, {"start": 258, "end": 262, "surface": "링 버퍼"}]},
+   {"label": "원형", "key": "원형", "mentions": [{"start": 103, "end": 105, "surface": "원형"}, {"start": 198, "end": 200, "surface": "원형"}]},
+   {"label": "연결 리스트", "key": "연결 리스트", "mentions": [{"start": 215, "end": 221, "surface": "연결 리스트"}]},
+   {"label": "위치", "key": "위치", "mentions": [{"start": 267, "end": 269, "surface": "위치"}, {"start": 274, "end": 276, "surface": "위치"}]},
+   {"label": "고정", "key": "고정", "mentions": [{"start": 93, "end": 95, "surface": "고정"}]},
+   {"label": "길이", "key": "길이", "mentions": [{"start": 236, "end": 238, "surface": "길이"}]},
+   {"label": "배열", "key": "배열", "mentions": [{"start": 99, "end": 101, "surface": "배열"}]},
+   {"label": "선형", "key": "선형", "mentions": [{"start": 249, "end": 251, "surface": "선형"}]},
+   {"label": "용도", "key": "용도", "mentions": [{"start": 302, "end": 304, "surface": "용도"}]},
+   {"label": "자유", "key": "자유", "mentions": [{"start": 240, "end": 242, "surface": "자유"}]},
+   {"label": "크기", "key": "크기", "mentions": [{"start": 96, "end": 98, "surface": "크기"}]},
+   {"label": "포인터", "key": "포인터", "mentions": [{"start": 228, "end": 231, "surface": "포인터"}]},
+   {"label": "고정 크기 배열", "key": "고정 크기 배열", "mentions": [{"start": 93, "end": 101, "surface": "고정 크기 배열"}, {"start": 178, "end": 186, "surface": "고정 크기 배열"}]},
+   {"label": "노드", "key": "노드", "mentions": [{"start": 224, "end": 226, "surface": "노드"}]},
+   {"label": "임시", "key": "임시", "mentions": [{"start": 294, "end": 296, "surface": "임시"}]},
+   {"label": "처음", "key": "처음", "mentions": [{"start": 191, "end": 193, "surface": "처음"}]},
+   {"label": "buffer", "key": "buffer", "mentions": [{"start": 8, "end": 14, "surface": "Buffer"}]},
+   {"label": "임시 저장", "key": "임시 저장", "mentions": [{"start": 294, "end": 299, "surface": "임시 저장"}]}
+  ]
+ },
+ {
+  "id": "6e5f855b-cb6d-5acc-8116-b707738d4831",
+  "topic": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3",
+  "topicName": "자료구조",
+  "when": 1700004000,
+  "title": "04 호출 스택",
+  "body": "# 호출 스택\n\n호출 스택이란 함수를 부를 때마다 돌아갈 위치와 지역 변수를 차례로 쌓아 두는 메모리 영역을 말하며 맨 위만 꺼낼 수 있다. 재귀가 깊어지면 가득 차서 오류가 난다.\n함수가 끝나면 맨 위 기록을 꺼내 돌아간다.\n",
+  "concepts": [
+   {"label": "호출 스택", "key": "호출 스택", "mentions": [{"start": 2, "end": 7, "surface": "호출 스택"}, {"start": 9, "end": 14, "surface": "호출 스택"}]},
+   {"label": "함수", "key": "함수", "mentions": [{"start": 17, "end": 19, "surface": "함수"}, {"start": 102, "end": 104, "surface": "함수"}]},
+   {"label": "오류", "key": "오류", "mentions": [{"start": 94, "end": 96, "surface": "오류"}]},
+   {"label": "위 기록", "key": "위 기록", "mentions": [{"start": 112, "end": 116, "surface": "위 기록"}]},
+   {"label": "재귀", "key": "재귀", "mentions": [{"start": 79, "end": 81, "surface": "재귀"}]},
+   {"label": "지역 변수", "key": "지역 변수", "mentions": [{"start": 36, "end": 41, "surface": "지역 변수"}]},
+   {"label": "차례", "key": "차례", "mentions": [{"start": 43, "end": 45, "surface": "차례"}]},
+   {"label": "메모리 영역", "key": "메모리 영역", "mentions": [{"start": 53, "end": 59, "surface": "메모리 영역"}]}
+  ]
+ },
+ {
+  "id": "0f07c37d-1724-5f83-9ccd-964a6f7e4c0d",
+  "topic": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3",
+  "topicName": "자료구조",
+  "when": 1720000601,
+  "title": "05 이진 힙",
+  "body": "# 이진 힙\n\n이진 힙은 부모가 자식보다 항상 작거나 같은 완전 이진 트리이다. 우선순위 큐를 만들 때 쓴다.\n",
+  "concepts": [
+   {"label": "이진 힙", "key": "이진 힙", "mentions": [{"start": 2, "end": 6, "surface": "이진 힙"}, {"start": 8, "end": 12, "surface": "이진 힙"}]},
+   {"label": "순위 큐", "key": "순위 큐", "mentions": [{"start": 47, "end": 51, "surface": "순위 큐"}]},
+   {"label": "이진 트리", "key": "이진 트리", "mentions": [{"start": 36, "end": 41, "surface": "이진 트리"}]},
+   {"label": "자식", "key": "자식", "mentions": [{"start": 18, "end": 20, "surface": "자식"}]},
+   {"label": "부모", "key": "부모", "mentions": [{"start": 14, "end": 16, "surface": "부모"}]},
+   {"label": "우선순위 큐", "key": "우선순위 큐", "mentions": [{"start": 45, "end": 51, "surface": "우선순위 큐"}]}
+  ]
+ },
+ {
+  "id": "fcb1a1c4-5505-5e07-8320-b849f088390b",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703000000,
+  "title": "01 프로세스 동기화",
+  "body": "# 프로세스 동기화\n\n여러 프로세스가 같은 자원을 동시에 쓰면 결과가 어긋날 수 있다. 이를 막는 규칙을 정리한다.\n\n- 상호 배제: 임계 구역에는 한 번에 한 프로세스만 들어갈 수 있다는 규칙\n- 한정 대기: 기다리는 프로세스가 끝없이 밀리지 않게 하는 규칙\n\nMutex is a lock that lets only one thread enter the critical section at a time. 스레드는 임계 구역 앞에서 잠금을 얻고 나올 때 푼다.\n동시성 제어는 이 잠금들을 어떻게 쓸지 정하는 일이다.\n스레드는 프로세스 안에서 코드와 데이터를 나눠 쓰는 실행 흐름이다. 세마포어는 접근할 수 있는 자원의 개수를 세는 동기화 도구이다.\n",
+  "concepts": [
+   {"label": "프로세스 동기화", "key": "프로세스 동기화", "mentions": [{"start": 2, "end": 10, "surface": "프로세스 동기화"}]},
+   {"label": "규칙", "key": "규칙", "mentions": [{"start": 55, "end": 57, "surface": "규칙"}, {"start": 106, "end": 108, "surface": "규칙"}, {"start": 143, "end": 145, "surface": "규칙"}]},
+   {"label": "프로세스", "key": "프로세스", "mentions": [{"start": 15, "end": 19, "surface": "프로세스"}, {"start": 90, "end": 94, "surface": "프로세스"}, {"start": 123, "end": 127, "surface": "프로세스"}]},
+   {"label": "자원", "key": "자원", "mentions": [{"start": 24, "end": 26, "surface": "자원"}, {"start": 342, "end": 344, "surface": "자원"}]},
+   {"label": "스레드", "key": "스레드", "mentions": [{"start": 227, "end": 230, "surface": "스레드"}, {"start": 289, "end": 292, "surface": "스레드"}]},
+   {"label": "상호 배제", "key": "상호 배제", "mentions": [{"start": 68, "end": 73, "surface": "상호 배제"}]},
+   {"label": "Mutex", "key": "mutex", "mentions": [{"start": 147, "end": 152, "surface": "Mutex"}]},
+   {"label": "임계 구역", "key": "임계 구역", "mentions": [{"start": 75, "end": 80, "surface": "임계 구역"}, {"start": 232, "end": 237, "surface": "임계 구역"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 258, "end": 264, "surface": "동시성 제어"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 242, "end": 244, "surface": "잠금"}, {"start": 268, "end": 270, "surface": "잠금"}]},
+   {"label": "세마포어", "key": "세마포어", "mentions": [{"start": 327, "end": 331, "surface": "세마포어"}]}
+  ]
+ },
+ {
+  "id": "3da82c2d-2235-53b0-bde2-23c992c6b58a",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703100000,
+  "title": "02 교착 상태",
+  "body": "# 교착 상태\n\n교착 상태는 프로세스들이 서로 가진 자원을 기다리며 영원히 멈춘 상태이다. 상호 배제, 점유 대기, 비선점, 순환 대기가 모두 있으면 생긴다.\n서로 잠금을 쥔 채 놓지 않으면 기다림이 끝나지 않는다. 자원에 순서를 매기면 순환 대기를 없애 교착 상태를 막는다.\n",
+  "concepts": [
+   {"label": "교착 상태", "key": "교착 상태", "mentions": [{"start": 2, "end": 7, "surface": "교착 상태"}, {"start": 9, "end": 14, "surface": "교착 상태"}, {"start": 143, "end": 148, "surface": "교착 상태"}]},
+   {"label": "순환 대기", "key": "순환 대기", "mentions": [{"start": 70, "end": 75, "surface": "순환 대기"}, {"start": 133, "end": 138, "surface": "순환 대기"}]},
+   {"label": "자원", "key": "자원", "mentions": [{"start": 29, "end": 31, "surface": "자원"}, {"start": 121, "end": 123, "surface": "자원"}]},
+   {"label": "비선점", "key": "비선점", "mentions": [{"start": 65, "end": 68, "surface": "비선점"}]},
+   {"label": "점유 대기", "key": "점유 대기", "mentions": [{"start": 58, "end": 63, "surface": "점유 대기"}]},
+   {"label": "프로세스들", "key": "프로세스들", "mentions": [{"start": 16, "end": 21, "surface": "프로세스들"}]},
+   {"label": "상호 배제", "key": "상호 배제", "mentions": [{"start": 51, "end": 56, "surface": "상호 배제"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 92, "end": 94, "surface": "잠금"}]}
+  ]
+ },
+ {
+  "id": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703200000,
+  "title": "03 페이지 캐시",
+  "body": "# 페이지 캐시 📦\n\n페이지 캐시란 디스크에서 읽은 블록을 메모리에 남겨 두는 공간이므로 같은 블록을 다시 읽을 때 디스크에 가지 않는다.\n💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다. LRU 는 접근 기록을 따로 둔다.\n페이지 위치는 해시 테이블에 적어 두고 해시 테이블은 메모리에 올려 둔다. 해시 테이블은 키를 위치로 바꾸는 자료구조이다. 해시 테이블 한 칸은 페이지 하나를 가리킨다.\n쓰기 buffer 는 모았다가 한꺼번에 내려보낸다. 여러 프로세스가 같은 페이지를 읽고 쓰므로 동시성 제어가 필요하다.\n",
+  "concepts": [
+   {"label": "페이지 캐시 📦", "key": "페이지 캐시 📦", "mentions": [{"start": 2, "end": 11, "surface": "페이지 캐시 📦"}]},
+   {"label": "페이지 캐시", "key": "페이지 캐시", "mentions": [{"start": 2, "end": 8, "surface": "페이지 캐시"}, {"start": 13, "end": 19, "surface": "페이지 캐시"}]},
+   {"label": "페이지", "key": "페이지", "mentions": [{"start": 100, "end": 103, "surface": "페이지"}, {"start": 226, "end": 229, "surface": "페이지"}, {"start": 281, "end": 284, "surface": "페이지"}]},
+   {"label": "테이블", "key": "테이블", "mentions": [{"start": 156, "end": 159, "surface": "테이블"}, {"start": 170, "end": 173, "surface": "테이블"}]},
+   {"label": "블록", "key": "블록", "mentions": [{"start": 30, "end": 32, "surface": "블록"}, {"start": 54, "end": 56, "surface": "블록"}]},
+   {"label": "메모리", "key": "메모리", "mentions": [{"start": 34, "end": 37, "surface": "메모리"}, {"start": 175, "end": 178, "surface": "메모리"}]},
+   {"label": "해시 테이블", "key": "해시 테이블", "mentions": [{"start": 153, "end": 159, "surface": "해시 테이블"}, {"start": 167, "end": 173, "surface": "해시 테이블"}, {"start": 187, "end": 193, "surface": "해시 테이블"}, {"start": 214, "end": 220, "surface": "해시 테이블"}]},
+   {"label": "때 디스크", "key": "때 디스크", "mentions": [{"start": 64, "end": 69, "surface": "때 디스크"}]},
+   {"label": "접근 기록", "key": "접근 기록", "mentions": [{"start": 131, "end": 136, "surface": "접근 기록"}]},
+   {"label": "페이지 위치", "key": "페이지 위치", "mentions": [{"start": 145, "end": 151, "surface": "페이지 위치"}]},
+   {"label": "페이지 캐시란 디스크", "key": "페이지 캐시란 디스크", "mentions": [{"start": 13, "end": 24, "surface": "페이지 캐시란 디스크"}]},
+   {"label": "LRU", "key": "lru", "mentions": [{"start": 114, "end": 117, "surface": "LRU"}, {"start": 125, "end": 128, "surface": "LRU"}]},
+   {"label": "buffer", "key": "buffer", "mentions": [{"start": 243, "end": 249, "surface": "buffer"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 293, "end": 299, "surface": "동시성 제어"}]},
+   {"label": "자료구조", "key": "자료구조", "mentions": [{"start": 206, "end": 210, "surface": "자료구조"}]}
+  ]
+ },
+ {
+  "id": "c5a6fcfa-44e7-5d37-8d69-f6a1209ce30b",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703200000,
+  "title": "04 캐시 교체 정책",
+  "body": "# 캐시 교체 정책\n\n공간이 모자라면 무엇을 내보낼지 정해야 한다. 가장 오래 쓰지 않은 항목을 먼저 내보내는 방식을 LRU 라고 한다. FIFO 는 가장 먼저 들어온 항목을 먼저 내보낸다.\nLRU 는 최근 접근 시각을 기록해야 해서 관리 비용이 든다. 여러 스레드가 함께 읽어도 항목 순서는 한 줄로 관리한다.\n",
+  "concepts": [
+   {"label": "캐시 교체 정책", "key": "캐시 교체 정책", "mentions": [{"start": 2, "end": 10, "surface": "캐시 교체 정책"}]},
+   {"label": "항목", "key": "항목", "mentions": [{"start": 50, "end": 52, "surface": "항목"}, {"start": 94, "end": 96, "surface": "항목"}]},
+   {"label": "관리 비용", "key": "관리 비용", "mentions": [{"start": 131, "end": 136, "surface": "관리 비용"}]},
+   {"label": "최근 접근 시각", "key": "최근 접근 시각", "mentions": [{"start": 113, "end": 121, "surface": "최근 접근 시각"}]},
+   {"label": "항목 순서", "key": "항목 순서", "mentions": [{"start": 157, "end": 162, "surface": "항목 순서"}]},
+   {"label": "공간", "key": "공간", "mentions": [{"start": 12, "end": 14, "surface": "공간"}]},
+   {"label": "LRU", "key": "lru", "mentions": [{"start": 66, "end": 69, "surface": "LRU"}, {"start": 107, "end": 110, "surface": "LRU"}]},
+   {"label": "FIFO", "key": "fifo", "mentions": [{"start": 77, "end": 81, "surface": "FIFO"}]},
+   {"label": "스레드", "key": "스레드", "mentions": [{"start": 145, "end": 148, "surface": "스레드"}]}
+  ]
+ },
+ {
+  "id": "c7659ded-fa4c-5fd5-94ad-3a885dd17d05",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703400000,
+  "title": "05 파일 시스템 저널링",
+  "body": "# 파일 시스템 저널링\n\n저널링은 write-ahead log 방식으로 변경 내용을 먼저 적어 둔 뒤 실제 블록에 반영한다.\nB-트리란 디스크 블록 단위로 키를 묶어 두는 균형 트리이므로 디렉터리 색인에도 쓰인다. 큰 디렉터리일수록 B-트리가 탐색 속도를 지킨다.\n정전이 나도 적어 둔 기록을 다시 읽으면 B-트리 색인까지 되살릴 수 있다.\n",
+  "concepts": [
+   {"label": "파일 시스템 저널링", "key": "파일 시스템 저널링", "mentions": [{"start": 2, "end": 12, "surface": "파일 시스템 저널링"}]},
+   {"label": "B-트리 색인", "key": "b-트리 색인", "mentions": [{"start": 171, "end": 178, "surface": "B-트리 색인"}]},
+   {"label": "write-ahead log 방식", "key": "write-ahead log 방식", "mentions": [{"start": 19, "end": 37, "surface": "write-ahead log 방식"}]},
+   {"label": "균형 트리", "key": "균형 트리", "mentions": [{"start": 96, "end": 101, "surface": "균형 트리"}]},
+   {"label": "뒤 실제 블록", "key": "뒤 실제 블록", "mentions": [{"start": 55, "end": 62, "surface": "뒤 실제 블록"}]},
+   {"label": "디렉터리", "key": "디렉터리", "mentions": [{"start": 122, "end": 126, "surface": "디렉터리"}]},
+   {"label": "디렉터리 색인", "key": "디렉터리 색인", "mentions": [{"start": 105, "end": 112, "surface": "디렉터리 색인"}]},
+   {"label": "변경 내용", "key": "변경 내용", "mentions": [{"start": 40, "end": 45, "surface": "변경 내용"}]},
+   {"label": "저널링", "key": "저널링", "mentions": [{"start": 14, "end": 17, "surface": "저널링"}]},
+   {"label": "정전", "key": "정전", "mentions": [{"start": 148, "end": 150, "surface": "정전"}]},
+   {"label": "트리", "key": "트리", "mentions": [{"start": 72, "end": 74, "surface": "트리"}]},
+   {"label": "기록", "key": "기록", "mentions": [{"start": 160, "end": 162, "surface": "기록"}]},
+   {"label": "블록", "key": "블록", "mentions": [{"start": 80, "end": 82, "surface": "블록"}]},
+   {"label": "B-트리", "key": "b-트리", "mentions": [{"start": 70, "end": 74, "surface": "B-트리"}, {"start": 130, "end": 134, "surface": "B-트리"}, {"start": 171, "end": 175, "surface": "B-트리"}]},
+   {"label": "디스크", "key": "디스크", "mentions": [{"start": 76, "end": 79, "surface": "디스크"}]},
+   {"label": "탐색 속도", "key": "탐색 속도", "mentions": [{"start": 136, "end": 141, "surface": "탐색 속도"}]},
+   {"label": "write-ahead log", "key": "write-ahead log", "mentions": [{"start": 19, "end": 34, "surface": "write-ahead log"}]}
+  ]
+ },
+ {
+  "id": "a7857a8c-07e1-58e9-8a63-6be10f46de1c",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1703500000,
+  "title": "06 스케줄링",
+  "body": "# 스케줄링\n\n컨텍스트 스위칭은 실행 중인 프로세스를 바꿀 때 상태를 저장하고 복원하는 일이어서 비용이 든다. 라운드 로빈은 시간 조각을 돌려 가며 나눠 준다.\n가상메모리는 프로세스마다 따로 주소 공간을 가진 것처럼 보이게 하는 기법이다.\n인터럽트가 오면 호출 스택이 있는 메모리 영역에 현재 상태를 쌓고 처리한 뒤 돌아온다.\n",
+  "concepts": [
+   {"label": "스케줄링", "key": "스케줄링", "mentions": [{"start": 2, "end": 6, "surface": "스케줄링"}]},
+   {"label": "프로세스", "key": "프로세스", "mentions": [{"start": 24, "end": 28, "surface": "프로세스"}, {"start": 97, "end": 101, "surface": "프로세스"}]},
+   {"label": "기법", "key": "기법", "mentions": [{"start": 128, "end": 130, "surface": "기법"}]},
+   {"label": "라운드 로빈", "key": "라운드 로빈", "mentions": [{"start": 62, "end": 68, "surface": "라운드 로빈"}]},
+   {"label": "시간 조각", "key": "시간 조각", "mentions": [{"start": 70, "end": 75, "surface": "시간 조각"}]},
+   {"label": "인터럽트가", "key": "인터럽트가", "mentions": [{"start": 134, "end": 139, "surface": "인터럽트가"}]},
+   {"label": "주소 공간", "key": "주소 공간", "mentions": [{"start": 107, "end": 112, "surface": "주소 공간"}]},
+   {"label": "현재 상태", "key": "현재 상태", "mentions": [{"start": 161, "end": 166, "surface": "현재 상태"}]},
+   {"label": "가상메모리", "key": "가상메모리", "mentions": [{"start": 90, "end": 95, "surface": "가상메모리"}]},
+   {"label": "실행", "key": "실행", "mentions": [{"start": 18, "end": 20, "surface": "실행"}]},
+   {"label": "컨텍스트 스위칭", "key": "컨텍스트 스위칭", "mentions": [{"start": 8, "end": 16, "surface": "컨텍스트 스위칭"}]},
+   {"label": "호출 스택", "key": "호출 스택", "mentions": [{"start": 143, "end": 148, "surface": "호출 스택"}]},
+   {"label": "비용", "key": "비용", "mentions": [{"start": 54, "end": 56, "surface": "비용"}]},
+   {"label": "메모리 영역", "key": "메모리 영역", "mentions": [{"start": 153, "end": 159, "surface": "메모리 영역"}]}
+  ]
+ },
+ {
+  "id": "69467e06-07be-5295-9555-13e386ab65f0",
+  "topic": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c",
+  "topicName": "운영체제",
+  "when": 1719999700,
+  "title": "07 스핀 락",
+  "body": "# 스핀 락은 기다리며 계속 확인하는 잠금이다\n\n스핀 락이란 잠금을 얻을 때까지 반복해서 확인하며 기다리는 방식이므로 기다리는 동안 CPU 를 쓴다. 임계 구역이 짧을 때만 알맞다.\n",
+  "concepts": [
+   {"label": "스핀 락", "key": "스핀 락", "mentions": [{"start": 2, "end": 6, "surface": "스핀 락"}, {"start": 27, "end": 31, "surface": "스핀 락"}]},
+   {"label": "동안 CPU 를", "key": "동안 cpu 를", "mentions": [{"start": 71, "end": 79, "surface": "동안 CPU 를"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 21, "end": 23, "surface": "잠금"}, {"start": 34, "end": 36, "surface": "잠금"}]},
+   {"label": "임계 구역", "key": "임계 구역", "mentions": [{"start": 84, "end": 89, "surface": "임계 구역"}]}
+  ]
+ },
+ {
+  "id": "5ac2e25f-a86d-51c9-b633-e2cec1c8f282",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706000000,
+  "title": "01 트랜잭션",
+  "body": "# 트랜잭션\n\n트랜잭션은 모두 반영되거나 모두 취소되는 작업 묶음이다. 한 묶음 안의 변경은 원자성을 지킨다.\n동시성 제어는 여러 트랜잭션이 같은 행을 동시에 바꿀 때 결과가 어긋나지 않게 하는 일이다. 잠금이 대표적인 방법이다.\n교착 상태가 생기면 한쪽 트랜잭션을 되돌린다.\n",
+  "concepts": [
+   {"label": "트랜잭션", "key": "트랜잭션", "mentions": [{"start": 2, "end": 6, "surface": "트랜잭션"}, {"start": 8, "end": 12, "surface": "트랜잭션"}, {"start": 73, "end": 77, "surface": "트랜잭션"}, {"start": 143, "end": 147, "surface": "트랜잭션"}]},
+   {"label": "대표적", "key": "대표적", "mentions": [{"start": 118, "end": 121, "surface": "대표적"}]},
+   {"label": "묶음 안", "key": "묶음 안", "mentions": [{"start": 42, "end": 46, "surface": "묶음 안"}]},
+   {"label": "변경", "key": "변경", "mentions": [{"start": 48, "end": 50, "surface": "변경"}]},
+   {"label": "원자성", "key": "원자성", "mentions": [{"start": 52, "end": 55, "surface": "원자성"}]},
+   {"label": "작업 묶음", "key": "작업 묶음", "mentions": [{"start": 31, "end": 36, "surface": "작업 묶음"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 62, "end": 68, "surface": "동시성 제어"}]},
+   {"label": "교착 상태", "key": "교착 상태", "mentions": [{"start": 129, "end": 134, "surface": "교착 상태"}]}
+  ]
+ },
+ {
+  "id": "6ca26805-ce1c-5661-9914-472a5307c79c",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706100000,
+  "title": "02 인덱스",
+  "body": "# 인덱스\n\n인덱스는 검색을 빠르게 하려고 따로 만든 자료구조이다. 인덱스가 없으면 테이블 전체를 훑어야 한다.\n\n🔥 해시 테이블은 같은 값 검색에는 빠르지만 범위 검색에는 약하다. 해시 테이블을 쓰는 인덱스도 있다.\n범위 검색은 B-트리 인덱스가 맡는다. B-트리는 키가 정렬되어 있어서 앞뒤로 훑을 수 있고 탐색 속도도 일정하다.\n",
+  "concepts": [
+   {"label": "인덱스", "key": "인덱스", "mentions": [{"start": 2, "end": 5, "surface": "인덱스"}, {"start": 7, "end": 10, "surface": "인덱스"}, {"start": 38, "end": 41, "surface": "인덱스"}, {"start": 114, "end": 117, "surface": "인덱스"}]},
+   {"label": "범위 검색", "key": "범위 검색", "mentions": [{"start": 90, "end": 95, "surface": "범위 검색"}, {"start": 123, "end": 128, "surface": "범위 검색"}]},
+   {"label": "해시 테이블", "key": "해시 테이블", "mentions": [{"start": 67, "end": 73, "surface": "해시 테이블"}, {"start": 103, "end": 109, "surface": "해시 테이블"}]},
+   {"label": "B-트리", "key": "b-트리", "mentions": [{"start": 130, "end": 134, "surface": "B-트리"}, {"start": 145, "end": 149, "surface": "B-트리"}]},
+   {"label": "자료구조", "key": "자료구조", "mentions": [{"start": 30, "end": 34, "surface": "자료구조"}]},
+   {"label": "탐색 속도", "key": "탐색 속도", "mentions": [{"start": 175, "end": 180, "surface": "탐색 속도"}]}
+  ]
+ },
+ {
+  "id": "c86a3244-d72e-51f9-a400-b68c07538b31",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706200000,
+  "title": "03 버퍼 풀",
+  "body": "# 버퍼 풀\n\n버퍼 풀은 자주 읽는 페이지를 메모리 영역에 올려 두어 디스크 접근을 줄이는 영역이다. buffer 가 가득 차면 LRU 로 내보낼 페이지를 고른다.\n운영체제의 페이지 캐시와 가상메모리에 기대지 않고 DB 가 직접 디스크를 읽기도 한다. 동시성 제어 때문에 페이지마다 잠금을 둔다.\n",
+  "concepts": [
+   {"label": "버퍼 풀", "key": "버퍼 풀", "mentions": [{"start": 2, "end": 6, "surface": "버퍼 풀"}, {"start": 8, "end": 12, "surface": "버퍼 풀"}]},
+   {"label": "페이지", "key": "페이지", "mentions": [{"start": 20, "end": 23, "surface": "페이지"}, {"start": 82, "end": 85, "surface": "페이지"}, {"start": 152, "end": 155, "surface": "페이지"}]},
+   {"label": "디스크 접근", "key": "디스크 접근", "mentions": [{"start": 39, "end": 45, "surface": "디스크 접근"}]},
+   {"label": "영역", "key": "영역", "mentions": [{"start": 51, "end": 53, "surface": "영역"}]},
+   {"label": "운영체제", "key": "운영체제", "mentions": [{"start": 92, "end": 96, "surface": "운영체제"}]},
+   {"label": "buffer", "key": "buffer", "mentions": [{"start": 57, "end": 63, "surface": "buffer"}]},
+   {"label": "LRU", "key": "lru", "mentions": [{"start": 72, "end": 75, "surface": "LRU"}]},
+   {"label": "페이지 캐시", "key": "페이지 캐시", "mentions": [{"start": 98, "end": 104, "surface": "페이지 캐시"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 141, "end": 147, "surface": "동시성 제어"}]},
+   {"label": "메모리 영역", "key": "메모리 영역", "mentions": [{"start": 25, "end": 31, "surface": "메모리 영역"}]},
+   {"label": "가상메모리", "key": "가상메모리", "mentions": [{"start": 106, "end": 111, "surface": "가상메모리"}]}
+  ]
+ },
+ {
+  "id": "5cf5c890-a34a-53b2-88ed-03f2658f5f59",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706300000,
+  "title": "04 세션과 커넥션",
+  "body": "# 세션과 커넥션\n\nsession은 클라이언트가 접속해서 연결을 끊을 때까지 이어지는 작업 단위이다. session마다 임시 테이블과 설정 값을 따로 가진다.\n커넥션 풀은 미리 열어 둔 연결을 돌려 쓰는 방식이다. 연결을 새로 맺는 비용을 아낀다.\n",
+  "concepts": [
+   {"label": "설정 값", "key": "설정 값", "mentions": [{"start": 75, "end": 79, "surface": "설정 값"}]},
+   {"label": "세션", "key": "세션", "mentions": [{"start": 2, "end": 4, "surface": "세션"}]},
+   {"label": "임시 테이블", "key": "임시 테이블", "mentions": [{"start": 67, "end": 73, "surface": "임시 테이블"}]},
+   {"label": "커넥션", "key": "커넥션", "mentions": [{"start": 6, "end": 9, "surface": "커넥션"}]},
+   {"label": "커넥션 풀", "key": "커넥션 풀", "mentions": [{"start": 89, "end": 94, "surface": "커넥션 풀"}]},
+   {"label": "클라이언트", "key": "클라이언트", "mentions": [{"start": 20, "end": 25, "surface": "클라이언트"}]},
+   {"label": "session", "key": "session", "mentions": [{"start": 11, "end": 18, "surface": "session"}, {"start": 57, "end": 64, "surface": "session"}]}
+  ]
+ },
+ {
+  "id": "73446f48-3ec6-5efc-bd0e-004737177e50",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706400000,
+  "title": "05 교착 상태 처리",
+  "body": "# 교착 상태 처리\n\n교착 상태는 두 트랜잭션이 서로 상대가 가진 잠금을 기다리며 멈추는 상태이다. 대기 그래프에 순환이 생기면 교착 상태로 본다.\n탐지하면 한쪽 트랜잭션을 되돌려 교착 상태를 푼다. 미리 막으려면 잠금을 잡는 순서를 정해 둔다.\n",
+  "concepts": [
+   {"label": "교착 상태 처리", "key": "교착 상태 처리", "mentions": [{"start": 2, "end": 10, "surface": "교착 상태 처리"}]},
+   {"label": "교착 상태", "key": "교착 상태", "mentions": [{"start": 2, "end": 7, "surface": "교착 상태"}, {"start": 12, "end": 17, "surface": "교착 상태"}, {"start": 72, "end": 77, "surface": "교착 상태"}, {"start": 101, "end": 106, "surface": "교착 상태"}]},
+   {"label": "대기 그래프", "key": "대기 그래프", "mentions": [{"start": 56, "end": 62, "surface": "대기 그래프"}]},
+   {"label": "상대", "key": "상대", "mentions": [{"start": 30, "end": 32, "surface": "상대"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 37, "end": 39, "surface": "잠금"}, {"start": 120, "end": 122, "surface": "잠금"}]},
+   {"label": "순환", "key": "순환", "mentions": [{"start": 64, "end": 66, "surface": "순환"}]},
+   {"label": "트랜잭션", "key": "트랜잭션", "mentions": [{"start": 21, "end": 25, "surface": "트랜잭션"}]},
+   {"label": "한쪽 트랜잭션", "key": "한쪽 트랜잭션", "mentions": [{"start": 88, "end": 95, "surface": "한쪽 트랜잭션"}]}
+  ]
+ },
+ {
+  "id": "d63f48ce-d8fc-5232-a326-f1948e6a4e85",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1706500000,
+  "title": "06 write-ahead log",
+  "body": "# write-ahead log\n\nWrite-ahead log is a file that records every change before the change reaches the data pages. 장애가 나면 이 기록을 다시 읽어 복구한다.\n",
+  "concepts": [
+   {"label": "장애", "key": "장애", "mentions": [{"start": 113, "end": 115, "surface": "장애"}]},
+   {"label": "기록", "key": "기록", "mentions": [{"start": 122, "end": 124, "surface": "기록"}]},
+   {"label": "Write-ahead log", "key": "write-ahead log", "mentions": [{"start": 2, "end": 17, "surface": "write-ahead log"}, {"start": 19, "end": 34, "surface": "Write-ahead log"}]}
+  ]
+ },
+ {
+  "id": "6dcf961d-a2a4-5e60-af52-0ea8fba7b609",
+  "topic": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3",
+  "topicName": "데이터베이스",
+  "when": 1720000300,
+  "title": "07 락 에스컬레이션",
+  "body": "# 락 에스컬레이션\n\n락 에스컬레이션이란 무엇일까?\n락 에스컬레이션은 행 단위 잠금이 너무 많아지면 테이블 잠금 하나로 바꾸는 동작이다. 잠금을 관리하는 메모리를 아낄 수 있다.\n",
+  "concepts": [
+   {"label": "락 에스컬레이션", "key": "락 에스컬레이션", "mentions": [{"start": 2, "end": 10, "surface": "락 에스컬레이션"}, {"start": 12, "end": 20, "surface": "락 에스컬레이션"}, {"start": 29, "end": 37, "surface": "락 에스컬레이션"}]},
+   {"label": "테이블 잠금", "key": "테이블 잠금", "mentions": [{"start": 56, "end": 62, "surface": "테이블 잠금"}]},
+   {"label": "행 단위 잠금", "key": "행 단위 잠금", "mentions": [{"start": 39, "end": 46, "surface": "행 단위 잠금"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 44, "end": 46, "surface": "잠금"}, {"start": 60, "end": 62, "surface": "잠금"}, {"start": 77, "end": 79, "surface": "잠금"}]}
+  ]
+ },
+ {
+  "id": "59a035f8-58e4-5907-90ab-6b481fd1df4b",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709000000,
+  "title": "01 TCP 연결",
+  "body": "# TCP 연결\n\nTCP 는 연결을 맺은 뒤 session 단위로 데이터를 주고받는다. 보내는 쪽은 슬라이딩 윈도우 크기만큼 확인 응답을 기다리지 않고 보낸다.\n수신 쪽에서 윈도우를 줄여 보내는 속도를 낮춘다. 고정 크기 배열로 만든 링 버퍼에 쌓인 바이트를 읽는다.\n",
+  "concepts": [
+   {"label": "TCP 연결", "key": "tcp 연결", "mentions": [{"start": 2, "end": 8, "surface": "TCP 연결"}]},
+   {"label": "뒤 session 단위", "key": "뒤 session 단위", "mentions": [{"start": 23, "end": 35, "surface": "뒤 session 단위"}]},
+   {"label": "수신", "key": "수신", "mentions": [{"start": 90, "end": 92, "surface": "수신"}]},
+   {"label": "슬라이딩 윈도우 크기", "key": "슬라이딩 윈도우 크기", "mentions": [{"start": 56, "end": 67, "surface": "슬라이딩 윈도우 크기"}]},
+   {"label": "고정 크기 배열", "key": "고정 크기 배열", "mentions": [{"start": 118, "end": 126, "surface": "고정 크기 배열"}]},
+   {"label": "속도", "key": "속도", "mentions": [{"start": 109, "end": 111, "surface": "속도"}]},
+   {"label": "확인 응답", "key": "확인 응답", "mentions": [{"start": 70, "end": 75, "surface": "확인 응답"}]},
+   {"label": "윈도우", "key": "윈도우", "mentions": [{"start": 97, "end": 100, "surface": "윈도우"}]},
+   {"label": "링 버퍼", "key": "링 버퍼", "mentions": [{"start": 131, "end": 135, "surface": "링 버퍼"}]},
+   {"label": "session", "key": "session", "mentions": [{"start": 25, "end": 32, "surface": "session"}]},
+   {"label": "슬라이딩 윈도우", "key": "슬라이딩 윈도우", "mentions": [{"start": 56, "end": 64, "surface": "슬라이딩 윈도우"}]},
+   {"label": "TCP", "key": "tcp", "mentions": [{"start": 2, "end": 5, "surface": "TCP"}, {"start": 10, "end": 13, "surface": "TCP"}]}
+  ]
+ },
+ {
+  "id": "370b0ae5-53c8-5d53-a5a1-9a46e8f0757c",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709100000,
+  "title": "02 HTTP 파이프라이닝",
+  "body": "# HTTP 파이프라이닝\n\npipeline은 응답이 오기를 기다리지 않고 요청을 연달아 보내는 방식이다. 연결을 한 번만 맺고 여러 요청을 흘려 보낼 수 있다.\n서버는 받은 요청을 순서대로 처리하므로 앞 요청의 응답이 늦으면 뒤 요청도 막힌다.\n",
+  "concepts": [
+   {"label": "HTTP 파이프라이닝", "key": "http 파이프라이닝", "mentions": [{"start": 2, "end": 13, "surface": "HTTP 파이프라이닝"}]},
+   {"label": "요청", "key": "요청", "mentions": [{"start": 41, "end": 43, "surface": "요청"}, {"start": 74, "end": 76, "surface": "요청"}, {"start": 97, "end": 99, "surface": "요청"}]},
+   {"label": "응답", "key": "응답", "mentions": [{"start": 25, "end": 27, "surface": "응답"}, {"start": 118, "end": 120, "surface": "응답"}]},
+   {"label": "pipeline", "key": "pipeline", "mentions": [{"start": 15, "end": 23, "surface": "pipeline"}]},
+   {"label": "순서대로 처리", "key": "순서대로 처리", "mentions": [{"start": 101, "end": 108, "surface": "순서대로 처리"}]}
+  ]
+ },
+ {
+  "id": "4c8fd79a-3764-576d-a0de-c34e1e60a197",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709200000,
+  "title": "03 소켓 버퍼",
+  "body": "# 소켓 버퍼\n\n소켓마다 보내는 쪽과 받는 쪽 버퍼가 따로 있다. 보내기 전의 바이트는 송신 버퍼에 머물고 받은 바이트는 읽기 전까지 수신 버퍼에 쌓인다.\n",
+  "concepts": [
+   {"label": "소켓 버퍼", "key": "소켓 버퍼", "mentions": [{"start": 2, "end": 7, "surface": "소켓 버퍼"}]},
+   {"label": "바이트", "key": "바이트", "mentions": [{"start": 44, "end": 47, "surface": "바이트"}]},
+   {"label": "버퍼", "key": "버퍼", "mentions": [{"start": 26, "end": 28, "surface": "버퍼"}]},
+   {"label": "소켓", "key": "소켓", "mentions": [{"start": 9, "end": 11, "surface": "소켓"}]},
+   {"label": "송신 버퍼", "key": "송신 버퍼", "mentions": [{"start": 49, "end": 54, "surface": "송신 버퍼"}]},
+   {"label": "수신 버퍼", "key": "수신 버퍼", "mentions": [{"start": 75, "end": 80, "surface": "수신 버퍼"}]}
+  ]
+ },
+ {
+  "id": "dffeaed5-2b9d-58d0-ba70-47e6a3c9f9b0",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709300000,
+  "title": "04 동시 접속 서버",
+  "body": "# 동시 접속 서버\n\n여러 연결을 한 서버가 처리하려면 연결마다 스레드를 두는 방식과 이벤트 루프로 돌리는 방식이 있다.\n연결 정보는 LRU 캐시에 두고 오래 쓰지 않은 연결부터 닫는다.\n",
+  "concepts": [
+   {"label": "동시 접속 서버", "key": "동시 접속 서버", "mentions": [{"start": 2, "end": 10, "surface": "동시 접속 서버"}]},
+   {"label": "연결", "key": "연결", "mentions": [{"start": 15, "end": 17, "surface": "연결"}, {"start": 31, "end": 33, "surface": "연결"}, {"start": 95, "end": 97, "surface": "연결"}]},
+   {"label": "LRU 캐시", "key": "lru 캐시", "mentions": [{"start": 75, "end": 81, "surface": "LRU 캐시"}]},
+   {"label": "연결 정보", "key": "연결 정보", "mentions": [{"start": 68, "end": 73, "surface": "연결 정보"}]},
+   {"label": "이벤트 루프", "key": "이벤트 루프", "mentions": [{"start": 48, "end": 54, "surface": "이벤트 루프"}]},
+   {"label": "서버", "key": "서버", "mentions": [{"start": 21, "end": 23, "surface": "서버"}]},
+   {"label": "LRU", "key": "lru", "mentions": [{"start": 75, "end": 78, "surface": "LRU"}]},
+   {"label": "스레드", "key": "스레드", "mentions": [{"start": 36, "end": 39, "surface": "스레드"}]}
+  ]
+ },
+ {
+  "id": "56df5117-e086-501f-9900-08a548bc9b09",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709400000,
+  "title": "06 라우팅",
+  "body": "# 라우팅\n\n라우터는 패킷의 목적지 주소를 보고 다음 경유지를 고른다. 라우팅 테이블에는 목적지 대역과 다음 경유지가 적혀 있다.\n거리 벡터 방식은 이웃 라우터가 알려 준 거리만 믿고 경로를 갱신한다. 링크 상태 방식은 망 전체의 지도를 만들어 최단 경로를 계산한다.\n패킷 손실이 잦은 경로는 비용을 크게 매긴다. 재전송 타이머가 길수록 복구가 느리다.\n",
+  "concepts": [
+   {"label": "라우팅", "key": "라우팅", "mentions": [{"start": 2, "end": 5, "surface": "라우팅"}]},
+   {"label": "경로", "key": "경로", "mentions": [{"start": 103, "end": 105, "surface": "경로"}, {"start": 160, "end": 162, "surface": "경로"}]},
+   {"label": "다음 경유지", "key": "다음 경유지", "mentions": [{"start": 27, "end": 33, "surface": "다음 경유지"}, {"start": 58, "end": 64, "surface": "다음 경유지"}]},
+   {"label": "거리", "key": "거리", "mentions": [{"start": 96, "end": 98, "surface": "거리"}]},
+   {"label": "거리 벡터 방식", "key": "거리 벡터 방식", "mentions": [{"start": 73, "end": 81, "surface": "거리 벡터 방식"}]},
+   {"label": "라우터", "key": "라우터", "mentions": [{"start": 7, "end": 10, "surface": "라우터"}]},
+   {"label": "라우팅 테이블", "key": "라우팅 테이블", "mentions": [{"start": 40, "end": 47, "surface": "라우팅 테이블"}]},
+   {"label": "망 전체", "key": "망 전체", "mentions": [{"start": 123, "end": 127, "surface": "망 전체"}]},
+   {"label": "목적지 대역", "key": "목적지 대역", "mentions": [{"start": 50, "end": 56, "surface": "목적지 대역"}]},
+   {"label": "목적지 주소", "key": "목적지 주소", "mentions": [{"start": 16, "end": 22, "surface": "목적지 주소"}]},
+   {"label": "복구", "key": "복구", "mentions": [{"start": 189, "end": 191, "surface": "복구"}]},
+   {"label": "이웃 라우터", "key": "이웃 라우터", "mentions": [{"start": 83, "end": 89, "surface": "이웃 라우터"}]},
+   {"label": "재전송 타이머", "key": "재전송 타이머", "mentions": [{"start": 176, "end": 183, "surface": "재전송 타이머"}]},
+   {"label": "지도", "key": "지도", "mentions": [{"start": 129, "end": 131, "surface": "지도"}]},
+   {"label": "최단 경로", "key": "최단 경로", "mentions": [{"start": 137, "end": 142, "surface": "최단 경로"}]},
+   {"label": "패킷", "key": "패킷", "mentions": [{"start": 12, "end": 14, "surface": "패킷"}]},
+   {"label": "패킷 손실", "key": "패킷 손실", "mentions": [{"start": 150, "end": 155, "surface": "패킷 손실"}]},
+   {"label": "거리 벡터", "key": "거리 벡터", "mentions": [{"start": 73, "end": 78, "surface": "거리 벡터"}]},
+   {"label": "링크 상태", "key": "링크 상태", "mentions": [{"start": 113, "end": 118, "surface": "링크 상태"}]}
+  ]
+ },
+ {
+  "id": "03023044-3e69-58c9-a423-2ee53be0b847",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1709500000,
+  "title": "07 DNS",
+  "body": "# DNS\n\n도메인 이름을 아이피 주소로 바꿔 주는 이름 서버가 있다. 재귀 질의는 이름 서버가 대신 끝까지 찾아 주고 반복 질의는 다음 서버 주소만 알려 준다.\n이름 서버는 받은 답을 유효 기간 동안 기억해 두었다가 기간이 지나면 버린다.\n",
+  "concepts": [
+   {"label": "이름 서버", "key": "이름 서버", "mentions": [{"start": 29, "end": 34, "surface": "이름 서버"}, {"start": 47, "end": 52, "surface": "이름 서버"}, {"start": 91, "end": 96, "surface": "이름 서버"}]},
+   {"label": "도메인 이름", "key": "도메인 이름", "mentions": [{"start": 7, "end": 13, "surface": "도메인 이름"}]},
+   {"label": "재귀 질의", "key": "재귀 질의", "mentions": [{"start": 40, "end": 45, "surface": "재귀 질의"}]},
+   {"label": "반복 질의", "key": "반복 질의", "mentions": [{"start": 67, "end": 72, "surface": "반복 질의"}]},
+   {"label": "유효 기간", "key": "유효 기간", "mentions": [{"start": 104, "end": 109, "surface": "유효 기간"}]}
+  ]
+ },
+ {
+  "id": "40ede8c3-7c48-509a-a2c3-e380fa7cd056",
+  "topic": "2e32176b-1ed4-582c-8193-27c7e9077af3",
+  "topicName": "컴퓨터 네트워크",
+  "when": 1719999400,
+  "title": "05 혼잡 제어",
+  "body": "# 혼잡 제어\n\n원본 강의에서는 혼잡 제어란 네트워크가 막히지 않게 보내는 양을 조절하는 일이라고 설명한다.\n혼잡 제어는 망이 감당할 만큼만 데이터를 보내도록 전송 속도를 조절하는 동작이다. 손실이 보이면 윈도우를 절반으로 줄인다.\n",
+  "concepts": [
+   {"label": "혼잡 제어", "key": "혼잡 제어", "mentions": [{"start": 2, "end": 7, "surface": "혼잡 제어"}, {"start": 18, "end": 23, "surface": "혼잡 제어"}, {"start": 61, "end": 66, "surface": "혼잡 제어"}]},
+   {"label": "네트워크", "key": "네트워크", "mentions": [{"start": 25, "end": 29, "surface": "네트워크"}]},
+   {"label": "원본 강의", "key": "원본 강의", "mentions": [{"start": 9, "end": 14, "surface": "원본 강의"}]},
+   {"label": "전송 속도", "key": "전송 속도", "mentions": [{"start": 89, "end": 94, "surface": "전송 속도"}]},
+   {"label": "절반", "key": "절반", "mentions": [{"start": 120, "end": 122, "surface": "절반"}]},
+   {"label": "윈도우", "key": "윈도우", "mentions": [{"start": 115, "end": 118, "surface": "윈도우"}]}
+  ]
+ },
+ {
+  "id": "ecb4e59f-4d6c-56e1-8b26-f940f4f38adc",
+  "topic": "c0f92b65-f7ec-5d39-89ec-39a862f7b7e3",
+  "topicName": "기계학습",
+  "when": 1712000000,
+  "title": "01 데이터 전처리",
+  "body": "# 데이터 전처리\n\n전처리 pipeline을 만들어 두면 학습할 때와 서비스할 때 같은 변환을 적용한다. 변환은 모두 순서대로 처리한다. 결측값은 평균으로 채우고 범주는 숫자로 바꾼다.\n",
+  "concepts": [
+   {"label": "데이터 전처리", "key": "데이터 전처리", "mentions": [{"start": 2, "end": 9, "surface": "데이터 전처리"}]},
+   {"label": "변환", "key": "변환", "mentions": [{"start": 49, "end": 51, "surface": "변환"}, {"start": 59, "end": 61, "surface": "변환"}]},
+   {"label": "범주", "key": "범주", "mentions": [{"start": 91, "end": 93, "surface": "범주"}]},
+   {"label": "숫자", "key": "숫자", "mentions": [{"start": 95, "end": 97, "surface": "숫자"}]},
+   {"label": "전처리 pipeline", "key": "전처리 pipeline", "mentions": [{"start": 11, "end": 23, "surface": "전처리 pipeline"}]},
+   {"label": "평균", "key": "평균", "mentions": [{"start": 82, "end": 84, "surface": "평균"}]},
+   {"label": "pipeline", "key": "pipeline", "mentions": [{"start": 15, "end": 23, "surface": "pipeline"}]},
+   {"label": "결측값", "key": "결측값", "mentions": [{"start": 77, "end": 80, "surface": "결측값"}]},
+   {"label": "순서대로 처리", "key": "순서대로 처리", "mentions": [{"start": 66, "end": 73, "surface": "순서대로 처리"}]}
+  ]
+ },
+ {
+  "id": "c07d13df-1cf8-5aef-bfd8-ea1653db1adf",
+  "topic": "c0f92b65-f7ec-5d39-89ec-39a862f7b7e3",
+  "topicName": "기계학습",
+  "when": 1712100000,
+  "title": "02 데이터 로더",
+  "body": "# 데이터 로더\n\n로더는 디스크의 학습 데이터를 미리 읽어 buffer 에 쌓아 두었다가 배치로 묶어 내보낸다. 배치 크기가 크면 한 번에 쓰는 메모리가 늘어난다.\n",
+  "concepts": [
+   {"label": "로더", "key": "로더", "mentions": [{"start": 10, "end": 12, "surface": "로더"}]},
+   {"label": "배치", "key": "배치", "mentions": [{"start": 50, "end": 52, "surface": "배치"}]},
+   {"label": "배치 크기", "key": "배치 크기", "mentions": [{"start": 63, "end": 68, "surface": "배치 크기"}]},
+   {"label": "학습 데이터", "key": "학습 데이터", "mentions": [{"start": 19, "end": 25, "surface": "학습 데이터"}]},
+   {"label": "메모리", "key": "메모리", "mentions": [{"start": 81, "end": 84, "surface": "메모리"}]},
+   {"label": "디스크", "key": "디스크", "mentions": [{"start": 14, "end": 17, "surface": "디스크"}]},
+   {"label": "buffer", "key": "buffer", "mentions": [{"start": 33, "end": 39, "surface": "buffer"}]}
+  ]
+ },
+ {
+  "id": "1ea6ed91-a68e-564a-8cd0-54c5d79f8bec",
+  "topic": "c0f92b65-f7ec-5d39-89ec-39a862f7b7e3",
+  "topicName": "기계학습",
+  "when": 1712200000,
+  "title": "03 과적합",
+  "body": "# 과적합\n\n과적합은 학습 데이터에는 잘 맞지만 새 데이터에는 틀리는 현상이다. 검증 집합의 손실이 오르기 시작하면 학습을 멈춘다.\n",
+  "concepts": [
+   {"label": "과적합", "key": "과적합", "mentions": [{"start": 2, "end": 5, "surface": "과적합"}, {"start": 7, "end": 10, "surface": "과적합"}]},
+   {"label": "검증 집합", "key": "검증 집합", "mentions": [{"start": 45, "end": 50, "surface": "검증 집합"}]},
+   {"label": "학습", "key": "학습", "mentions": [{"start": 65, "end": 67, "surface": "학습"}]},
+   {"label": "현상", "key": "현상", "mentions": [{"start": 39, "end": 41, "surface": "현상"}]},
+   {"label": "학습 데이터", "key": "학습 데이터", "mentions": [{"start": 12, "end": 18, "surface": "학습 데이터"}]}
+  ]
+ },
+ {
+  "id": "dad24243-3d4a-59d6-9dbf-f63f3c31935c",
+  "topic": "c0f92b65-f7ec-5d39-89ec-39a862f7b7e3",
+  "topicName": "기계학습",
+  "when": 1719999399,
+  "title": "04 경사 하강법",
+  "body": "# 경사 하강법\n\n손실의 기울기를 따라 매개변수를 조금씩 고쳐 가는 방식을 경사 하강법이라고 한다. 학습률이 너무 크면 손실이 튀고 너무 작으면 느리다.\n",
+  "concepts": [
+   {"label": "경사 하강법", "key": "경사 하강법", "mentions": [{"start": 2, "end": 8, "surface": "경사 하강법"}, {"start": 42, "end": 48, "surface": "경사 하강법"}]},
+   {"label": "손실", "key": "손실", "mentions": [{"start": 10, "end": 12, "surface": "손실"}, {"start": 67, "end": 69, "surface": "손실"}]},
+   {"label": "기울기", "key": "기울기", "mentions": [{"start": 14, "end": 17, "surface": "기울기"}]},
+   {"label": "매개변수", "key": "매개변수", "mentions": [{"start": 22, "end": 26, "surface": "매개변수"}]},
+   {"label": "조금씩", "key": "조금씩", "mentions": [{"start": 28, "end": 31, "surface": "조금씩"}]},
+   {"label": "학습률", "key": "학습률", "mentions": [{"start": 56, "end": 59, "surface": "학습률"}]}
+  ]
+ },
+ {
+  "id": "295d6556-64f2-5b53-80b6-b2559620a161",
+  "topic": "d0f88f81-f60e-5704-bd67-3ca6a3834808",
+  "topicName": "소프트웨어공학",
+  "when": 1715000000,
+  "title": "01 CI 파이프라인",
+  "body": "# CI 파이프라인\n\n저장소에 코드를 올리면 CI pipeline이 빌드와 테스트를 차례로 돌린다. 단계는 순서대로 처리하고 한 단계가 실패하면 다음 단계는 돌리지 않는다.\n",
+  "concepts": [
+   {"label": "CI 파이프라인", "key": "ci 파이프라인", "mentions": [{"start": 2, "end": 10, "surface": "CI 파이프라인"}]},
+   {"label": "빌드", "key": "빌드", "mentions": [{"start": 38, "end": 40, "surface": "빌드"}]},
+   {"label": "저장소", "key": "저장소", "mentions": [{"start": 12, "end": 15, "surface": "저장소"}]},
+   {"label": "테스트", "key": "테스트", "mentions": [{"start": 42, "end": 45, "surface": "테스트"}]},
+   {"label": "차례", "key": "차례", "mentions": [{"start": 47, "end": 49, "surface": "차례"}]},
+   {"label": "코드", "key": "코드", "mentions": [{"start": 17, "end": 19, "surface": "코드"}]},
+   {"label": "순서", "key": "순서", "mentions": [{"start": 60, "end": 62, "surface": "순서"}]},
+   {"label": "pipeline", "key": "pipeline", "mentions": [{"start": 28, "end": 36, "surface": "pipeline"}]},
+   {"label": "빌드와 테스트", "key": "빌드와 테스트", "mentions": [{"start": 38, "end": 45, "surface": "빌드와 테스트"}]},
+   {"label": "순서대로 처리", "key": "순서대로 처리", "mentions": [{"start": 60, "end": 67, "surface": "순서대로 처리"}]}
+  ]
+ },
+ {
+  "id": "fc838dd7-7eb9-551e-b845-9a0211122f20",
+  "topic": "d0f88f81-f60e-5704-bd67-3ca6a3834808",
+  "topicName": "소프트웨어공학",
+  "when": 1715100000,
+  "title": "02 동시성 버그",
+  "body": "# 동시성 버그\n\n레이스 컨디션은 두 스레드가 같은 변수를 동시에 고칠 때 실행 순서에 따라 결과가 달라지는 문제이다.\n고치려면 상호 배제를 보장해야 하고 mutex 로 임계 구역을 감싼다. 동시성 제어를 코드에 넣는 일이다.\n컨텍스트 스위칭이 잦으면 프로세스가 잠금을 기다리는 시간이 길어진다. 세마포어로 개수를 정해 두는 방법도 있다.\n",
+  "concepts": [
+   {"label": "동시성 버그", "key": "동시성 버그", "mentions": [{"start": 2, "end": 8, "surface": "동시성 버그"}]},
+   {"label": "때 실행 순서", "key": "때 실행 순서", "mentions": [{"start": 40, "end": 47, "surface": "때 실행 순서"}]},
+   {"label": "레이스 컨디션", "key": "레이스 컨디션", "mentions": [{"start": 10, "end": 17, "surface": "레이스 컨디션"}]},
+   {"label": "변수", "key": "변수", "mentions": [{"start": 29, "end": 31, "surface": "변수"}]},
+   {"label": "개수", "key": "개수", "mentions": [{"start": 172, "end": 174, "surface": "개수"}]},
+   {"label": "세마포어", "key": "세마포어", "mentions": [{"start": 166, "end": 170, "surface": "세마포어"}]},
+   {"label": "컨텍스트 스위칭", "key": "컨텍스트 스위칭", "mentions": [{"start": 127, "end": 135, "surface": "컨텍스트 스위칭"}]},
+   {"label": "동시", "key": "동시", "mentions": [{"start": 33, "end": 35, "surface": "동시"}]},
+   {"label": "상호 배제", "key": "상호 배제", "mentions": [{"start": 72, "end": 77, "surface": "상호 배제"}]},
+   {"label": "코드", "key": "코드", "mentions": [{"start": 115, "end": 117, "surface": "코드"}]},
+   {"label": "임계 구역", "key": "임계 구역", "mentions": [{"start": 95, "end": 100, "surface": "임계 구역"}]},
+   {"label": "프로세스", "key": "프로세스", "mentions": [{"start": 141, "end": 145, "surface": "프로세스"}]},
+   {"label": "스레드", "key": "스레드", "mentions": [{"start": 21, "end": 24, "surface": "스레드"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 107, "end": 113, "surface": "동시성 제어"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 147, "end": 149, "surface": "잠금"}]},
+   {"label": "mutex", "key": "mutex", "mentions": [{"start": 87, "end": 92, "surface": "mutex"}]}
+  ]
+ },
+ {
+  "id": "3167a612-be01-5685-b8ee-5ef688018e5e",
+  "topic": "d0f88f81-f60e-5704-bd67-3ca6a3834808",
+  "topicName": "소프트웨어공학",
+  "when": 1715200000,
+  "title": "03 로그 수집",
+  "body": "# 로그 수집\n\n로그를 한 줄씩 보내면 느려서 buffer 에 임시 저장했다가 한꺼번에 내보낸다.\n여러 스레드가 같은 buffer 에 쓰면 동시성 제어가 필요하다.\n",
+  "concepts": [
+   {"label": "로그 수집", "key": "로그 수집", "mentions": [{"start": 2, "end": 7, "surface": "로그 수집"}]},
+   {"label": "로그", "key": "로그", "mentions": [{"start": 9, "end": 11, "surface": "로그"}]},
+   {"label": "줄씩", "key": "줄씩", "mentions": [{"start": 15, "end": 17, "surface": "줄씩"}]},
+   {"label": "임시", "key": "임시", "mentions": [{"start": 35, "end": 37, "surface": "임시"}]},
+   {"label": "스레드", "key": "스레드", "mentions": [{"start": 58, "end": 61, "surface": "스레드"}]},
+   {"label": "동시성 제어", "key": "동시성 제어", "mentions": [{"start": 78, "end": 84, "surface": "동시성 제어"}]},
+   {"label": "buffer", "key": "buffer", "mentions": [{"start": 26, "end": 32, "surface": "buffer"}, {"start": 66, "end": 72, "surface": "buffer"}]},
+   {"label": "임시 저장", "key": "임시 저장", "mentions": [{"start": 35, "end": 40, "surface": "임시 저장"}]}
+  ]
+ },
+ {
+  "id": "38cbcb67-a916-5955-9847-a762d31b758b",
+  "topic": null,
+  "topicName": null,
+  "when": 1716000000,
+  "title": "메모 - 오늘 배운 것",
+  "body": "시험 전에 다시 볼 것.\n교착 상태는 잠금을 서로 기다리는 문제였다. 원형 큐는 ds 에서 본 링 버퍼와 비슷하다.\n",
+  "concepts": [
+   {"label": "시험 전", "key": "시험 전", "mentions": [{"start": 0, "end": 4, "surface": "시험 전"}]},
+   {"label": "원형 큐", "key": "원형 큐", "mentions": [{"start": 39, "end": 43, "surface": "원형 큐"}]},
+   {"label": "링 버퍼", "key": "링 버퍼", "mentions": [{"start": 53, "end": 57, "surface": "링 버퍼"}]},
+   {"label": "교착 상태", "key": "교착 상태", "mentions": [{"start": 14, "end": 19, "surface": "교착 상태"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 21, "end": 23, "surface": "잠금"}]}
+  ]
+ },
+ {
+  "id": "b4be2b0c-0ea9-578e-a5f7-b2b848e81544",
+  "topic": null,
+  "topicName": null,
+  "when": 1700000500,
+  "title": "스크랩 - 슬라이딩 윈도우",
+  "body": "슬라이딩 윈도우는 확인 응답을 기다리지 않고 한 번에 보낼 수 있는 데이터의 범위를 뜻한다. TCP 가 이 범위를 조절해 속도를 맞춘다.\n",
+  "concepts": [
+   {"label": "슬라이딩 윈도우", "key": "슬라이딩 윈도우", "mentions": [{"start": 0, "end": 8, "surface": "슬라이딩 윈도우"}]},
+   {"label": "속도", "key": "속도", "mentions": [{"start": 68, "end": 70, "surface": "속도"}]},
+   {"label": "확인 응답", "key": "확인 응답", "mentions": [{"start": 10, "end": 15, "surface": "확인 응답"}]},
+   {"label": "TCP", "key": "tcp", "mentions": [{"start": 52, "end": 55, "surface": "TCP"}]}
+  ]
+ },
+ {
+  "id": "33d04a55-c831-5f3a-8e6a-8ad65410a6d4",
+  "topic": null,
+  "topicName": null,
+  "when": 1715900000,
+  "title": "임시 메모",
+  "body": "원형 큐는 끝과 처음을 이어 붙여 돌려 쓰는 큐이다.\n",
+  "concepts": [
+   {"label": "원형 큐", "key": "원형 큐", "mentions": [{"start": 0, "end": 4, "surface": "원형 큐"}]},
+   {"label": "처음", "key": "처음", "mentions": [{"start": 9, "end": 11, "surface": "처음"}]}
+  ]
+ },
+ {
+  "id": "56b86998-030c-5a06-a11c-8b3058ed17e9",
+  "topic": null,
+  "topicName": null,
+  "when": 1717000000,
+  "title": "복습 메모",
+  "body": "기말 전에 다시 볼 것을 모았다.\n- 해시 테이블과 해시 함수\n- B-트리 노드 쪼개기\n- 교착 상태 네 조건과 순환 대기, 잠금\n- 페이지 캐시와 LRU, 페이지 교체\n- 링 버퍼의 읽기 위치\n- 호출 스택 오버플로, 메모리 영역\n- write-ahead log 기록\n",
+  "concepts": [
+   {"label": "B-트리 노드", "key": "b-트리 노드", "mentions": [{"start": 37, "end": 44, "surface": "B-트리 노드"}]},
+   {"label": "write-ahead log 기록", "key": "write-ahead log 기록", "mentions": [{"start": 132, "end": 150, "surface": "write-ahead log 기록"}]},
+   {"label": "기말 전", "key": "기말 전", "mentions": [{"start": 0, "end": 4, "surface": "기말 전"}]},
+   {"label": "페이지 교체", "key": "페이지 교체", "mentions": [{"start": 88, "end": 94, "surface": "페이지 교체"}]},
+   {"label": "호출 스택 오버플로", "key": "호출 스택 오버플로", "mentions": [{"start": 111, "end": 121, "surface": "호출 스택 오버플로"}]},
+   {"label": "순환", "key": "순환", "mentions": [{"start": 63, "end": 65, "surface": "순환"}]},
+   {"label": "해시 함수", "key": "해시 함수", "mentions": [{"start": 29, "end": 34, "surface": "해시 함수"}]},
+   {"label": "페이지 캐시", "key": "페이지 캐시", "mentions": [{"start": 75, "end": 81, "surface": "페이지 캐시"}]},
+   {"label": "링 버퍼", "key": "링 버퍼", "mentions": [{"start": 97, "end": 101, "surface": "링 버퍼"}]},
+   {"label": "메모리 영역", "key": "메모리 영역", "mentions": [{"start": 123, "end": 129, "surface": "메모리 영역"}]},
+   {"label": "해시 테이블", "key": "해시 테이블", "mentions": [{"start": 21, "end": 27, "surface": "해시 테이블"}]},
+   {"label": "교착 상태", "key": "교착 상태", "mentions": [{"start": 51, "end": 56, "surface": "교착 상태"}]},
+   {"label": "위치", "key": "위치", "mentions": [{"start": 106, "end": 108, "surface": "위치"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 70, "end": 72, "surface": "잠금"}]},
+   {"label": "B-트리", "key": "b-트리", "mentions": [{"start": 37, "end": 41, "surface": "B-트리"}]},
+   {"label": "노드", "key": "노드", "mentions": [{"start": 42, "end": 44, "surface": "노드"}]},
+   {"label": "순환 대기", "key": "순환 대기", "mentions": [{"start": 63, "end": 68, "surface": "순환 대기"}]},
+   {"label": "LRU", "key": "lru", "mentions": [{"start": 83, "end": 86, "surface": "LRU"}]},
+   {"label": "페이지", "key": "페이지", "mentions": [{"start": 75, "end": 78, "surface": "페이지"}, {"start": 88, "end": 91, "surface": "페이지"}]},
+   {"label": "호출 스택", "key": "호출 스택", "mentions": [{"start": 111, "end": 116, "surface": "호출 스택"}]},
+   {"label": "write-ahead log", "key": "write-ahead log", "mentions": [{"start": 132, "end": 147, "surface": "write-ahead log"}]},
+   {"label": "기록", "key": "기록", "mentions": [{"start": 148, "end": 150, "surface": "기록"}]}
+  ]
+ },
+ {
+  "id": "939896cb-9f3c-51c3-9f7f-030a33fde748",
+  "topic": null,
+  "topicName": null,
+  "when": 1720000000,
+  "title": "리뷰 정리",
+  "body": "이번 주에 본 것을 한 번에 적는다. 스핀 락은 임계 구역이 짧을 때만 쓴다. 락 에스컬레이션은 잠금이 많을 때 일어난다.\n혼잡 제어는 윈도우를 줄이는 쪽이었다. 경사 하강법은 학습률을 조절한다. 이진 힙은 우선순위 큐에 쓴다.\n",
+  "concepts": [
+   {"label": "순위 큐에", "key": "순위 큐에", "mentions": [{"start": 118, "end": 123, "surface": "순위 큐에"}]},
+   {"label": "이번 주", "key": "이번 주", "mentions": [{"start": 0, "end": 4, "surface": "이번 주"}]},
+   {"label": "경사 하강법", "key": "경사 하강법", "mentions": [{"start": 91, "end": 97, "surface": "경사 하강법"}]},
+   {"label": "락 에스컬레이션", "key": "락 에스컬레이션", "mentions": [{"start": 44, "end": 52, "surface": "락 에스컬레이션"}]},
+   {"label": "스핀 락", "key": "스핀 락", "mentions": [{"start": 21, "end": 25, "surface": "스핀 락"}]},
+   {"label": "이진 힙", "key": "이진 힙", "mentions": [{"start": 110, "end": 114, "surface": "이진 힙"}]},
+   {"label": "학습률", "key": "학습률", "mentions": [{"start": 99, "end": 102, "surface": "학습률"}]},
+   {"label": "혼잡 제어", "key": "혼잡 제어", "mentions": [{"start": 69, "end": 74, "surface": "혼잡 제어"}]},
+   {"label": "윈도우", "key": "윈도우", "mentions": [{"start": 76, "end": 79, "surface": "윈도우"}]},
+   {"label": "임계 구역", "key": "임계 구역", "mentions": [{"start": 27, "end": 32, "surface": "임계 구역"}]},
+   {"label": "잠금", "key": "잠금", "mentions": [{"start": 54, "end": 56, "surface": "잠금"}]},
+   {"label": "우선순위 큐", "key": "우선순위 큐", "mentions": [{"start": 116, "end": 122, "surface": "우선순위 큐"}]}
+  ]
+ }
+]
