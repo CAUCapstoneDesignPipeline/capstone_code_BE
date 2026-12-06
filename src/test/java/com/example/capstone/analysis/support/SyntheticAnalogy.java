@@ -19,7 +19,8 @@ import com.example.capstone.analysis.client.AnalogyText;
 /**
  * 비슷한 개념 추천 다섯 요청의 합성 대역. 실제 분할·LLM을 모사하지 않고 계약의 모양만 지킨다.
  * 임베딩은 MARKERS의 단어가 글에 있는지로 만든 벡터라, 같은 표지 단어를 쓴 문단끼리 가깝다.
- * failures에 경로별로 실패를 넣는다: 503, 422, profile422(UNSUPPORTED_PROFILE), garbage(JSON 아님), schema(필드 누락), invalid(검증 실패), meta(provider 불일치), sleep:밀리초.
+ * failures에 경로별로 실패를 넣는다: 503, 503:초(Retry-After), 422, profile422(UNSUPPORTED_PROFILE), garbage(JSON 아님), schema(필드 누락), invalid(검증 실패),
+ * meta(provider 불일치), sleep:밀리초. 키를 "경로#n"으로 넣으면 그 경로의 n번째 호출에만 쓴다.
  */
 public final class SyntheticAnalogy {
     public static final List<String> PROFILES=List.of("analogy-segment-1","analogy-hypotheses-llm-1","analogy-rank-llm-1","analogy-map-llm-1","analogy-verify-llm-1");
@@ -31,18 +32,24 @@ public final class SyntheticAnalogy {
     public volatile String mapping="card",verdict="pass";
     /** 가상 대응이 모든 문단을 failed로 답하게 한다. */
     public volatile boolean hypothesesFailed;
+    /** 가상 대응 글을 길게 만든다(요약 600자, 첫 다른 주제의 대응 개념 글 1,000자). 임베딩 묶음이 가상 대응마다 따로 나뉜다. */
+    public volatile boolean longHypotheses;
     /** 경로에 처음 들어올 때 부르는 훅(그 경로의 n번째 호출 전에). 값은 경로와 호출 순번이다. */
     public volatile java.util.function.BiConsumer<String,Integer> onCall;
     private final Map<String,Integer> counts=new ConcurrentHashMap<>();
     public volatile String blockPath;
     public volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
 
-    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;onCall=null;counts.clear();blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;onCall=null;counts.clear();blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
 
     public static boolean handles(String path) { return path.startsWith("/analogy/") || path.equals("/verifications/analogies"); }
 
-    /** 응답 상태와 본문(null이면 본문 없음)과 헤더. */
-    public record Reply(int status,String body) { }
+    /** 응답 상태와 본문(null이면 본문 없음)과 Retry-After(null이면 없음). */
+    public record Reply(int status,String body,String retryAfter) {
+        Reply(int status,String body) { this(status,body,null); }
+    }
+    /** 그 경로가 지금까지 불린 횟수(reset 뒤). */
+    public int count(String path) { return counts.getOrDefault(path,0); }
 
     /** 실패를 넣었으면 그 응답을, 아니면 null을 준다. 정상 응답은 SyntheticPipelineServer가 respond로 만든다. */
     public Reply intercept(String path,JsonNode request,Consumer<ObjectNode> normal) throws Exception {
@@ -51,10 +58,11 @@ public final class SyntheticAnalogy {
         int count=counts.merge(path,1,Integer::sum);
         var hook=onCall;if(hook!=null) hook.accept(path,count);
         if(path.equals(blockPath)) { entered.countDown();release.await(30,TimeUnit.SECONDS); }
-        String failure=failures.get(path);if(failure==null) return null;
+        String failure=failures.getOrDefault(path+"#"+count,failures.get(path));if(failure==null) return null;
         if(failure.startsWith("sleep:")) { Thread.sleep(Long.parseLong(failure.substring(6)));return null; }
         return switch(failure) {
             case "503" -> new Reply(503,"{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}");
+            case String retry when retry.startsWith("503:") -> new Reply(503,"{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}",retry.substring(4));
             case "422" -> new Reply(422,"{\"error\":{\"code\":\"INVALID_SPAN\",\"message\":\"x\",\"retryable\":false,\"requestId\":\"x\"}}");
             case "profile422" -> new Reply(422,"{\"error\":{\"code\":\"UNSUPPORTED_PROFILE\",\"message\":\"x\",\"retryable\":false,\"requestId\":\"x\"}}");
             case "garbage" -> new Reply(200,"{not json");
@@ -86,7 +94,10 @@ public final class SyntheticAnalogy {
                 for(var p:q.path("paragraphs")) {
                     ObjectNode h=out.addObject().put("paragraphId",p.path("paragraphId").asString());
                     if(hypothesesFailed) { h.put("status","failed").put("summary","");h.putArray("analogs");continue; }
-                    h.put("status","generated").put("summary",String.join(" ",markers(p.path("text").asString())));h.putArray("analogs");
+                    String summary=String.join(" ",markers(p.path("text").asString()));
+                    if(!longHypotheses || q.path("otherTopics").isEmpty()) { h.put("status","generated").put("summary",summary);h.putArray("analogs");continue; }
+                    h.put("status","generated").put("summary",pad(summary,600));
+                    h.putArray("analogs").addObject().put("topic",q.path("otherTopics").get(0).asString()).put("text",pad(summary+" 대응",1000));
                 }
                 r.putObject("usage").put("inputTokens",100).put("outputTokens",20);
             }
@@ -146,6 +157,7 @@ public final class SyntheticAnalogy {
         return out;
     }
     private static List<String> markers(String text) { return MARKERS.stream().filter(text::contains).toList(); }
+    private static String pad(String text,int length) { return (text+" "+"가".repeat(length)).substring(0,length); }
 
     /** 제목 단위로 나눈다. 구간은 첫 줄(제목 줄)부터 마지막 비어 있지 않은 줄까지, text는 제목이 아닌 줄이다. 조각으로 나누지 않는다. */
     private void segment(JsonNode q,ObjectNode r) {

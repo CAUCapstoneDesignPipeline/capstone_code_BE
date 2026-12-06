@@ -322,21 +322,33 @@ public class AnalogyFlow {
                 }
                 return null;
             }).toList());
-            // 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다.
-            var texts=new ArrayList<Text>();var owners=new HashMap<String,Hypothesis>();var positions=new HashMap<String,Integer>();
+            // 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다. 묶음이 끝날 때마다 글이 다 찬 가상 대응부터 벡터를 보관해,
+            // 뒤의 묶음이 시간 초과·양보·흐름 마감으로 끊겨도 다음 분석이 끝난 묶음을 다시 보내지 않는다.
+            var texts=new ArrayList<Text>();var owners=new HashMap<String,Hypothesis>();var ids=new HashMap<Hypothesis,List<String>>();
             for(var hypothesis:out.values()) {
                 if(hypothesis.vectors!=null || hypothesis.texts.isEmpty()) continue;
-                for(int i=0;i<hypothesis.texts.size();i++) { String id="g"+texts.size();texts.add(new Text(id,hypothesis.texts.get(i)));owners.put(id,hypothesis);positions.put(id,i); }
+                var mine=new ArrayList<String>();
+                for(String text:hypothesis.texts) { String id="g"+texts.size();texts.add(new Text(id,text));owners.put(id,hypothesis);mine.add(id); }
+                ids.put(hypothesis,mine);
             }
             var embedded=new ConcurrentHashMap<String,float[]>();
-            all(index.batches(texts).stream().map(batch->(Callable<Void>)()->{ embedded.putAll(index.embed(this,batch));return null; }).toList());
-            var filled=new HashMap<Hypothesis,float[][]>();
-            embedded.forEach((id,vector)->filled.computeIfAbsent(owners.get(id),h->new float[h.texts.size()][])[positions.get(id)]=vector);
-            for(var entry:filled.entrySet()) {
-                Hypothesis hypothesis=entry.getKey();hypothesis.vectors=List.of(entry.getValue());
-                write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",hypothesis.key,hypothesis.value,AnalogyIndexService.encode(hypothesis.vectors)));
-            }
+            all(index.batches(texts).stream().map(batch->(Callable<Void>)()->{
+                embedded.putAll(index.embed(this,batch));
+                var touched=new java.util.LinkedHashSet<Hypothesis>();for(Text text:batch) touched.add(owners.get(text.id()));
+                for(Hypothesis hypothesis:touched) keep(hypothesis,ids.get(hypothesis),embedded);
+                return null;
+            }).toList());
             return out;
+        }
+        /** 가상 대응 글이 모두 임베딩됐으면 벡터를 붙이고 보관한다. 묶음 여럿이 동시에 끝나도 한 번만 보관한다. */
+        private void keep(Hypothesis hypothesis,List<String> ids,Map<String,float[]> embedded) {
+            synchronized(hypothesis) {
+                if(hypothesis.vectors!=null) return;
+                var vectors=new ArrayList<float[]>();
+                for(String id:ids) { float[] vector=embedded.get(id);if(vector==null) return;vectors.add(vector); }
+                write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",hypothesis.key,hypothesis.value,AnalogyIndexService.encode(vectors)));
+                hypothesis.vectors=List.copyOf(vectors);
+            }
         }
         private ObjectNode hypothesesRequest(List<Para> batch,String topicName,List<String> otherTopics) {
             ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",properties.hypothesesProfile());

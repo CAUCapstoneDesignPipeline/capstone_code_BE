@@ -318,6 +318,25 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(bParagraphs,jdbc.queryForList("select id::text from note_paragraph where note_id=? order by ordinal",String.class,b));
     }
 
+    @Test void hypothesisEmbeddingsAreKeptPerBatchSoTheNextAnalysisDoesNotResendAFinishedBatch() throws Exception {
+        UUID a=pair("독점","상한");
+        // 가상 대응 글이 길어 가상 대응 둘이 임베딩 묶음 둘로 나뉜다. 그 가운데 뒤에 도착한 묶음이 실패한다.
+        server.analogy.longHypotheses=true;
+        server.analogy.failures.put("/embeddings#"+(server.analogy.count("/embeddings")+2),"garbage");
+        UUID first=submit(a);run(first);
+        assertEquals(List.of("failed","INVALID_RESPONSE"),run(first,"status","reason"));
+        assertEquals(2,server.requests.stream().filter(r->r.has("expectedDimensions")).count(),server.paths.toString());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='hypothesis' and vectors is not null",Integer.class,userId),
+                "끝난 묶음의 가상 대응은 벡터까지 보관한다");
+        // 다음 분석은 끝나지 않은 가상 대응의 묶음 하나만 보낸다.
+        server.paths.clear();server.requests.clear();
+        UUID second=submit(a);run(second);
+        assertEquals(1,server.requests.stream().filter(r->r.has("expectedDimensions")).count(),server.paths.toString());
+        assertEquals(0,count("/analogy/hypotheses"));
+        assertEquals("completed",run(second,"status").getFirst());
+        assertEquals(2,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='hypothesis' and vectors is not null",Integer.class,userId));
+    }
+
     @Test void heartbeatKeepsTheLeaseWhileTheFlowRuns() throws Exception {
         UUID a=pair("독점");
         server.analogy.blockPath="/analogy/mappings";server.analogy.entered=new CountDownLatch(1);server.analogy.release=new CountDownLatch(1);

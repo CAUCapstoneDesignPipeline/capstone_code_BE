@@ -74,6 +74,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                             var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
                             if(reply!=null) {
                                 byte[] raw=reply.body().getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");
+                                if(reply.retryAfter()!=null) exchange.getResponseHeaders().set("Retry-After",reply.retryAfter());
                                 exchange.sendResponseHeaders(reply.status(),raw.length);exchange.getResponseBody().write(raw);return;
                             }
                         }
