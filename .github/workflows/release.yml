@@ -1,0 +1,42 @@
+name: Release
+# GitHub Release를 게시하면 그 태그의 커밋이 운영에 배포된다. main에 병합하는 것만으로는 배포되지 않는다.
+# 설정 변경(config), 검토한 manifest 배포(manifest), 되돌리기(rollback)는 수동 실행으로 한다.
+# 배포 자체는 capstone_deploy 저장소의 release.yml이 한다.
+'on':
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: deploy는 main의 현재 커밋 배포, config는 capstone_deploy의 config/app.json 반영, manifest는 검토한 manifest 배포, rollback은 직전 release로 복귀
+        type: choice
+        options: [deploy, config, manifest, rollback]
+        default: deploy
+        required: true
+      manifest:
+        description: manifest 동작에서 쓸 release ID (capstone_deploy의 deploy/gcp/releases/<ID>.json)
+        type: string
+        required: false
+        default: ''
+run-name: ${{ github.event_name == 'release' && format('Release {0}', github.event.release.tag_name) || format('Release ({0})', inputs.operation) }}
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.event_name == 'release' || inputs.operation == 'deploy'
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: checks
+    if: always() && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy'))
+    uses: CAUCapstoneDesignPipeline/capstone_deploy/.github/workflows/release.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    with:
+      component: be
+      operation: ${{ inputs.operation || 'deploy' }}
+      manifest: ${{ inputs.manifest }}
