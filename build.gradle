@@ -71,6 +71,8 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // 통합 테스트 클래스가 늘어 캐시된 Spring 컨텍스트가 기본 힙(512MB)을 넘긴다.
+    maxHeapSize = '2g'
 }
 
 // Explicit local compatibility probe. Requires a private synthetic-only configuration file.
