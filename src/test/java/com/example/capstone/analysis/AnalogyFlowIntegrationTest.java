@@ -111,8 +111,10 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         long revision=jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId);
         UUID job=submit(a);run(job);
         assertEquals(revision,jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId),"카드는 그래프 revision을 올리지 않는다");
-        assertEquals(List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies","/analogy/mappings","/verifications/analogies"),
-                server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList());
+        // 대응 작성(mappings·verifications)은 순위 앞의 후보 둘이 한 묶음으로 동시에 돌아 둘 사이의 요청 순서는 정해지지 않는다.
+        var sent=server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList();
+        assertEquals(List.of("/analogy/hypotheses","/embeddings","/analogy/rankings"),sent.subList(0,3));
+        assertEquals(List.of("/analogy/mappings","/analogy/mappings","/verifications/analogies","/verifications/analogies"),sent.subList(3,sent.size()).stream().sorted().toList());
         List<AnalogyCard> cards=published(job);assertEquals(2,cards.size());
         String aBody=body(a),bBody=body(b);
         for(AnalogyCard card:cards) {
@@ -193,7 +195,8 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("skipped","CARD_LIMIT","0"),run(job,"status","reason","cards"));
         when(analogyResults.openCardCount(userId,a)).thenReturn(2);
         job=submit(a);run(job);
-        assertEquals(1,published(job).size());assertEquals(1,count("/analogy/mappings"));
+        // 순위 앞의 후보 둘이 한 묶음으로 함께 돌아 대응 작성은 둘 부르지만, 빈자리 하나만큼 순위가 앞선 카드만 남는다.
+        assertEquals(1,published(job).size());assertEquals(2,count("/analogy/mappings"));
     }
 
     @ParameterizedTest(name="{0} {1}")
@@ -287,7 +290,14 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void yieldingMidFlowPublishesTheCardsVerifiedSoFar() throws Exception {
         UUID a=pair("독점","상한");
         UUID waiting=note("W",null,"기다리는 노트");
-        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/mappings") && count==2) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        // 순위 앞의 후보 둘이 한 묶음으로 함께 돌므로, 둘째 후보의 대응 작성 응답이 늦게 오는 동안 다른 작업이 기다리게 해 첫째 후보의 검사가 끝난 뒤 둘째 후보가 양보하게 한다.
+        server.analogy.failureFor=(path,request)->{
+            if(path.equals("/analogy/mappings") && request.path("a").path("quote").asString().contains("상한")) {
+                try { Thread.sleep(800); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+                jdbc.update("update note set analysis_rerequested=true where id=?",waiting);
+            }
+            return null;
+        };
         UUID job=submit(a);run(job);
         assertEquals(2,count("/analogy/mappings"));assertEquals(1,count("/verifications/analogies"));
         assertEquals(1,published(job).size());
@@ -300,9 +310,11 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             try { call("PUT","/api/notes/"+a,mapper.writeValueAsString(Map.of("title","A","body",body("개요","독점","상한","선점"),"version",0))).andExpect(status().isOk()); }
             catch(Exception e) { throw new IllegalStateException(e); }
         };
+        // 순위 앞의 후보 둘이 한 묶음으로 함께 나가므로 둘째 요청은 이미 나갔을 수 있다. 응답이 늦게 와 검사 앞에서 대체를 본다.
+        server.analogy.failures.put("/analogy/mappings","sleep:500");
         UUID job=submit(a);assertTrue(worker.runOne());
         assertEquals("superseded",jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,job));
-        assertEquals(1,count("/analogy/mappings"));assertEquals(0,count("/verifications/analogies"));
+        assertTrue(count("/analogy/mappings")<=2);assertEquals(0,count("/verifications/analogies"));
         verify(analogyResults,never()).publish(any(),any());
         assertEquals(List.of("partial","SUPERSEDED","0"),run(job,"status","reason","cards"));
     }
@@ -424,8 +436,9 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID a=pair("독점","상한");
         server.analogy.hypothesesFailed=true;
         UUID job=submit(a);run(job);
-        assertEquals(List.of("/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies","/analogy/mappings","/verifications/analogies"),
-                server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList(),"가상 대응 글이 없으니 임베딩 없이 기준 순위로 고르기를 부른다");
+        var sent=server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList();
+        assertEquals(List.of("/analogy/hypotheses","/analogy/rankings"),sent.subList(0,2),"가상 대응 글이 없으니 임베딩 없이 기준 순위로 고르기를 부른다");
+        assertEquals(List.of("/analogy/mappings","/analogy/mappings","/verifications/analogies","/verifications/analogies"),sent.subList(2,sent.size()).stream().sorted().toList());
         assertEquals(2,server.requests.stream().filter(r->r.has("queries")).mapToInt(r->r.path("queries").size()).sum());
         assertEquals(2,published(job).size());
         for(AnalogyCard card:published(job)) assertTrue(card.similarity()>0.9,"검색 유사도는 두 문단 임베딩의 코사인이다: "+card.similarity());
@@ -576,6 +589,80 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         job=submit(tiny);run(job);
         assertEquals(List.of("skipped","NO_PARAGRAPHS"),run(job,"status","reason"));
         assertEquals(0,count("/analogy/hypotheses"));assertEquals(0,embeddings());
+    }
+
+    /** 대응 작성·검사 요청이 어느 문단 쌍(표지 단어 순서)에 대한 것인지. */
+    private static final List<String> RANKED=List.of("독점","상한","선점","경쟁","기록","복구");
+    private static int rank(JsonNode request) {
+        String quote=request.path("a").path("quote").asString();
+        for(int i=0;i<RANKED.size();i++) if(quote.contains(RANKED.get(i))) return i;
+        return -1;
+    }
+    private static String section(AnalogyCard card) { return card.a().headingPath().getFirst(); }
+    /** 순위가 뒤인 후보의 응답이 먼저 오게 한다(순위 k의 요청마다 (5-k)*150ms). */
+    private void reverseCompletionOrder() {
+        server.analogy.failureFor=(path,request)->path.equals("/analogy/mappings") || path.equals("/verifications/analogies")?"sleep:"+(5-rank(request))*150:null;
+    }
+
+    @Test void mappingsRunInTwoConcurrentBatchesAndKeepTheCardsAndOrderOfOneAtATime() throws Exception {
+        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        reverseCompletionOrder();
+        // 순위 0은 대응이 없고(none) 순위 2는 검사에서 떨어진다. 하나씩 돌리면 순위 4에서 카드 셋이 차서 5는 부르지 않는다.
+        server.analogy.mappingFor=request->rank(request)==0?"none":"card";
+        server.analogy.verdictFor=request->rank(request)==2?"idea-fail":"pass";
+        UUID job=submit(a);run(job);
+        List<AnalogyCard> cards=published(job);
+        assertEquals(List.of("상한 절","경쟁 절","기록 절"),cards.stream().map(AnalogyFlowIntegrationTest::section).toList(),"하나씩 돌릴 때와 같은 카드가 순위 순서로 남는다");
+        // 첫 묶음은 순위 0~2, 둘째 묶음은 3~5다. 5의 결과는 버려지지만 이미 부른 호출이라 시도로 센다(하나씩이면 5번이다).
+        assertEquals(6,count("/analogy/mappings"));assertEquals(5,count("/verifications/analogies"));
+        assertEquals(List.of("completed","6","3"),run(job,"status","attempts","cards"));
+        assertEquals(6,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:map:%'",Integer.class,job));
+        assertEquals(5,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:verify:%'",Integer.class,job));
+    }
+
+    @Test void secondBatchOfMappingsIsNotSentWhenTheFirstBatchFillsTheFreeSlots() throws Exception {
+        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        reverseCompletionOrder();
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("독점 절","상한 절","선점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
+        assertEquals(3,count("/analogy/mappings"),"첫 묶음에서 빈자리가 차면 둘째 묶음은 돌지 않는다");assertEquals(3,count("/verifications/analogies"));
+        assertEquals(List.of("completed","3","3"),run(job,"status","attempts","cards"));
+    }
+
+    @Test void resultsOfCandidatesAfterTheFilledSlotsAreDiscardedEvenIfTheyFinishFirst() throws Exception {
+        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        when(analogyResults.openCardCount(userId,a)).thenReturn(2);       // 빈자리 하나
+        reverseCompletionOrder();
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("독점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList(),"순위가 가장 앞선 후보의 카드만 남는다");
+        assertEquals(3,count("/analogy/mappings"));assertEquals(List.of("completed","3","1"),run(job,"status","attempts","cards"));
+    }
+
+    @Test void aFailedCandidateKeepsTheCardsAheadOfItAndDropsTheOnesBehind() throws Exception {
+        UUID a=pair("독점","상한","선점");
+        // 순위 1의 대응 작성이 계약 위반 응답이다. 순위 0은 통과하고 순위 2도 통과하지만 순위 1 뒤라 넣지 않는다.
+        server.analogy.failureFor=(path,request)->path.equals("/analogy/mappings") && rank(request)==1?"422":null;
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("독점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
+        assertEquals(List.of("partial","INVALID_RESPONSE","1"),run(job,"status","reason","cards"));
+        assertFalse(configuration.quarantined());
+    }
+
+    @Test void whenSeveralCandidatesFailTheYieldWinsOverAnOrdinaryFailure() throws Exception {
+        UUID a=pair("독점","상한","선점");
+        UUID waiting=note("W",null,"기다리는 노트");
+        // 순위 1은 계약 위반 응답이고, 순위 2는 응답이 늦게 오는 동안 다른 작업이 기다려 검사 앞에서 양보한다. 순위 0은 그 전에 통과한다.
+        server.analogy.failureFor=(path,request)->{
+            if(path.equals("/analogy/mappings") && rank(request)==1) return "422";
+            if(path.equals("/analogy/mappings") && rank(request)==2) {
+                try { Thread.sleep(1000); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+                jdbc.update("update note set analysis_rerequested=true where id=?",waiting);
+            }
+            return null;
+        };
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("partial","YIELDED","1"),run(job,"status","reason","cards"),"실패가 여럿이면 대체 > 양보 > 그 밖의 순서로 하나를 고른다");
+        assertEquals(List.of("독점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
     }
 
     // ---- helpers

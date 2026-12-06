@@ -10,10 +10,12 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -56,7 +58,8 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  * 임베딩 요청은 한 흐름에서 하나씩만 보낸다(문단 임베딩이 끝난 뒤 가상 대응 글 임베딩).</li>
  * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.
  * 후보 임베딩은 노트 묶음 단위로 나눠 읽고 질의마다 상위 몇 개만 남긴다(본문은 상위 후보만 읽는다). 후보 문단이 안전 상한을 넘으면 INPUT_LIMIT으로 멈춘다.</li>
- * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
+ * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 순위 앞에서부터 3개씩 묶어 동시에 돌리고 결과는 순위 순서로 받는다.
+ * 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
  * 꺼진 계정은 플래그 조회 하나 뒤 아무것도 하지 않는다. 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
  * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 다른 분석 작업의 대기, 작업의 대체·lease를 확인한다. 색인·단계 결과 보관은 작업 게시와 따로 커밋한다.
@@ -66,6 +69,8 @@ public class AnalogyFlow {
     private static final Logger log=LoggerFactory.getLogger(AnalogyFlow.class);
     /** 계약의 상한: 한 요청의 문단·질의, 질의마다 후보, 후보 글, 주제 이름, 다른 주제 수, 대응 작성 시도, 노트당 답 대기 카드. */
     static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
+    /** 대응 작성을 한 묶음에서 동시에 돌리는 시도 수(보관한 결과를 쓰는 pick은 시도가 아니라 세지 않는다). */
+    static final int CONCURRENT_ATTEMPTS=3;
     /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
     static final int PAGE=512;
     /** record의 published 값: 작업이 게시되지 않음, 카드 저장만 실패. */
@@ -137,6 +142,13 @@ public class AnalogyFlow {
     /** similarity는 후보 문단 id마다 검색 유사도다. */
     private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
     private record Pick(Para query,Para candidate,double similarity) { }
+    /** 카드 후보 하나의 준비: 다른 노트 본문, 보관 키와 그 보관 결과(없으면 state는 빈 문자열). */
+    private record Draft(Pick pick,JsonNode other,String key,JsonNode memo,String state) {
+        /** 대응 작성을 새로 부르는 pick인가(card가 attempts를 올리는 경우와 같다). */
+        boolean attempt() { return !Set.of("none","fail","pass","mapped").contains(state); }
+    }
+    /** 한 pick의 결과: 카드(없으면 null) 또는 던진 예외. */
+    private record Made(AnalogyCard card,RuntimeException failure) { }
     /** 노트의 주제 이름과 견줄 후보 노트들(total은 후보 문단 수). */
     private record Scope(String topicName,List<CandidateNote> notes,int total) { }
     private interface Sink { void accept(long key,float[] vector); }
@@ -149,9 +161,10 @@ public class AnalogyFlow {
         private final List<AnalogyCard> cards=new ArrayList<>();
         private final AtomicLong input=new AtomicLong(),output=new AtomicLong();
         private final AtomicBoolean measured=new AtomicBoolean();
-        private final Map<UUID,JsonNode> others=new HashMap<>();
+        private final Map<UUID,JsonNode> others=new ConcurrentHashMap<>();
+        private final AtomicInteger attempts=new AtomicInteger();
         private String status,reason;
-        private int queries,candidates,attempts;
+        private int queries,candidates;
         private Instant finished;
 
         Run(Work job) {
@@ -161,7 +174,7 @@ public class AnalogyFlow {
             note=job.documents().stream().filter(doc->doc.path("noteId").asString().equals(job.noteId().toString())).findFirst().orElse(null);
         }
         Outcome outcome() {
-            return new Outcome(status,reason,queries,candidates,attempts,cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
+            return new Outcome(status,reason,queries,candidates,attempts.get(),cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
         }
         void execute() {
             try {
@@ -268,15 +281,35 @@ public class AnalogyFlow {
             // 이미 정리된 쌍(최종 답이 있음, 또는 근거가 살아 있고 두 문단 글이 그대로인 답 대기 카드)은 대응을 쓰지 않는다.
             // 시도 6번과 빈자리를 쓰지 않고, 그 답 대기 카드는 그대로 남아 계속 보인다.
             Map<AnalogyResultRepository.Pair,AnalogyResultRepository.Prior> prior=read(()->results.prior(user,unique.stream().map(this::pair).toList()));
-            int fresh=0;
-            for(Pick pick:unique) {
-                if(fresh>=slots || attempts>=ATTEMPTS) break;
-                var state=prior.get(pair(pick));
-                if(state==AnalogyResultRepository.Prior.SETTLED) continue;
-                int before=cards.size();
-                card(pick);
-                // 글이 바뀐 답 대기 카드를 다시 쓴 것은 같은 카드라 빈자리를 쓰지 않는다.
-                if(cards.size()>before && state!=AnalogyResultRepository.Prior.OPEN) fresh++;
+            var todo=unique.stream().filter(pick->prior.get(pair(pick))!=AnalogyResultRepository.Prior.SETTLED).toList();
+            // 순위 앞에서부터 묶음으로 돌린다. 묶음은 대응 작성을 새로 부르는 pick이 3개(남은 시도 수가 더 적으면 그만큼)가 되는 데서 끊고, 그 앞뒤의 보관한 결과를 쓰는 pick은
+            // 같은 묶음에 든다. 묶음 안은 동시에 돌아도 pick마다 결과가 서로 독립이고(같은 글의 쌍은 앞 묶음에 보관된 뒤 읽도록 끊는다), 앞 묶음이 끝난 뒤에야 다음 묶음의
+            // 상태(보관 결과·남은 시도)를 읽으며, 결과는 순위 순서로 받아 빈자리가 차면 그 뒤 pick의 결과는 버린다. 그래서 하나씩 돌릴 때와 같은 카드가 같은 순서로 남고,
+            // 시도는 묶음마다 남은 수 안이라 합계가 6을 넘지 않는다. 빈자리가 차서 버린 pick의 호출은 이미 나간 것이라 attempts에는 센다.
+            int fresh=0,at=0;
+            while(at<todo.size() && fresh<slots && attempts.get()<ATTEMPTS) {
+                var wave=new ArrayList<Draft>();var keys=new HashSet<String>();int room=Math.min(CONCURRENT_ATTEMPTS,ATTEMPTS-attempts.get()),needed=0;
+                for(;at<todo.size() && needed<room;at++) {
+                    Draft draft=draft(todo.get(at));
+                    if(draft==null) continue;        // 그 사이 바뀐 노트
+                    if(!keys.add(draft.key())) break;
+                    wave.add(draft);
+                    if(draft.attempt()) needed++;
+                }
+                List<Made> made=made(wave);
+                for(int i=0;i<wave.size() && fresh<slots;i++) {
+                    RuntimeException failure=made.get(i).failure();
+                    if(failure!=null) {
+                        // 이 pick 앞의 카드는 남기고 뒤 순위의 결과는 넣지 않는다. 실패가 여럿이면 all()과 같이 대체 > 양보 > 그 밖(순위의 첫 실패) 순이다.
+                        for(Made later:made.subList(i,made.size())) if(later.failure()!=null && AnalogyFlow.rank(later.failure())>AnalogyFlow.rank(failure)) failure=later.failure();
+                        throw failure;
+                    }
+                    // 글이 바뀐 답 대기 카드를 다시 쓴 것은 같은 카드라 빈자리를 쓰지 않는다.
+                    if(made.get(i).card()!=null) {
+                        cards.add(made.get(i).card());
+                        if(prior.get(pair(wave.get(i).pick()))!=AnalogyResultRepository.Prior.OPEN) fresh++;
+                    }
+                }
             }
         }
         /** 노트의 최상위 주제 이름과 견줄 후보 노트. */
@@ -460,29 +493,44 @@ public class AnalogyFlow {
             return key("ranking",properties.rankProfile(),query.headingPath(),query.text(),topicName,identity);
         }
 
-        /**
-         * 카드 후보 하나: 대응 작성과 검사. 두 문단의 글이 같으면 보관한 결과(통과·탈락·검사 전)를 쓰고 시도로 세지 않는다.
-         * 검사에서 pass가 아닌 항목은 버리고, 남은 항목이 둘 이상이고 공통 발상과 다른 점이 모두 pass일 때만 카드다.
-         */
-        private void card(Pick pick) {
+        /** 카드 후보 하나를 준비한다(다른 노트와 보관한 결과를 읽는다). 그 사이 바뀐 노트이면 null이다. 이 흐름의 스레드에서만 부른다. */
+        private Draft draft(Pick pick) {
             Para query=pick.query(),candidate=pick.candidate();
             JsonNode other=others.computeIfAbsent(candidate.noteId(),noteId->read(()->paragraphs.note(job.userId(),noteId)));
-            if(other==null || !AiResponseValidator.hash(other.path("body").asString()).equals(candidate.bodySha256())) return;   // 그 사이 바뀐 노트
+            if(other==null || !AiResponseValidator.hash(other.path("body").asString()).equals(candidate.bodySha256())) return null;
             String aBody=note.path("body").asString(),bBody=other.path("body").asString();
             String key=key("mapping",properties.mapProfile(),properties.verifyProfile(),query.headingPath(),aBody.substring(query.start(),query.end()),
                     candidate.headingPath(),bBody.substring(candidate.start(),candidate.end()));
             JsonNode memo=read(()->memos.find(job.userId(),"mapping",key));
-            String state=memo==null?"":memo.path("value").path("status").asString();
-            if(state.equals("none") || state.equals("fail")) return;
-            if(state.equals("pass")) { accept(query,candidate,other,pick.similarity(),absolute(memo.path("value").path("card"),query,candidate,other));return; }
+            return new Draft(pick,other,key,memo,memo==null?"":memo.path("value").path("status").asString());
+        }
+        /** 묶음의 카드 후보를 동시에 돌리고 모두 끝날 때까지 기다린다. 결과는 입력 순서이고 실패한 후보는 던진 예외를 담는다. */
+        private List<Made> made(List<Draft> wave) {
+            var futures=wave.stream().map(draft->Concurrent.start(()->card(draft))).toList();var out=new ArrayList<Made>(wave.size());
+            for(var future:futures) {
+                try { out.add(new Made(Concurrent.join(future),null)); }
+                catch(RuntimeException failure) { out.add(new Made(null,failure)); }
+            }
+            return out;
+        }
+
+        /**
+         * 카드 후보 하나: 대응 작성과 검사. 두 문단의 글이 같으면 보관한 결과(통과·탈락·검사 전)를 쓰고 시도로 세지 않는다.
+         * 검사에서 pass가 아닌 항목은 버리고, 남은 항목이 둘 이상이고 공통 발상과 다른 점이 모두 pass일 때만 카드다. 카드가 아니면 null이다.
+         * 여러 후보가 동시에 부르므로 공유 상태는 attempts뿐이고, 카드는 돌려줄 뿐 cards에 넣지 않는다.
+         */
+        private AnalogyCard card(Draft draft) {
+            Pick pick=draft.pick();Para query=pick.query(),candidate=pick.candidate();JsonNode other=draft.other(),memo=draft.memo();String key=draft.key(),state=draft.state();
+            if(state.equals("none") || state.equals("fail")) return null;
+            if(state.equals("pass")) return accept(query,candidate,other,pick.similarity(),absolute(memo.path("value").path("card"),query,candidate,other));
             ObjectNode card;JsonNode provenance;
             if(state.equals("mapped")) {
                 card=absolute(memo.path("value").path("card"),query,candidate,other);provenance=memo.path("value").path("provenance");
-                if(card==null) return;
+                if(card==null) return null;
             } else {
-                attempts++;
+                attempts.incrementAndGet();
                 JsonNode response=call("map:"+key,AiOperation.ANALOGY_MAPPINGS,pairRequest(properties.mapProfile(),query,candidate,other),properties.mapProfile());
-                if(!"card".equals(response.path("status").asString())) { remember(key,candidate,mapper.createObjectNode().put("status","none"));return; }
+                if(!"card".equals(response.path("status").asString())) { remember(key,candidate,mapper.createObjectNode().put("status","none"));return null; }
                 card=(ObjectNode)response.path("card").deepCopy();
                 ObjectNode stamp=(ObjectNode)response.path("meta").deepCopy();stamp.remove("durationMs");provenance=mapper.createArrayNode().add(stamp);
                 ObjectNode mapped=mapper.createObjectNode().put("status","mapped");mapped.set("card",relative(card,query,candidate));mapped.set("provenance",provenance);
@@ -497,8 +545,10 @@ public class AnalogyFlow {
                 card.set("items",kept);
                 ObjectNode passed=mapper.createObjectNode().put("status","pass");passed.set("card",relative(card,query,candidate));
                 remember(key,candidate,passed);
-                accept(query,candidate,other,pick.similarity(),card);
-            } else remember(key,candidate,mapper.createObjectNode().put("status","fail"));
+                return accept(query,candidate,other,pick.similarity(),card);
+            }
+            remember(key,candidate,mapper.createObjectNode().put("status","fail"));
+            return null;
         }
         private void remember(String key,Para candidate,ObjectNode value) {
             write(()->memos.save(job.userId(),job.noteId(),candidate.noteId(),"mapping",key,value,null));
@@ -557,18 +607,18 @@ public class AnalogyFlow {
             for(int at=region.indexOf(quote);at>=0;at=region.indexOf(quote,at+1)) if(best<0 || Math.abs(paragraph.start()+at-stored)<Math.abs(best-stored)) best=paragraph.start()+at;
             return best;
         }
-        private void accept(Para query,Para candidate,JsonNode other,double similarity,JsonNode card) {
-            if(card==null) return;
+        private AnalogyCard accept(Para query,Para candidate,JsonNode other,double similarity,JsonNode card) {
+            if(card==null) return null;
             var items=new ArrayList<AnalogyCard.Item>();
             for(var item:card.path("items")) {
                 JsonNode a=item.path("aEvidence"),b=item.path("bEvidence");
                 items.add(new AnalogyCard.Item(item.path("aItem").asString(),item.path("bItem").asString(),a.path("startOffset").asInt(),a.path("endOffset").asInt(),a.path("quote").asString(),
                         b.path("startOffset").asInt(),b.path("endOffset").asInt(),b.path("quote").asString()));
             }
-            cards.add(new AnalogyCard(
+            return new AnalogyCard(
                     new AnalogyCard.Side(job.noteId(),note.path("noteVersion").asInt(),query.headingPath(),query.positionKey(),query.textSha256()),
                     new AnalogyCard.Side(candidate.noteId(),other.path("noteVersion").asInt(),candidate.headingPath(),candidate.positionKey(),candidate.textSha256()),
-                    card.path("idea").asString(),card.path("difference").asString(),similarity,items));
+                    card.path("idea").asString(),card.path("difference").asString(),similarity,items);
         }
 
         @Override public ObjectNode context() {
