@@ -59,7 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
         "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s","capstone.ai.client.retry-base=0s",
-        "capstone.developer.emails=dev@example.com","capstone.ai.analogy.candidate-limit=40"})
+        "capstone.developer.emails=dev@example.com","capstone.ai.analogy.candidate-limit=40","capstone.ai.analogy.heartbeat=1s"})
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -78,6 +78,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Autowired com.example.capstone.analysis.worker.AnalogyFlow flow;
     @Autowired com.example.capstone.analysis.service.AiActivationService activation;
     @Autowired com.example.capstone.analysis.service.AnalogyIndexService analogyIndex;
+    @Autowired com.example.capstone.analysis.config.AnalogyProperties analogyProperties;
     @Autowired AnalysisWorkService work;
     @Autowired AiPipelineConfiguration configuration;
     @Autowired EntityManager entityManager;
@@ -522,7 +523,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void onShutdownTheStoppedRunGoesBackToTheQueueWithoutCountingARequeue() throws Exception {
         UUID a=pair("독점","상한");
         UUID job=submit(a);assertTrue(worker.runOne());
-        var stopping=new AnalogyWorker(runs,flow,activation,analogyIndex);
+        var stopping=new AnalogyWorker(runs,flow,activation,analogyIndex,analogyProperties);
         server.analogy.blockPath="/analogy/mappings";server.analogy.entered=new CountDownLatch(1);server.analogy.release=new CountDownLatch(1);
         try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
             var future=executor.submit(stopping::runOne);
@@ -705,7 +706,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             var future=executor.submit(analogyWorker::runOne);
             assertTrue(server.analogy.entered.await(20,TimeUnit.SECONDS));
             Instant before=jdbc.queryForObject("select lease_until from analysis_analogy_run where job_id=?",java.sql.Timestamp.class,job).toInstant();
-            // heartbeat는 10초마다다. 정해진 시간만큼 자지 않고, 느린 환경을 생각해 30초까지 lease가 늘어나기를 기다린다.
+            // 이 시험의 heartbeat는 1초마다다(운영 기본 10초). 정해진 시간만큼 자지 않고, 느린 환경을 생각해 30초까지 lease가 늘어나기를 기다린다.
             Instant after=before;
             for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);!after.isAfter(before) && System.nanoTime()-until<0;) {
                 Thread.sleep(200);
