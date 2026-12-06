@@ -34,7 +34,7 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
     static final Path root=directory();static Path directory(){try{return Files.createTempDirectory("conversion-private-");}catch(Exception e){throw new IllegalStateException(e);}}
     @DynamicPropertySource static void storage(DynamicPropertyRegistry p) { p.add("capstone.conversion.storage-root",root::toString);p.add("capstone.conversion.validator-jar",()->System.getProperty("capstone.test.validator-jar")); }
     @AfterAll static void deleteFiles() throws Exception { try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);} }
-    @TestConfiguration static class Fixture { @Bean Stub converter(ObjectMapper mapper){return new Stub(mapper);} }
+    @TestConfiguration static class Fixture { @Bean @org.springframework.context.annotation.Primary Stub converter(ObjectMapper mapper){return new Stub(mapper);} }
     static class Stub implements DocumentConverter {
         final ObjectMapper mapper;volatile boolean enabled=true;volatile String mode="normal";final List<JsonNode> requests=new CopyOnWriteArrayList<>();volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
         Stub(ObjectMapper mapper){this.mapper=mapper;}public String engineRevision(){return "synthetic-ocr-1";}public boolean configured(){return enabled;}
