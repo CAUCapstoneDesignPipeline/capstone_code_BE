@@ -268,6 +268,13 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
                         .andExpect(jsonPath("$.error.details.fields[0].reason").value("invalid"));
             }
         }
+        // 없는 key는 audience가 있어도 다른 요청과 같게 404다
+        for (String key : new String[] {"no_such_flag", "Bad-Key"}) {
+            for (String body : new String[] {"{\"enabled\":true,\"audience\":\"all\"}", "{\"enabled\":false,\"audience\":\"everyone\"}"}) {
+                call("PUT", "/api/developer/features/" + key, body, developer).andExpect(status().isNotFound())
+                        .andExpect(jsonPath("$.error.code").value("NOT_FOUND")).andExpect(jsonPath("$.error.message").value("없는 기능입니다."));
+            }
+        }
         // enabled가 틀리거나 다른 필드가 섞이면 지금처럼 enabled 오류다
         for (String body : new String[] {"{\"audience\":\"all\"}", "{\"enabled\":\"true\",\"audience\":\"all\"}",
                 "{\"enabled\":true,\"audience\":\"all\",\"extra\":1}"}) {

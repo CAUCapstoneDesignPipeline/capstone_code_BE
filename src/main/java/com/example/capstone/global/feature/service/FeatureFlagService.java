@@ -73,6 +73,14 @@ public class FeatureFlagService {
                 analogyEnabled(userId) ? Boolean.TRUE : null);
     }
 
+    /** 저장된 플래그가 아니면 {@link #change}와 같은 404다. */
+    @Transactional(readOnly = true)
+    public void requireFlag(String key) {
+        if (!flags.existsById(key)) {
+            throw missing();
+        }
+    }
+
     @Transactional(readOnly = true)
     public List<DeveloperFeatureResponse> list() {
         List<FeatureFlag> all = flags.findAllByOrderByKeyAsc();
@@ -88,11 +96,14 @@ public class FeatureFlagService {
      */
     @Transactional
     public DeveloperFeatureResponse change(UUID developer, String key, boolean enabled, String audience) {
-        FeatureFlag flag = flags.lockByKey(key)
-                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "없는 기능입니다."));
+        FeatureFlag flag = flags.lockByKey(key).orElseThrow(FeatureFlagService::missing);
         flag.change(enabled, audience, developer, Instant.now().truncatedTo(ChronoUnit.MICROS));
         flags.flush();
         return response(flag, users.findById(developer).orElse(null));
+    }
+
+    private static ApiException missing() {
+        return new ApiException(ErrorCode.NOT_FOUND, "없는 기능입니다.");
     }
 
     private static DeveloperFeatureResponse response(FeatureFlag flag, AppUser user) {

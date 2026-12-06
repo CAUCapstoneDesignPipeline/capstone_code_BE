@@ -47,7 +47,7 @@ public class DeveloperFeatureController {
             description = "모든 사용자에게 한꺼번에 적용되고 다음 요청부터 반영됩니다. 바꾼 계정과 시각을 기록합니다. "
                     + "개발자 계정이 아니면 403, enabled가 없거나 boolean이 아니면 400, 없는 key는 404입니다. "
                     + "analogy만 선택 필드 audience(all·developers)를 받습니다. 생략하면 저장된 값을 두고, enabled=false면 developers로 되돌립니다. "
-                    + "다른 key에 audience를 보내거나 허용 값이 아니면 400입니다.")
+                    + "audience를 analogy가 아닌 key에 보내거나 허용 값이 아니면 400이고, 없는 key는 audience가 있어도 404입니다.")
     @PutMapping("/api/developer/features/{key}")
     public ResponseEntity<DeveloperFeatureResponse> change(@AuthenticationPrincipal Jwt jwt, @PathVariable String key,
             @RequestBody(required = false) String body) {
@@ -74,12 +74,16 @@ public class DeveloperFeatureController {
         return value;
     }
 
-    /** 범위를 정하는 플래그(analogy)에만 audience를 받는다. 없으면 null(저장된 값을 둔다). */
-    private static String audience(String key, JsonNode value) {
+    /**
+     * 범위를 정하는 플래그(analogy)에만 audience를 받는다. 없으면 null(저장된 값을 둔다).
+     * 없는 key는 audience가 있어도 다른 요청과 같게 404다. 있는 다른 key에 보낸 audience만 400이다.
+     */
+    private String audience(String key, JsonNode value) {
         if (!value.has("audience")) {
             return null;
         }
         if (!FeatureFlag.scoped(key)) {
+            features.requireFlag(key);
             throw TextValidation.invalid("audience", "invalid", "이 기능에는 audience를 보낼 수 없습니다.");
         }
         JsonNode audience = value.path("audience");
