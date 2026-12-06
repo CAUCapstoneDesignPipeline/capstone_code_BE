@@ -463,6 +463,20 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("2".repeat(64)),jdbc.queryForList("select input_sha256 from analogy_memo where user_id=?",String.class,userId),"30일 넘게 쓰지 않은 행만 지운다");
     }
 
+    @Test void aNoteDeletedWhileItIsBeingSegmentedLeavesNothingBehind() throws Exception {
+        UUID gone=note("G",null,body("개요","독점","상한"));
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/analogy/paragraphs")) return;
+            try { call("DELETE","/api/notes/"+gone,null).andExpect(status().isNoContent()); }
+            catch(Exception e) { throw new IllegalStateException(e); }
+        };
+        assertTrue(worker.runOne());
+        assertEquals(1,count("/analogy/paragraphs"));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,gone));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph where note_id=?",Integer.class,gone));
+        assertFalse(worker.runOne());
+    }
+
     @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
         UUID shortNote=note("S",topic("네트워크"),"짧은 노트");
         UUID job=submit(shortNote);run(job);

@@ -91,9 +91,12 @@ public class NoteParagraphRepository {
     /**
      * 노트의 문단을 새 분할 결과로 바꾸고 색인 상태를 그 본문으로 맞춘다. rows는 id·ordinal·headingPath·positionKey·startOffset·endOffset·
      * startLine·endLine·body·textSha256과 선택 embedding(base64)을 가진 배열이다. 시도 횟수는 0으로 돌린다.
+     * 먼저 노트 행을 for key share로 잠가 같은 노트의 삭제(문단·색인으로 이어지는 cascade)와 엇갈려 교착이 나지 않게 하고,
+     * 노트가 이미 지워졌으면 아무것도 하지 않는다.
      */
     public void replace(UUID user,UUID note,int version,String bodySha256,String segment,String embedding,JsonNode rows) {
         var key=Map.of("user",user,"note",note);
+        if(db.one("select to_jsonb(n.id)::text from note n where n.user_id=:user and n.id=:note for key share",key)==null) return;
         db.write("delete from note_paragraph where user_id=:user and note_id=:note",key);
         db.write("""
           insert into note_paragraph(id,user_id,note_id,ordinal,heading_path,position_key,start_offset,end_offset,start_line,end_line,body,text_sha256,embedding)
