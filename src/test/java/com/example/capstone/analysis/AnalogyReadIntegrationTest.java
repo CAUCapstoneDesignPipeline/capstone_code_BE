@@ -390,6 +390,21 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         }
     }
 
+    @Test void 근거를_잃은_카드의_챗봇은_404이고_지운_노트의_문장을_AI에_보내지_않는다() throws Exception {
+        N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),t=newNote("다른 노트",null,S_BODY);
+        analyze(e.id(),List.of(card(e,s,"l1",IDEA+"지움",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
+                card(e,t,"l2",IDEA+"고침",DIFFERENCE,item(e,"버스",E1,t,"CPU",S1),item(e,"프레임 길이 상한",E2,t,"time quantum",S2))),null);
+        UUID deleted=cardById(e.id(),IDEA+"지움"),edited=cardById(e.id(),IDEA+"고침");
+        // 이해가 안 됨으로 답해 두면 근거를 잃어도 카드는 남는다(그래프에서 근거 소실로 보인다)
+        feedback(deleted,"confused");feedback(edited,"confused");
+        call("DELETE","/api/notes/"+s.id(),null).andExpect(status().isNoContent());
+        call("PUT","/api/notes/"+t.id(),mapper.writeValueAsString(Map.of("title",t.title(),"body","근거 문장이 모두 없는 본문이다.","version",0))).andExpect(status().isOk());
+        server.clearRequests();
+        for(UUID id:List.of(deleted,edited))
+            call("POST","/api/recommendations/"+id+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}").andExpect(status().isNotFound());
+        assertThrows(IllegalStateException.class,()->server.takeRequest(java.time.Duration.ofMillis(300)),"AI에 챗봇 요청을 보내지 않는다");
+    }
+
     @Test void 그래프_v2는_켜진_계정에_연결의_kind와_analogy를_주고_답_대기는_함께_센다() throws Exception {
         UUID net=topic("네트워크"),os=topic("운영체제"),db=topic("데이터베이스");
         N e=newNote("이더넷",net,E_BODY),s=newNote("CPU 스케줄링",os,S_BODY),c=newNote("인덱스",db,"B+트리 인덱스는 범위 검색이 빠르다.");

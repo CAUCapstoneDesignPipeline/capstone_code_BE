@@ -74,7 +74,8 @@ public class AnalogyRecommendationRepository {
     }
     /**
      * 챗봇 배경 자료: 카드 id(주장 id)의 공통 발상, 다른 점, 두 문단의 제목 경로, 두 노트의 지금 제목, 앞의 대응 항목 두 개(항목 이름과 양쪽 근거 문장).
-     * 노트가 지워졌어도 저장된 근거 문장은 준다. 없으면 null이다.
+     * 두 노트가 있고 근거가 살아 있는 카드만 준다. 한쪽 노트를 지웠거나 근거 문장이 지금 본문에 없으면 null이라(없는 추천과 같은 404),
+     * 지운 노트의 문장이 AI 요청에 실리지 않는다.
      */
     public JsonNode chatCard(UUID user,UUID id) {
         return db.one("with "+AnalogySql.MEMBERS+"""
@@ -82,6 +83,6 @@ public class AnalogyRecommendationRepository {
            'noteTitleA',coalesce(na.title,''),'noteTitleB',coalesce(nb.title,''),
            'items',coalesce((select jsonb_agg(jsonb_build_object('itemA',i.a_item,'itemB',i.b_item,'quoteA',i.a_quote,'quoteB',i.b_quote) order by i.ordinal)
              from analysis_analogy_item i where i.result_id=r.id and i.ordinal<2),'[]'::jsonb))::text
-          from a_members r"""+AnalogySql.NOTE_JOINS+" where r.claim_id=:id",Map.of("user",user,"id",id));
+          from a_members r"""+AnalogySql.NOTE_JOINS+" where r.claim_id=:id and na.id is not null and nb.id is not null and r.intact",Map.of("user",user,"id",id));
     }
 }
