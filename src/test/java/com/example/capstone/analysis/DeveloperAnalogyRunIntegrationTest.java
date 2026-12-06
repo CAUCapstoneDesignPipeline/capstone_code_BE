@@ -107,6 +107,26 @@ class DeveloperAnalogyRunIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 대기와_실행_중인_실행은_시각이_없어도_이유_없이_수와_durationMs가_0이다() throws Exception {
+        UUID queued = job(note("대기-" + UUID.randomUUID(), null, A_BODY), false);
+        jdbc.update("insert into analysis_analogy_run(job_id,user_id,status) values (?,?,'queued')", queued, userId);
+        UUID running = job(note("실행 중-" + UUID.randomUUID(), null, A_BODY), false);
+        jdbc.update("""
+            insert into analysis_analogy_run(job_id,user_id,status,started_at,lease_token,lease_until)
+            values (?,?,'running',now()-interval '3 seconds',gen_random_uuid(),now()+interval '60 seconds')
+            """, running, userId);
+        String zero = "\"queries\":0,\"candidates\":0,\"attempts\":0,\"cards\":0,\"durationMs\":0,\"feedback\":{\"understood\":0,\"known\":0,\"confused\":0}}";
+        assertEquals("{\"status\":\"queued\",\"reason\":null," + zero, analogy(queued));
+        assertEquals("{\"status\":\"running\",\"reason\":null," + zero, analogy(running));
+        // 과거 기록의 YIELDED는 그대로 읽힌다.
+        UUID yielded = job(note("양보-" + UUID.randomUUID(), null, A_BODY), false);
+        run(yielded, "partial", "YIELDED", 3, 40, 1, 0, null, null);
+        assertEquals("YIELDED", json(call("GET", LIST + "/" + yielded, null, developer)).path("analogy").path("reason").asString());
+        // 초기화 시험이 표 전체가 비는지 보므로 넣은 행을 지운다.
+        jdbc.update("delete from analysis_analogy_run where job_id in (?,?,?)", queued, running, yielded);
+    }
+
+    @Test
     void 집계는_비슷한_개념_결과와_피드백을_세지_않고_실행_기록이_따로_센다() throws Exception {
         UUID a = note("A-" + UUID.randomUUID(), null, A_BODY);
         UUID b = note("B-" + UUID.randomUUID(), null, B_BODY);
