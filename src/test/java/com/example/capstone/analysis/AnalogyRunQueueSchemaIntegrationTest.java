@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * V27(추천 실행의 대기·실행 중 상태, #233). 기존 끝난 행이 새 제약을 모두 통과하고,
+ * V28(추천 실행의 대기·실행 중 상태, #233). 기존 끝난 행이 새 제약을 모두 통과하고,
  * 대기·실행 중·끝난 상태별 시각·이유·살아 있다는 표시 제약과 인덱스가 계약대로인지 본다.
  */
 @Testcontainers
@@ -36,9 +36,9 @@ class AnalogyRunQueueSchemaIntegrationTest {
     }
 
     @Test
-    void 끝난_행이_든_V26_DB에_V27을_더해도_기존_행이_그대로고_예전_코드의_쓰기가_된다() throws Exception {
+    void 끝난_행이_든_V27_DB에_V28을_더해도_기존_행이_그대로고_예전_코드의_쓰기가_된다() throws Exception {
         open("upgrade");
-        migrate("26");
+        migrate("27");
         UUID user = insert("insert into app_user(email, display_name) values ('dev@example.com', '사용자') returning id");
         UUID note = insert("insert into note(user_id, title, body) values (?, '이더넷', '본문') returning id", user);
         String[][] oldRows = {{"completed", null}, {"partial", "TIMEOUT"}, {"skipped", "YIELDED"}, {"failed", "INTERNAL"}, {"partial", "SUPERSEDED"}};
@@ -54,7 +54,7 @@ class AnalogyRunQueueSchemaIntegrationTest {
 
         migrate(null);
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("27");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("28");
         assertThat(query("select (to_jsonb(r) - 'queued_at' - 'lease_token' - 'lease_until' - 'requeues')::text from analysis_analogy_run r order by job_id"))
                 .isEqualTo(before);
         assertThat(query("select count(*) from analysis_analogy_run where queued_at = started_at and lease_token is null and lease_until is null and requeues = 0"))
