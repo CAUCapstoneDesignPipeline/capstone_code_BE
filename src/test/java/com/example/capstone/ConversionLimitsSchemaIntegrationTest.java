@@ -141,6 +141,33 @@ class ConversionLimitsSchemaIntegrationTest {
         assertThat(query("select count(*) from conversion_spend")).containsExactly("1");
     }
 
+    /** 쪽을 잡아 둔 필기 작업에는 세는 달이 있어야 한다(#238 B3). 달이 비면 정산이 사용량 줄을 찾지 못해 잡아 둔 쪽이 풀리지 않는다. */
+    @Test
+    void 쪽을_잡아_둔_작업에는_세는_달이_있어야_한다() throws Exception {
+        open("reserved_period");
+        migrate("27");
+        UUID user = insert("insert into app_user(email, display_name) values ('c@example.com', '사용자') returning id");
+        UUID file = UUID.randomUUID();
+        execute("insert into source_file(id, user_id, object_key, media_type, content_sha256, byte_size, page_count) "
+                + "values (?, ?, gen_random_uuid(), 'application/pdf', ?, 10, 3)", file, user, HASH);
+        String job = "insert into conversion_job(id, user_id, file_id, idempotency_key, status, engine_revision, handwritten, usage_period, reserved_pages) "
+                + "values (gen_random_uuid(), ?, ?, ?, 'queued', 'e', ?, ?::date, ?)";
+        // 덧붙이기 전의 행: 글자 층 작업과 달이 있는 필기 작업
+        execute(job, user, file, "before-text", false, null, 0);
+        execute("update conversion_job set status='succeeded' where idempotency_key='before-text'");
+        execute(job, user, file, "before-handwriting", true, "2026-12-01", 3);
+
+        migrate(null);
+
+        assertThat(query("select idempotency_key||':'||reserved_pages from conversion_job order by idempotency_key"))
+                .containsExactly("before-handwriting:3", "before-text:0");
+        execute("update conversion_job set status='failed' where idempotency_key='before-handwriting'");
+        rejects("23514", job, user, file, "no-period", true, null, 1);
+        execute(job, user, file, "released", true, null, 0);
+        rejects("23514", "update conversion_job set reserved_pages=2, usage_period=null where idempotency_key='before-handwriting'");
+        execute("update conversion_job set reserved_pages=0, usage_period=null where idempotency_key='before-handwriting'");
+    }
+
     private void open(String database) throws SQLException {
         try (Connection admin = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
             admin.createStatement().execute("create database " + database);
