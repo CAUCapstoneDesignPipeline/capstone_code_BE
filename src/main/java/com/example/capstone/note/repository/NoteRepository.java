@@ -47,6 +47,8 @@ public interface NoteRepository extends JpaRepository<Note,UUID> {
     List<Note> findByUserIdAndExampleSetIsNotNullOrderByCreatedAtAscIdAsc(UUID userId);
     Optional<Note> findByIdAndUserId(UUID id,UUID userId);
     boolean existsByIdAndUserId(UUID id,UUID userId);
+    /** ids 가운데 이 사용자의 노트 수. 일괄 접수가 모두 내 노트인지 볼 때 쓴다. */
+    long countByUserIdAndIdIn(UUID userId,java.util.Collection<UUID> ids);
     @Query("""
             select count(n) > 0 from Note n where n.userId = :userId and n.id <> :except
             and n.title = :title and (n.topicId = :topicId or (:topicId is null and n.topicId is null))
