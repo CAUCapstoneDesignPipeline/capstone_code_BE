@@ -253,7 +253,8 @@ public class AnalogyFlow {
             queries=own.size();candidates=total;
             // 후보가 너무 많으면 순위 계산이 worker를 오래 붙잡는다. 가상 대응을 부르기 전에 흐름만 멈춘다.
             if(total>properties.candidates()) { stopped("INPUT_LIMIT");return; }
-            if(hypotheses==null) hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
+            // 임베딩 도중 문단이 다시 나뉘어 질의 문단이 달라졌으면 가상 대응을 지금 질의 기준으로 다시 받는다.
+            if(hypotheses==null || !own.stream().map(Para::id).toList().equals(outline.stream().map(Para::id).toList())) hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
             embedHypotheses(hypotheses);
             // 가상 대응이 failed인 문단도 질의다. 가상 대응 글이 없으므로 기준 순위만 쓴다(계약 4단계).
             List<List<AnalogyRanking.Scored>> tops=rank(own,hypotheses,notes);
@@ -289,8 +290,11 @@ public class AnalogyFlow {
             int fresh=0,at=0;
             while(at<todo.size() && fresh<slots && attempts.get()<ATTEMPTS) {
                 var wave=new ArrayList<Draft>();var keys=new HashSet<String>();int room=Math.min(CONCURRENT_ATTEMPTS,ATTEMPTS-attempts.get()),needed=0;
+                RuntimeException broken=null;
                 for(;at<todo.size() && needed<room;at++) {
-                    Draft draft=draft(todo.get(at));
+                    Draft draft;
+                    // 준비(노트·보관 결과 읽기)가 실패하면 거기서 묶음을 끊는다. 앞 순위 pick은 그대로 돌려 카드를 남기고, 빈자리가 차지 않았고 앞선 실패가 없으면 그 뒤에 던진다.
+                    try { draft=draft(todo.get(at)); } catch(RuntimeException failure) { broken=failure;break; }
                     if(draft==null) continue;        // 그 사이 바뀐 노트
                     if(!keys.add(draft.key())) break;
                     wave.add(draft);
@@ -310,6 +314,7 @@ public class AnalogyFlow {
                         if(prior.get(pair(wave.get(i).pick()))!=AnalogyResultRepository.Prior.OPEN) fresh++;
                     }
                 }
+                if(broken!=null && fresh<slots) throw broken;
             }
         }
         /** 노트의 최상위 주제 이름과 견줄 후보 노트. */
