@@ -73,6 +73,17 @@ public class PrivateSourceStorage implements SourceStorage {
             byte[] bytes=in.readNBytes(MAX_BYTES+1);if(bytes.length!=size || !HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(hash))throw unavailable();return bytes;
         } catch(Exception invalid) { throw unavailable(); }
     }
+    @Override public InputStream open(UUID key,String hash,long size) {
+        java.nio.channels.FileChannel channel=null;
+        try {
+            channel=java.nio.channels.FileChannel.open(path(key),StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS);
+            if(channel.size()!=size || size>MAX_BYTES)throw unavailable();
+            var digest=MessageDigest.getInstance("SHA-256");var buffer=java.nio.ByteBuffer.allocate(64*1024);long total=0;int n;
+            while((n=channel.read(buffer))!=-1) { total+=n;if(total>size)throw unavailable();buffer.flip();digest.update(buffer);buffer.clear(); }
+            if(total!=size || !HexFormat.of().formatHex(digest.digest()).equals(hash))throw unavailable();
+            channel.position(0);return java.nio.channels.Channels.newInputStream(channel);
+        } catch(Exception invalid) { if(channel!=null)try { channel.close(); } catch(Exception ignored) { } throw unavailable(); }
+    }
     public boolean delete(UUID key) { try { Files.deleteIfExists(root().resolve(key.toString()));return true; } catch(Exception failure) { return false; } }
     public void discard(Stored file) { delete(file.key()); }
     public List<Path> abandonedCandidates() {

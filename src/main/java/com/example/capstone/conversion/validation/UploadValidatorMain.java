@@ -24,8 +24,9 @@ public final class UploadValidatorMain {
     private static final int CHECK_DPI=300;
     /**
      * 쪽을 그려 보는 해상도. 그리는 목적은 글꼴·이미지·내용 stream을 실제로 풀어 보아 깨진 파일이나 파서 오류를 거르는 것이고,
-     * 쪽 크기 판정은 {@link #CHECK_DPI} 기준의 box 검사가 맡는다. 300DPI로 그리면 큰 쪽(24MP급)이 -Xmx256m에서 힙 부족으로 죽어
-     * 60쪽·30MiB 파일을 받을 수 없어 72DPI로 낮췄다.
+     * 쪽 크기 판정은 {@link #CHECK_DPI} 기준의 box 검사가 맡는다. 운영과 같은 컨테이너 조건(eclipse-temurin:21-jre-jammy, 메모리 1100m,
+     * CPU 1.25개라 JVM이 SerialGC를 고른다)에서 300DPI로 그리면 960×1440pt(300DPI로 24MP) 쪽 60장짜리 PDF가 -Xmx256m 힙 부족으로 죽었다.
+     * 72DPI에서는 같은 파일이 통과해 72DPI로 낮췄다.
      */
     private static final int RENDER_DPI=72;
     private static final Set<String> FORBIDDEN=Set.of("JS","JavaScript","AA","OpenAction","EmbeddedFiles","EF","AF","AcroForm","URI","Launch","GoToR","GoToE","SubmitForm","ImportData","RichMedia","XFA");
@@ -88,8 +89,11 @@ public final class UploadValidatorMain {
                 scanInline(new PDFStreamParser(page));
                 // 실제 stream/font/image 디코드. 페이지 하나씩 해제하여 합계 raster 누적을 피한다.
                 // 낮은 해상도로 그려도 받아들이는 쪽의 크기는 넓어지지 않는다.
-                // - 그리는 캔버스의 크기는 내용이 아니라 CropBox(MediaBox로 잘림)와 회전으로 정해진다. 위 box()가 두 box를 300DPI×UserUnit으로
-                //   이미 25MP 이하로 확인했으므로, box를 작게 선언하고 내용을 크게 그리는 파일은 캔버스 밖이 잘려 메모리가 늘지 않는다.
+                // - 쪽을 그리는 캔버스의 크기는 내용이 아니라 CropBox(MediaBox로 잘림)와 회전으로 정해지고, 위 box()가 두 box를 300DPI×UserUnit으로
+                //   이미 25MP 이하로 확인했다. 다만 그리는 도중의 중간 이미지(예: 패턴 색으로 칠하는 stencil 이미지)는 캔버스가 아니라 그 내용의
+                //   변환 행렬(CTM) 크기대로 만들어질 수 있어, box를 작게 선언하고 내용을 크게 그리면 캔버스보다 큰 이미지가 생길 수 있다.
+                //   이것은 300DPI로 그리던 때도 같았고, 해상도를 낮추면 같은 내용의 중간 이미지는 (72/300)^2배로 작아지므로 이번 변경으로 넓어지지 않는다.
+                //   이런 파일의 상한은 자식 JVM의 -Xmx256m과 -XX:+ExitOnOutOfMemoryError(종료 코드 3, 413)가 맡는다.
                 // - 이미지 XObject와 inline 이미지는 원래 크기로 풀린다(PDFRenderer의 subsampling은 기본값 false 그대로 둔다).
                 //   그 크기는 walk()와 scanInline()이 선언된 Width·Height로 25MP 이하인지 따로 본다.
                 // - 300DPI일 때 아래 raster 검사는 box() 검사와 같은 값을 다시 보는 것이었다. 72DPI의 raster는 그보다 (300/72)^2배 작으므로

@@ -36,8 +36,9 @@ public class ConversionService {
         JsonNode f=db.file(user,file,locked);if(f==null || !f.path("deleted_at").isNull() || (!Instant.parse(f.path("expires_at").asString()).isAfter(Instant.now()) && !db.retained(user,file)))throw missing();return f;
     }
     private JsonNode ownedJob(UUID user,UUID job,boolean locked) { JsonNode j=db.job(user,job,locked);if(j==null)throw missing();return j; }
-    public record Download(byte[] bytes,String media,String hash) { }
-    @Transactional(readOnly=true) public Download download(UUID user,UUID file) { var f=source(user,file,false);return new Download(storage.read(id(f,"object_key"),f.path("content_sha256").asString(),f.path("byte_size").asLong()),f.path("media_type").asString(),f.path("content_sha256").asString()); }
+    /** 원본 내려받기. 내용은 확인을 마친 스트림으로 넘겨 30MiB 파일을 힙에 올리지 않는다. 받는 쪽이 닫는다. */
+    public record Download(java.io.InputStream content,long size,String media,String hash) { }
+    @Transactional(readOnly=true) public Download download(UUID user,UUID file) { var f=source(user,file,false);long size=f.path("byte_size").asLong();return new Download(storage.open(id(f,"object_key"),f.path("content_sha256").asString(),size),size,f.path("media_type").asString(),f.path("content_sha256").asString()); }
     @Transactional public void deleteSource(UUID user,UUID file) { lock(user);var row=db.file(user,file,true);if(row==null)throw missing();db.tombstone(user,file); }
     @Transactional public void expireSourceIfEligible(UUID user,UUID file) {
         lock(user);var row=db.file(user,file,true);
