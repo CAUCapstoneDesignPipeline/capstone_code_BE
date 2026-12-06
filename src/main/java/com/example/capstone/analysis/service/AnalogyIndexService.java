@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -45,6 +47,7 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  */
 @Service
 public class AnalogyIndexService {
+    private static final Logger log=LoggerFactory.getLogger(AnalogyIndexService.class);
     /** 분석 작업의 context에 넣는 값과 같다. */
     public static final String PIPELINE_VERSION="ai-integration-2026-10-30-adopted.1";
     public static final int DIMENSIONS=1024;
@@ -154,6 +157,11 @@ public class AnalogyIndexService {
      * 일을 했으면 true다. 실패는 그 노트의 시도 횟수로만 남고 indexAttempts번 연속 실패한 노트는 본문이 바뀔 때까지 다시 고르지 않는다.
      */
     public boolean runIdle() {
+        // worker의 스케줄러로 예외가 나가면 매초 같은 스택이 찍힌다. 여기서 잡고 종류만 남긴다.
+        try { return idle(); }
+        catch(RuntimeException failure) { log.warn("비슷한 개념 추천 색인 채우기가 실패했다: {}",failure.getClass().getName());return false; }
+    }
+    private boolean idle() {
         if(!client.configured()) return false;
         FeatureFlag flag=read(()->flags.findById(FeatureFlag.ANALOGY).orElse(null));
         if(flag==null || !flag.isEnabled()) return false;

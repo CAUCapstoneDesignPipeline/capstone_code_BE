@@ -5,6 +5,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -16,6 +18,7 @@ import com.example.capstone.analysis.service.AnalogyIndexService;
 
 @Component
 public class AnalysisWorker {
+    private static final Logger log=LoggerFactory.getLogger(AnalysisWorker.class);
     private final AnalysisWorkService work;
     private final AiActivationService activation;
     private final ObjectProvider<AnalysisPipeline> pipeline;
@@ -76,7 +79,10 @@ public class AnalysisWorker {
     /** 카드 저장이 실패하면 그 트랜잭션은 기존 결과까지 되돌아갔으므로 카드 없이 다시 게시한다. 게시한 카드 수 또는 AnalogyFlow의 NOT_PUBLISHED·CARDS_FAILED. */
     private int complete(AnalysisPipeline.Work claimed,AnalysisPipeline.PipelineOutput output,AnalogyFlow.Outcome analogy) {
         try { return work.complete(claimed,output,analogy.cards())?analogy.cards().size():AnalogyFlow.NOT_PUBLISHED; }
-        catch(AnalysisWorkService.AnalogyPublishException failed) { return work.complete(claimed,output,java.util.List.of())?AnalogyFlow.CARDS_FAILED:AnalogyFlow.NOT_PUBLISHED; }
+        catch(AnalysisWorkService.AnalogyPublishException failed) {
+            log.warn("비슷한 개념 카드를 저장하지 못해 카드 없이 게시한다: {} job={}",failed.getCause()==null?failed.getClass().getName():failed.getCause().getClass().getName(),claimed.id());
+            return work.complete(claimed,output,java.util.List.of())?AnalogyFlow.CARDS_FAILED:AnalogyFlow.NOT_PUBLISHED;
+        }
     }
     @PreDestroy void close() { closing.set(true);heartbeats.shutdownNow(); }
 }

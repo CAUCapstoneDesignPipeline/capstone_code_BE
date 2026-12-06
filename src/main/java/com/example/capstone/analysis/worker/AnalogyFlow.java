@@ -100,7 +100,7 @@ public class AnalogyFlow {
     /** 이 사용자에게 꺼져 있으면 null이다(플래그 조회 하나, AI 호출·쓰기 없음). 켜져 있으면 끝난 모양을 돌려주고 예외를 던지지 않는다. */
     public Outcome run(Work job) {
         try { if(!features.analogyEnabled(job.userId())) return null; }
-        catch(RuntimeException unknown) { return null; }
+        catch(RuntimeException unknown) { log.warn("비슷한 개념 추천 플래그를 읽지 못해 흐름을 건너뛰었다: {} job={}",unknown.getClass().getName(),job.id());return null; }
         var run=new Run(job);
         run.execute();
         return run.outcome();
@@ -120,7 +120,10 @@ public class AnalogyFlow {
             final String s=status,r=reason;final int c=cards;
             transaction.executeWithoutResult(tx->runs.record(job.id(),job.userId(),s,r,outcome.queries(),outcome.candidates(),outcome.attempts(),c,
                     outcome.inputTokens(),outcome.outputTokens(),outcome.started(),finished));
-        } catch(RuntimeException ignored) { /* 기록 실패는 작업 결과와 무관하다. */ }
+        } catch(RuntimeException failure) {
+            // 기록 실패는 작업 결과와 무관하다. 내용은 남기지 않고 종류만 남긴다.
+            log.warn("비슷한 개념 추천 실행 기록을 남기지 못했다: {} job={}",failure.getClass().getName(),job.id());
+        }
     }
 
     private record Para(UUID id,UUID noteId,int ordinal,List<String> headingPath,String text,String textSha256,String positionKey,
@@ -170,7 +173,11 @@ public class AnalogyFlow {
             catch(AnalysisWorkService.LeaseLostException lost) { stopped(AnalogyStop.SUPERSEDED); }
             // 흐름 시간이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
             catch(AiCallException failure) { stopped(failure.retryable() && exhausted()?"TIMEOUT":failure.reason().name()); }
-            catch(RuntimeException failure) { stopped("INTERNAL"); }
+            catch(RuntimeException failure) {
+                // 노트·문단 글이나 AI 요청·응답이 메시지에 섞일 수 있어 예외의 종류만 남긴다.
+                log.warn("비슷한 개념 추천 흐름이 내부 오류로 멈췄다: {} job={}",failure.getClass().getName(),job.id());
+                stopped("INTERNAL");
+            }
         }
         /**
          * 흐름의 시간이 다 된 것·양보·대체는 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는 그때까지 카드가 있으면 partial,

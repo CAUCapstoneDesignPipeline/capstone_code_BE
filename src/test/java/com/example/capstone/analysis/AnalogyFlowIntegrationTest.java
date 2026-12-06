@@ -222,13 +222,17 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
     }
 
-    @Test void cardStorageFailureRollsBackOnlyTheCardsAndPublishesTheExistingResults() throws Exception {
+    @Test @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void cardStorageFailureRollsBackOnlyTheCardsAndPublishesTheExistingResults(org.springframework.boot.test.system.CapturedOutput output) throws Exception {
         note("B",topic("운영체제"),body("B>C","독점","상한"));drainIdle();
         UUID a=note("A",topic("네트워크"),body("A>B","독점","상한"));
         doThrow(new IllegalStateException("card storage down")).when(analogyResults).publish(any(),any());
         UUID job=submit(a);run(job);
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,job));
         assertEquals(List.of("failed","INTERNAL","0"),run(job,"status","reason","cards"));
+        // 로그에는 예외 종류와 작업 id만 남고 예외 메시지(본문·요청이 섞일 수 있다)는 남지 않는다.
+        assertTrue(output.getOut().contains("java.lang.IllegalStateException job="+job),"카드 저장 실패의 종류와 작업 id를 남긴다");
+        assertFalse(output.getOut().contains("card storage down"));
         // 저장소의 SQL이 실패해 Hibernate가 트랜잭션을 rollback-only로 표시해도 기존 결과는 게시된다.
         org.mockito.Mockito.reset(analogyResults);
         doAnswer(invocation->{ entityManager.createNativeQuery("insert into analysis_analogy_run(job_id) values(null)").executeUpdate();return null; }).when(analogyResults).publish(any(),any());
