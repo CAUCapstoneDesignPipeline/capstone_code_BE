@@ -181,24 +181,52 @@ public final class ReminderText {
     public record Span(int start, int end) {
     }
 
-    /** criteria._BOLD. 파이썬의 \S는 str.isspace()가 아닌 글자이고 . 은 \n만 빼므로 UNIX_LINES다. */
-    private static final Pattern BOLD;
-
-    static {
-        String nonSpace = "[^\\x{9}-\\x{D}\\x{1C}-\\x{20}\\x{85}\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]";
-        BOLD = Pattern.compile("\\*\\*(?=" + nonSpace + ")(.+?)(?<=" + nonSpace + ")\\*\\*|__(?=" + nonSpace + ")(.+?)(?<=" + nonSpace + ")__",
-                Pattern.UNIX_LINES);
-    }
-
-    /** criteria.bold_spans: 굵은 글씨(**...**, __...__) 안쪽 구간을 앞에서부터. 줄을 넘지 않는다. */
+    /**
+     * criteria.bold_spans: 굵은 글씨(**...**, __...__) 안쪽 구간을 앞에서부터. 줄을 넘지 않는다.
+     * <p>
+     * 파이썬의 {@code \*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__}(finditer)와 같은 구간을 정규식 없이 한 번 훑어 찾는다. 정규식은 닫히지
+     * 않는 ** 가 긴 한 줄에 이어지면 여는 곳마다 줄 끝까지 다시 읽어 줄 길이의 제곱으로 느려진다. 여는 곳 p(** 와 그 뒤의 공백이 아닌 글자)에서
+     * 정규식이 고르는 닫는 곳은 p+3부터 같은 줄에서 처음 나오는, 앞 글자가 공백이 아닌 ** 이므로 그 위치를 뒤에서부터 한 번 계산해 둔다.
+     * 짝이 없으면 다음 글자에서, 찾으면 닫는 ** 뒤에서 다시 찾는다. ** 와 __ 는 여는 글자가 달라 한 자리에서 둘 다 시도될 일이 없다.
+     * 공백은 모두 BMP 글자이고 * 와 _ 는 대리 쌍의 가운데에 올 수 없어 UTF-16 단위로 봐도 파이썬과 같다.
+     */
     public static List<Span> boldSpans(CharSequence body) {
+        int[] star = closers(body, '*');
+        int[] under = closers(body, '_');
         List<Span> out = new ArrayList<>();
-        Matcher m = BOLD.matcher(body);
-        while (m.find()) {
-            int group = m.start(1) >= 0 ? 1 : 2;
-            out.add(new Span(m.start(group), m.end(group)));
+        int n = body.length();
+        int p = 0;
+        while (p + 2 < n) {
+            char c = body.charAt(p);
+            if ((c == '*' || c == '_') && body.charAt(p + 1) == c && !isSpace(body.charAt(p + 2))) {
+                int end = (c == '*' ? star : under)[p + 3];
+                if (end >= 0) {
+                    out.add(new Span(p + 2, end));
+                    p = end + 2;
+                    continue;
+                }
+            }
+            p++;
         }
         return out;
+    }
+
+    /** i마다 i부터 줄바꿈을 넘지 않고 처음 나오는 닫는 표시(앞 글자가 공백이 아닌 mark 두 개)의 위치. 없으면 -1. 길이는 본문 길이 + 1이다. */
+    private static int[] closers(CharSequence body, char mark) {
+        int n = body.length();
+        int[] next = new int[n + 1];
+        next[n] = -1;
+        for (int i = n - 1; i >= 0; i--) {
+            char c = body.charAt(i);
+            if (c == mark && i >= 1 && i + 1 < n && body.charAt(i + 1) == mark && !isSpace(body.charAt(i - 1))) {
+                next[i] = i;
+            } else if (c == '\n') {
+                next[i] = -1;
+            } else {
+                next[i] = next[i + 1];
+            }
+        }
+        return next;
     }
 
     /**

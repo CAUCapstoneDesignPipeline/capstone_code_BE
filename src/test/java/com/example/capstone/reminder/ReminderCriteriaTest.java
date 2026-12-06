@@ -369,6 +369,45 @@ class ReminderCriteriaTest {
         assertEquals(List.of("세마포어 변수", "뮤텍스 잠금"), keys(bold.marks(whole, List.of(o, whole), Set.of())));
     }
 
+    @Test void 굵은_글씨_훑기는_파이썬_정규식과_짧은_글자열_모두에서_같은_구간을_낸다() {
+        // criteria._BOLD를 그대로 옮긴 정규식(\S는 str.isspace()가 아닌 글자, . 은 \n만 뺀다)과 견준다. 대리 쌍의 두 반쪽을 따로 넣어 짝 없는 것도 보고,
+        // 닫은 뒤 바로 다시 여는 경우("**a***b**")까지 들도록 대리 쌍을 뺀 글자로는 아홉 글자까지 본다
+        String nonSpace = "[^\\x{9}-\\x{D}\\x{1C}-\\x{20}\\x{85}\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]";
+        java.util.regex.Pattern regex = java.util.regex.Pattern.compile("\\*\\*(?=" + nonSpace + ")(.+?)(?<=" + nonSpace + ")\\*\\*|__(?=" + nonSpace
+                + ")(.+?)(?<=" + nonSpace + ")__", java.util.regex.Pattern.UNIX_LINES);
+        sameBoldSpans(regex, new char[] {'*', '_', ' ', '\n', 'a', '\uD83D', '\uDE00'}, 7);
+        sameBoldSpans(regex, new char[] {'*', '_', ' ', '\n', 'a'}, 9);
+    }
+
+    private static void sameBoldSpans(java.util.regex.Pattern regex, char[] alphabet, int maxLength) {
+        for (int length = 0; length <= maxLength; length++) {
+            int total = (int) Math.pow(alphabet.length, length);
+            for (int code = 0; code < total; code++) {
+                StringBuilder text = new StringBuilder();
+                for (int i = 0, rest = code; i < length; i++, rest /= alphabet.length) {
+                    text.append(alphabet[rest % alphabet.length]);
+                }
+                List<ReminderText.Span> expected = new ArrayList<>();
+                java.util.regex.Matcher m = regex.matcher(text);
+                while (m.find()) {
+                    int group = m.start(1) >= 0 ? 1 : 2;
+                    expected.add(new ReminderText.Span(m.start(group), m.end(group)));
+                }
+                assertEquals(expected, ReminderText.boldSpans(text), text.toString());
+            }
+        }
+    }
+
+    @Test void 닫히지_않는_굵은_글씨가_이어진_긴_한_줄도_빨리_훑는다() {
+        // 정규식으로는 여는 ** 마다 줄 끝까지 다시 읽어 줄 길이의 제곱으로 느려졌다
+        String line = "**a ".repeat(5_000);
+        assertEquals(20_000, line.length());
+        long started = System.nanoTime();
+        assertEquals(List.of(), ReminderText.boldSpans(line));
+        assertEquals(List.of(new ReminderText.Span(line.length() + 3, line.length() + 4)), ReminderText.boldSpans(line + "\n**b**"));
+        assertTrue(System.nanoTime() - started < java.time.Duration.ofMillis(100).toNanos(), "20,000자 한 줄을 0.1초 안에 훑어야 함");
+    }
+
     // ---- 서버의 입력 ----
 
     @Test void 예전_노트의_문장이_지금_본문에_없으면_다음_순위의_노트를_쓴다() {

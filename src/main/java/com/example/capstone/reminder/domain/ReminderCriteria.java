@@ -196,7 +196,7 @@ public final class ReminderCriteria {
             int[] prefix = NO_PREFIX;
             if (!config.rankCurrent().isEmpty()) {
                 if (current == null) {
-                    current = new Current(note, budget);
+                    current = new Current(note);
                 }
                 prefix = rankPrefix(current.view(concept));
             }
@@ -257,11 +257,11 @@ public final class ReminderCriteria {
         private final Index index;
         private final List<ReminderText.Span> bold;
 
-        Current(Note note, Budget budget) {
+        Current(Note note) {
             this.note = note;
             this.title = ReminderKeyword.normalize(note.title());
             this.index = new Index(note.body());
-            this.bold = ReminderText.boldSpans(budget.watch(note.body()));
+            this.bold = ReminderText.boldSpans(note.body());
         }
 
         /** 제목은 token 방식, 제목줄과 굵은 글씨는 언급의 시작이 든 문장과 언급 전체가 든 구간으로 본다(파이썬 글자 경계에 맞춘다). */
