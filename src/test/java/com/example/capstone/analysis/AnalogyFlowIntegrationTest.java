@@ -451,6 +451,18 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,mine));
     }
 
+    @Test void idleTimeDeletesMemosUnusedForLongOnlyWhileTheFeatureIsOn() throws Exception {
+        UUID a=note("A",null,"짧은 메모");
+        String insert="insert into analogy_memo(user_id,note_id,stage,input_sha256,value,used_at) values (?,?,'ranking',?,'{}'::jsonb,now()-cast(? as interval))";
+        jdbc.update(insert,userId,a,"1".repeat(64),"40 days");jdbc.update(insert,userId,a,"2".repeat(64),"1 day");
+        flag(false,"developers");
+        assertFalse(worker.runOne());
+        assertEquals(2,count("analogy_memo",userId),"꺼져 있으면 지우지 않는다");
+        flag(true,"all");
+        drainIdle();
+        assertEquals(List.of("2".repeat(64)),jdbc.queryForList("select input_sha256 from analogy_memo where user_id=?",String.class,userId),"30일 넘게 쓰지 않은 행만 지운다");
+    }
+
     @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
         UUID shortNote=note("S",topic("네트워크"),"짧은 노트");
         UUID job=submit(shortNote);run(job);

@@ -32,6 +32,7 @@ import com.example.capstone.analysis.client.AiResponseValidator;
 import com.example.capstone.analysis.client.AnalogyText;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.config.AnalogyProperties;
+import com.example.capstone.analysis.repository.AnalogyMemoRepository;
 import com.example.capstone.analysis.repository.AnalogyRunRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository;
 import com.example.capstone.auth.config.DeveloperProperties;
@@ -52,9 +53,12 @@ public class AnalogyIndexService {
     public static final String PIPELINE_VERSION="ai-integration-2026-10-30-adopted.1";
     public static final int DIMENSIONS=1024;
     static final int EMBEDDING_ITEMS=32,IDLE_CANDIDATES=20;
+    /** 한가할 때 한 번에 지우는 단계 결과 보관 행 수. */
+    static final int MEMO_TIDY=500;
     static final Duration CALL_LIMIT=Duration.ofSeconds(130);
     private final AnalogyProperties properties;
     private final NoteParagraphRepository paragraphs;
+    private final AnalogyMemoRepository memos;
     private final AnalogyRunRepository runs;
     private final AiHttpClient client;
     private final AiPipelineConfiguration configuration;
@@ -72,10 +76,10 @@ public class AnalogyIndexService {
     /** 임베딩할 글. id는 응답의 itemId와 짝을 짓는 값이다. */
     public record Text(String id,String text) { }
 
-    public AnalogyIndexService(AnalogyProperties properties,NoteParagraphRepository paragraphs,AnalogyRunRepository runs,AiHttpClient client,
+    public AnalogyIndexService(AnalogyProperties properties,NoteParagraphRepository paragraphs,AnalogyMemoRepository memos,AnalogyRunRepository runs,AiHttpClient client,
             AiPipelineConfiguration configuration,FeatureFlagRepository flags,FeatureFlagService features,DeveloperProperties developers,
             ObjectMapper mapper,TransactionTemplate transaction) {
-        this.properties=properties;this.paragraphs=paragraphs;this.runs=runs;this.client=client;this.configuration=configuration;
+        this.properties=properties;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;this.client=client;this.configuration=configuration;
         this.flags=flags;this.features=features;this.developers=developers;this.mapper=mapper;this.transaction=transaction;
     }
 
@@ -158,7 +162,7 @@ public class AnalogyIndexService {
     /**
      * 한가할 때 채우기. 켜진 계정의 노트 가운데 색인이 없거나 낡은 것을 최근에 고친 것부터 골라 AI 호출 하나(분할 또는 임베딩 묶음 하나)만 한다.
      * 한 사용자가 대기열 앞을 차지하지 않게 사용자를 돌아가며 고른다. 색인할 노트가 없었으면 idleRest 동안 조회하지 않고 쉰다
-     * (색인할 노트가 생기는 일은 노트 저장이라 {@link #wake}가 깨운다).
+     * (색인할 노트가 생기는 일은 노트 저장이라 {@link #wake}가 깨운다). 쉬기 전에 memoRetention보다 오래 쓰지 않은 단계 결과 보관 행을 조금 지운다.
      * 플래그가 꺼져 있으면 플래그 조회 하나로 끝난다. 기다리는 분석 작업이 있으면 시작하지 않고, 재전송 앞에서도 확인해 양보한다.
      * 일을 했으면 true다. 실패는 그 노트의 시도 횟수로만 남고 indexAttempts번 연속 실패한 노트는 본문이 바뀔 때까지 다시 고르지 않는다.
      */
@@ -189,7 +193,12 @@ public class AnalogyIndexService {
         if(previous!=null) order.addAll(first.tailMap(previous,false).keySet());
         order.addAll(previous==null?first.keySet():first.headMap(previous,true).keySet());
         for(UUID candidate:order) if(features.analogyEnabled(candidate)) { user=candidate;break; }
-        if(user==null) { restUntil=System.nanoTime()+Math.max(0,properties.idleRest().toNanos());return false; }
+        if(user==null) {
+            // 할 일이 없다. 쉬기 전에 오래 쓰지 않은 단계 결과 보관을 조금 지운다(켜진 상태에서만 여기에 온다).
+            restUntil=System.nanoTime()+Math.max(0,properties.idleRest().toNanos());
+            write(()->memos.tidy(Math.max(0,properties.memoRetention().toSeconds()),MEMO_TIDY));
+            return false;
+        }
         if(!ready()) return false;
         lastUser=user;
         return indexStep(user,first.get(user));

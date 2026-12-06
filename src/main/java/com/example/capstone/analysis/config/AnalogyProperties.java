@@ -13,6 +13,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * 계약의 상한이라 여기서 바꾸지 않는다. embeddingChars는 임베딩 요청 하나에 싣는 글자 수 합의 상한이다.
  * candidateLimit는 한 사용자의 견줄 후보 문단 수의 안전 상한이다. 넘으면 순위 계산이 worker를 오래 붙잡으므로 흐름을 INPUT_LIMIT으로 멈춘다.
  * idleRest는 한가할 때 채우기가 색인할 노트를 찾지 못했을 때 다음 조회까지 쉬는 시간이다(노트를 저장하면 깬다).
+ * memoRetention이 지나도록 쓰지 않은 단계 결과 보관(analogy_memo) 행은 그때 조금씩 지운다.
  */
 @ConfigurationProperties("capstone.ai.analogy")
 public record AnalogyProperties(
@@ -29,7 +30,8 @@ public record AnalogyProperties(
         @DefaultValue("10s") Duration readinessCache,
         @DefaultValue("3") int indexAttempts,
         @DefaultValue("20000") int candidateLimit,
-        @DefaultValue("30s") Duration idleRest) {
+        @DefaultValue("30s") Duration idleRest,
+        @DefaultValue("30d") Duration memoRetention) {
     public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
     public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
     public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }
