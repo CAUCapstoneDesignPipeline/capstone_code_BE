@@ -168,6 +168,6 @@ public class NoteService {
         }
         int end=Math.min(total,start+80);
         String snippet=body.substring(body.offsetByCodePoints(0,start),body.offsetByCodePoints(0,end));
-        return new NoteSummaryResponse(note.getId(),note.getTopicId(),note.getTitle(),snippet,note.getVersion(),note.getUpdatedAt());
+        return new NoteSummaryResponse(note.getId(),note.getTopicId(),note.getTitle(),snippet,note.getVersion(),note.getUpdatedAt(),note.getExampleSet()==null?null:Boolean.TRUE);
     }
 }

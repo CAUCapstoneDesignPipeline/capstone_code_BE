@@ -1,0 +1,8 @@
+{
+  "set": "cs-basics",
+  "subjects": [
+    { "name": "운영체제", "notes": ["os/process-thread.md", "os/sync-deadlock.md", "os/virtual-memory.md", "os/scheduling.md"] },
+    { "name": "데이터베이스", "notes": ["db/transaction.md", "db/isolation-lock.md", "db/index.md", "db/normalization.md"] },
+    { "name": "네트워크", "notes": ["network/tcp-reliability.md", "network/http-cache.md", "network/idempotency-retry.md", "network/load-balancing.md"] }
+  ]
+}
