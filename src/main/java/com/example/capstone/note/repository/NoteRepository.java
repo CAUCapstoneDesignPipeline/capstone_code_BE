@@ -45,6 +45,15 @@ public interface NoteRepository extends JpaRepository<Note,UUID> {
     boolean existsByUserIdAndExampleSetIsNotNull(UUID userId);
     long countByUserIdAndExampleSetIsNotNull(UUID userId);
     List<Note> findByUserIdAndExampleSetIsNotNullOrderByCreatedAtAscIdAsc(UUID userId);
+    /** 내보내기 대상 노트의 경로 계산용 정보(본문 없음). includeLinked가 아니면 직접 쓴 노트만 고른다. */
+    @Query("""
+            select new com.example.capstone.note.repository.NoteExportRow(n.id,n.topicId,n.title,n.updatedAt)
+            from Note n where n.userId = :userId and (:includeLinked = true or n.source = 'manual')
+            """)
+    List<NoteExportRow> exportRows(UUID userId,boolean includeLinked);
+    /** 내보내기가 노트 하나씩 읽는 본문. 토큰의 사용자 것만 고른다. */
+    @Query("select n.body from Note n where n.id = :id and n.userId = :userId")
+    Optional<String> bodyOf(UUID userId,UUID id);
     Optional<Note> findByIdAndUserId(UUID id,UUID userId);
     boolean existsByIdAndUserId(UUID id,UUID userId);
     /** ids 가운데 이 사용자의 노트 수. 일괄 접수가 모두 내 노트인지 볼 때 쓴다. */
