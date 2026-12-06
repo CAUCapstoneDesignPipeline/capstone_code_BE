@@ -32,9 +32,9 @@ public interface TopicRepository extends JpaRepository<Topic,UUID> {
     @Query("select t.colorSlot from Topic t where t.userId = :userId and t.parentId is null and t.colorSlot is not null")
     List<Short> rootColorSlots(UUID userId);
     @Query("""
-            select new com.example.capstone.topic.dto.response.TopicResponse(t.id,t.parentId,t.name,t.sortOrder,count(n),cast(t.colorSlot as Integer),t.createdAt)
+            select new com.example.capstone.topic.dto.response.TopicResponse(t.id,t.parentId,t.name,t.sortOrder,count(n),cast(t.colorSlot as Integer),cast(t.termYear as Integer),t.term,t.createdAt)
             from Topic t left join Note n on n.topicId = t.id and n.userId = :userId
-            where t.userId = :userId group by t.id,t.parentId,t.name,t.sortOrder,t.colorSlot,t.createdAt order by t.sortOrder,t.name,t.id
+            where t.userId = :userId group by t.id,t.parentId,t.name,t.sortOrder,t.colorSlot,t.termYear,t.term,t.createdAt order by t.sortOrder,t.name,t.id
             """)
     List<TopicResponse> list(UUID userId);
 }

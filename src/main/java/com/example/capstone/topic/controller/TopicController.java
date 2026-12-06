@@ -91,7 +91,7 @@ public class TopicController {
         return topics.reorder(UUID.fromString(jwt.getSubject()),request.parentId(),request.topicIds());
     }
     @Operation(summary = "주제 생성",
-            description = "name을 NFC 정규화하고 앞뒤 공백을 제거한 뒤 검증합니다. 1~50 Unicode 코드 포인트이며 /를 금지합니다. parentId를 주면 그 주제의 하위 주제로 만들며 깊이 제한은 없습니다. 같은 부모 안의 동일 이름은 중복이고 대소문자를 구분합니다. 새 주제는 그 부모의 마지막 순서로 추가되며 첫 sortOrder는 0입니다. 타인 소유이거나 없는 parentId는 404입니다.")
+            description = "name을 NFC 정규화하고 앞뒤 공백을 제거한 뒤 검증합니다. 1~50 Unicode 코드 포인트이며 /를 금지합니다. parentId를 주면 그 주제의 하위 주제로 만들며 깊이 제한은 없습니다. 같은 부모 안의 동일 이름은 중복이고 대소문자를 구분합니다. 새 주제는 그 부모의 마지막 순서로 추가되며 첫 sortOrder는 0입니다. 타인 소유이거나 없는 parentId는 404입니다. termYear·term(수강 학기)은 최상위 주제를 만들 때 함께 보내는 선택 값입니다. 하나만 보내거나 한쪽만 null이면 400(field는 빠졌거나 null인 쪽, reason=invalid), 하위 주제에 보내면 400(field=termYear, reason=not_root), termYear가 정수가 아니면(\"2026\" 같은 문자열과 소수 포함) reason=invalid, 2000~2100 밖이면 reason=out_of_range, term이 first·summer·second·winter가 아니면 reason=invalid입니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "201", description = "생성 완료", content = @Content(mediaType = "application/json", schema = @Schema(implementation = TopicResponse.class))),
         @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: 요청 형식·필드 값을 확인하세요. error.details.fields가 있으면 field와 reason으로 입력 오류를 표시합니다.",
@@ -110,10 +110,10 @@ public class TopicController {
     @ResponseStatus(HttpStatus.CREATED)
     @PostMapping("/api/topics")
     public ResponseEntity<TopicResponse> create(@AuthenticationPrincipal Jwt jwt,@RequestBody TopicNameRequest request) {
-        return ResponseEntity.status(201).body(topics.create(UUID.fromString(jwt.getSubject()),request.name(),request.parentId()));
+        return ResponseEntity.status(201).body(topics.create(UUID.fromString(jwt.getSubject()),request.name(),request.parentId(),request::termChange));
     }
-    @Operation(summary = "주제 이름·색 변경",
-            description = "본인 주제의 이름이나 색 칸(colorSlot)을 변경합니다. 보낸 값만 바꾸며 둘 다 없으면 400(field=body, reason=empty)입니다. 이름은 생성과 동일한 검증·중복 규칙을 적용하고 자기 자신의 기존 이름으로 변경할 수 있습니다. colorSlot은 1~24이며(아니면 reason=out_of_range) 최상위 주제만 바꿀 수 있습니다(하위 주제는 reason=not_root). 다른 주제가 쓰는 칸도 고를 수 있고 그 주제의 색은 바꾸지 않습니다.")
+    @Operation(summary = "주제 이름·색·수강 학기 변경",
+            description = "본인 주제의 이름, 색 칸(colorSlot), 수강 학기(termYear·term)를 변경합니다. 보낸 값만 바꾸며 하나도 없으면 400(field=body, reason=empty)입니다. 이름은 생성과 동일한 검증·중복 규칙을 적용하고 자기 자신의 기존 이름으로 변경할 수 있습니다. colorSlot은 1~24이며(아니면 reason=out_of_range) 최상위 주제만 바꿀 수 있습니다(하위 주제는 reason=not_root). 다른 주제가 쓰는 칸도 고를 수 있고 그 주제의 색은 바꾸지 않습니다. termYear·term은 함께 보냅니다. 값을 보내면 그 학기로 바꾸고, 둘 다 null이면 비우며, 둘 다 보내지 않으면 그대로 둡니다. 하나만 보내거나 한쪽만 null이면 400(field는 빠졌거나 null인 쪽, reason=invalid), 하위 주제에 null이 아닌 값을 보내면 400(field=termYear, reason=not_root), termYear가 정수가 아니면(\"2026\" 같은 문자열과 소수 포함) reason=invalid, 2000~2100 밖이면 reason=out_of_range, term이 first·summer·second·winter가 아니면 reason=invalid입니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "처리 성공", content = @Content(mediaType = "application/json", schema = @Schema(implementation = TopicResponse.class))),
         @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: 요청 형식·필드 값을 확인하세요. error.details.fields가 있으면 field와 reason으로 입력 오류를 표시합니다.",
@@ -131,10 +131,10 @@ public class TopicController {
     })
     @PatchMapping("/api/topics/{id}")
     public TopicResponse update(@AuthenticationPrincipal Jwt jwt,@Parameter(description = "현재 사용자 소유의 UUID. 없거나 타인 소유이면 404입니다.") @PathVariable UUID id,@RequestBody TopicUpdateRequest request) {
-        return topics.update(UUID.fromString(jwt.getSubject()),id,request.name(),request.colorSlot());
+        return topics.update(UUID.fromString(jwt.getSubject()),id,request.name(),request.colorSlot(),request.termChange());
     }
     @Operation(summary = "주제 이동(부모 변경)",
-            description = "주제를 parentId 아래로 옮깁니다. null이면 최상위로 옮깁니다. 하위 주제와 노트는 함께 따라갑니다. 새 부모의 마지막 순서로 들어가고 원래 부모의 순서는 0부터 다시 매깁니다. 같은 부모로 보내면 아무것도 바꾸지 않습니다.")
+            description = "주제를 parentId 아래로 옮깁니다. null이면 최상위로 옮깁니다. 하위 주제와 노트는 함께 따라갑니다. 새 부모의 마지막 순서로 들어가고 원래 부모의 순서는 0부터 다시 매깁니다. 같은 부모로 보내면 아무것도 바꾸지 않습니다. 수강 학기(termYear·term)가 있는 최상위 주제를 다른 주제 아래로 옮기면 두 값을 비우며, 다시 최상위로 옮겨도 채우지 않습니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "처리 성공", content = @Content(mediaType = "application/json", schema = @Schema(implementation = TopicResponse.class))),
         @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: 자기 자신이나 자기 하위 주제를 부모로 지정했습니다(details.fields[0].reason=cycle).",

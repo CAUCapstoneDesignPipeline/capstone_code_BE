@@ -100,6 +100,35 @@ class McpOrganizeToolsIntegrationTest extends McpIntegrationSupport {
     }
 
     @Test
+    void topicOutputCarriesTermOnlyForTopicsWithOneAndSchemasListIt() throws Exception {
+        JsonNode created = callTool("create_topic", Map.of("name", "학기 없는 주제")).path("structuredContent");
+        assertThat(created.has("termYear")).isFalse();
+        assertThat(created.has("term")).isFalse();
+        UUID withTerm = UUID.fromString(json(call("POST", "/api/topics",
+                "{\"name\":\"학기 있는 주제\",\"termYear\":2026,\"term\":\"first\"}")).path("id").asString());
+        JsonNode result = callTool("list_topics", Map.of());
+        assertThat(result.path("isError").asBoolean()).as(result.toString()).isFalse();
+        for (JsonNode topic : result.path("structuredContent").path("topics")) {
+            if (topic.path("id").asString().equals(withTerm.toString())) {
+                assertThat(topic.path("termYear").asInt()).isEqualTo(2026);
+                assertThat(topic.path("term").asString()).isEqualTo("first");
+            } else {
+                assertThat(topic.has("termYear")).isFalse();
+                assertThat(topic.has("term")).isFalse();
+            }
+        }
+        // 글자로 보낸 본문(content)도 같다
+        assertThat(result.path("content").get(0).path("text").asString()).contains("\"termYear\":2026").doesNotContain("\"termYear\":null").doesNotContain("\"term\":null");
+        JsonNode itemProperties = tool("list_topics").path("outputSchema").path("properties").path("topics").path("items").path("properties");
+        assertThat(itemProperties.path("termYear").path("minimum").asInt()).isEqualTo(2000);
+        assertThat(itemProperties.path("term").path("enum").toString()).isEqualTo("[\"first\",\"summer\",\"second\",\"winter\"]");
+        assertThat(tool("list_topics").path("outputSchema").path("properties").path("topics").path("items").path("required").toString())
+                .doesNotContain("term");
+        assertThat(tool("create_topic").path("outputSchema").path("properties").path("term").path("enum").size()).isEqualTo(4);
+        assertThat(tool("create_topic").path("outputSchema").path("required").toString()).doesNotContain("term");
+    }
+
+    @Test
     void createsSubtopicsAtAnyDepth() throws Exception {
         UUID parent = null;
         for (int depth = 1; depth <= 7; depth++) {

@@ -8,8 +8,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -19,6 +21,7 @@ import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.validation.TextValidation;
 import com.example.capstone.topic.domain.Topic;
+import com.example.capstone.topic.dto.request.TermChange;
 import com.example.capstone.topic.dto.response.TopicListResponse;
 import com.example.capstone.topic.dto.response.TopicResponse;
 import com.example.capstone.topic.repository.TopicRepository;
@@ -33,6 +36,10 @@ import com.example.capstone.user.repository.AppUserRepository;
 public class TopicService {
     /** 앱 팔레트의 주제 색 칸 수 (--color-topic-1 ~ 24) */
     public static final int COLOR_SLOTS=24;
+    /** 수강 학기의 연도 범위와 학기 값 (DB CHECK: V22의 topic_term_year_range, topic_term_values) */
+    public static final int TERM_YEAR_MIN=2000;
+    public static final int TERM_YEAR_MAX=2100;
+    private static final Set<String> TERMS=Set.of("first","summer","second","winter");
     private final TopicRepository topics;
     private final NoteRepository notes;
     private final AppUserRepository users;
@@ -47,35 +54,54 @@ public class TopicService {
     @Transactional
     public TopicResponse create(UUID userId,String rawName) { return create(userId,rawName,null); }
     @Transactional
-    public TopicResponse create(UUID userId,String rawName,UUID parentId) {
+    public TopicResponse create(UUID userId,String rawName,UUID parentId) { return create(userId,rawName,parentId,() -> TermChange.NONE); }
+    /**
+     * 수강 학기는 최상위 주제에만 적을 수 있다. 연도와 학기를 모두 null로 보내면 학기가 없는 주제다.
+     * term은 이름을 검사한 뒤에 읽는다(학기 값을 읽다 나는 형식 오류도 이름 오류 뒤다).
+     */
+    @Transactional
+    public TopicResponse create(UUID userId,String rawName,UUID parentId,Supplier<TermChange> term) {
         String name=TextValidation.title(rawName,"name","주제 이름",50);
+        TermChange change=term.get();
+        checkTerm(change);
         lock(userId);
+        // 학기 오류의 순서는 형식 → 범위 → 부모 주제 소유(404) → 최상위 여부다
         if(parentId!=null) owned(userId,parentId);
+        if(change.sent() && parentId!=null) throw termNotRoot();
         Topic topic=new Topic(userId,parentId,name,topics.maxOrder(userId,parentId)+1,clock.instant());
         checkName(userId,parentId,name,topic.getId());
         // 최상위 주제는 빈 칸 가운데 가장 작은 번호를 받는다 (MCP로 만든 주제도 이 경로를 탄다)
         if(parentId==null) topic.paint(freeSlots(userId,null).poll());
+        if(change.sent()) topic.takeTerm(change.year(),change.term());
         save(topic);
         return response(topic,0);
     }
     @Transactional
-    public TopicResponse rename(UUID userId,UUID id,String rawName) { return update(userId,id,rawName,null); }
-    /** 이름이나 색 칸을 바꾼다. null인 값은 바꾸지 않으며 둘 다 null이면 입력 오류다. */
+    public TopicResponse rename(UUID userId,UUID id,String rawName) { return update(userId,id,rawName,null,TermChange.NONE); }
+    /**
+     * 이름, 색 칸, 수강 학기를 바꾼다. null인 이름·색 칸과 보내지 않은 학기는 바꾸지 않으며 아무것도 없으면 입력 오류다.
+     * 학기는 연도와 학기를 함께 보내야 하고 둘 다 null이면 비운다. 하위 주제에는 비우는 것(바꾸는 것이 없다)만 받는다.
+     */
     @Transactional
-    public TopicResponse update(UUID userId,UUID id,String rawName,Integer colorSlot) {
-        if(rawName==null && colorSlot==null) throw TextValidation.invalid("body","empty","바꿀 내용을 보내세요.");
+    public TopicResponse update(UUID userId,UUID id,String rawName,Integer colorSlot,TermChange term) {
+        if(rawName==null && colorSlot==null && !term.sent()) throw TextValidation.invalid("body","empty","바꿀 내용을 보내세요.");
         String name=rawName==null?null:TextValidation.title(rawName,"name","주제 이름",50);
         if(colorSlot!=null && (colorSlot<1 || colorSlot>COLOR_SLOTS)) {
             throw TextValidation.invalid("colorSlot","out_of_range","색은 1번부터 24번 사이에서 고르세요.");
         }
+        checkTerm(term);
         lock(userId);
         Topic topic=owned(userId,id);
         if(colorSlot!=null && topic.getParentId()!=null) {
             throw TextValidation.invalid("colorSlot","not_root","색은 최상위 주제만 바꿀 수 있습니다.");
         }
+        if(term.year()!=null && topic.getParentId()!=null) throw termNotRoot();
         if(name!=null) { checkName(userId,topic.getParentId(),name,id); topic.rename(name); }
         // 다른 주제가 쓰는 칸도 고를 수 있다. 그 주제의 색은 바꾸지 않는다
         if(colorSlot!=null) topic.paint(colorSlot);
+        if(term.sent()) {
+            if(term.year()==null) topic.clearTerm(); else topic.takeTerm(term.year(),term.term());
+        }
         save(topic);
         return response(topic,notes.countByUserIdAndTopicId(userId,id));
     }
@@ -99,6 +125,8 @@ public class TopicService {
             int order=topics.maxOrder(userId,parentId)+1;
             topic.moveTo(parentId,order);
             topic.paint(slot);
+            // 수강 학기도 최상위 주제만 갖는다. 다시 최상위가 되어도 서버가 채우지 않는다
+            if(parentId!=null) topic.clearTerm();
             save(topic);
             renumber(userId,previous);
         }
@@ -185,6 +213,23 @@ public class TopicService {
         for(int slot=1;slot<=COLOR_SLOTS;slot++) if(!used.containsKey(slot)) free.add(slot);
         return free;
     }
+    /** 수강 학기 입력 검사. 형식(invalid)을 모두 본 뒤 범위(out_of_range)를 보며, 최상위인지는 호출한 쪽이 본다. 보내지 않았으면 통과한다. */
+    private static void checkTerm(TermChange change) {
+        if(!change.sent()) return;
+        String incomplete="수강 학기는 연도와 학기를 함께 보내세요.";
+        if(!change.yearSent()) throw TextValidation.invalid("termYear","invalid",incomplete);
+        if(!change.termSent()) throw TextValidation.invalid("term","invalid",incomplete);
+        if(change.year()==null && change.term()==null) return;
+        if(change.year()==null) throw TextValidation.invalid("termYear","invalid",incomplete);
+        if(change.term()==null) throw TextValidation.invalid("term","invalid",incomplete);
+        if(!TERMS.contains(change.term())) {
+            throw TextValidation.invalid("term","invalid","학기는 1학기, 여름, 2학기, 겨울 가운데 고르세요.");
+        }
+        if(change.year()<TERM_YEAR_MIN || change.year()>TERM_YEAR_MAX) {
+            throw TextValidation.invalid("termYear","out_of_range","연도는 2000년부터 2100년 사이로 입력하세요.");
+        }
+    }
+    private static ApiException termNotRoot() { return TextValidation.invalid("termYear","not_root","수강 학기는 최상위 주제에만 적을 수 있습니다."); }
     private void renumber(UUID userId,UUID parentId) {
         int order=0;
         for(Topic topic:topics.children(userId,parentId)) topic.reorder(order++);
@@ -210,6 +255,6 @@ public class TopicService {
     }
     private ApiException duplicate() { return new ApiException(ErrorCode.TOPIC_NAME_TAKEN,"같은 이름의 주제가 이미 있습니다."); }
     private TopicResponse response(Topic topic,long count) {
-        return new TopicResponse(topic.getId(),topic.getParentId(),topic.getName(),topic.getSortOrder(),count,topic.getColorSlot(),topic.getCreatedAt());
+        return new TopicResponse(topic.getId(),topic.getParentId(),topic.getName(),topic.getSortOrder(),count,topic.getColorSlot(),topic.getTermYear(),topic.getTerm(),topic.getCreatedAt());
     }
 }

@@ -1,0 +1,346 @@
+{"cases": [
+ {
+  "noteId": "7781d890-8caf-5526-a332-f051cff491ac",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "a03221f1-643c-56b9-ba2c-cba86de12e8b",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "e7d20f67-224a-5793-a0e8-b20504c14a3b",
+  "dismissed": [],
+  "marks": [
+   {"key": "임시 저장", "label": "임시 저장", "timing": "unknown", "current": {"start": 294, "end": 299, "surface": "임시 저장"}, "source": {"noteId": "3167a612-be01-5685-b8ee-5ef688018e5e", "sentence": {"start": 92, "end": 119, "text": "임시 저장은 값을 잠시 따로 모아 두는 방식이다."}}}
+  ]
+ },
+ {
+  "noteId": "6e5f855b-cb6d-5acc-8116-b707738d4831",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "0f07c37d-1724-5f83-9ccd-964a6f7e4c0d",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "fcb1a1c4-5505-5e07-8320-b849f088390b",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "3da82c2d-2235-53b0-bde2-23c992c6b58a",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae",
+  "dismissed": [],
+  "marks": [
+   {"key": "해시 테이블", "label": "해시 테이블", "timing": "earlier", "current": {"start": 153, "end": 159, "surface": "해시 테이블"}, "source": {"noteId": "7781d890-8caf-5526-a332-f051cff491ac", "sentence": {"start": 10, "end": 52, "text": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다."}}}
+  ]
+ },
+ {
+  "noteId": "c5a6fcfa-44e7-5d37-8d69-f6a1209ce30b",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "c7659ded-fa4c-5fd5-94ad-3a885dd17d05",
+  "dismissed": [],
+  "marks": [
+   {"key": "b-트리", "label": "B-트리", "timing": "earlier", "current": {"start": 70, "end": 74, "surface": "B-트리"}, "source": {"noteId": "a03221f1-643c-56b9-ba2c-cba86de12e8b", "sentence": {"start": 8, "end": 55, "text": "B-트리는 한 노드에 여러 키를 담아 디스크를 읽는 횟수를 줄인 균형 탐색 트리이다."}}}
+  ]
+ },
+ {
+  "noteId": "a7857a8c-07e1-58e9-8a63-6be10f46de1c",
+  "dismissed": [],
+  "marks": [
+   {"key": "호출 스택", "label": "호출 스택", "timing": "earlier", "current": {"start": 143, "end": 148, "surface": "호출 스택"}, "source": {"noteId": "6e5f855b-cb6d-5acc-8116-b707738d4831", "sentence": {"start": 9, "end": 78, "text": "호출 스택이란 함수를 부를 때마다 돌아갈 위치와 지역 변수를 차례로 쌓아 두는 메모리 영역을 말하며 맨 위만 꺼낼 수 있다."}}}
+  ]
+ },
+ {
+  "noteId": "69467e06-07be-5295-9555-13e386ab65f0",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "5ac2e25f-a86d-51c9-b633-e2cec1c8f282",
+  "dismissed": [],
+  "marks": [
+   {"key": "교착 상태", "label": "교착 상태", "timing": "earlier", "current": {"start": 129, "end": 134, "surface": "교착 상태"}, "source": {"noteId": "3da82c2d-2235-53b0-bde2-23c992c6b58a", "sentence": {"start": 9, "end": 50, "text": "교착 상태는 프로세스들이 서로 가진 자원을 기다리며 영원히 멈춘 상태이다."}}}
+  ]
+ },
+ {
+  "noteId": "6ca26805-ce1c-5661-9914-472a5307c79c",
+  "dismissed": [],
+  "marks": [
+   {"key": "해시 테이블", "label": "해시 테이블", "timing": "earlier", "current": {"start": 67, "end": 73, "surface": "해시 테이블"}, "source": {"noteId": "7781d890-8caf-5526-a332-f051cff491ac", "sentence": {"start": 10, "end": 52, "text": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다."}}},
+   {"key": "b-트리", "label": "B-트리", "timing": "earlier", "current": {"start": 130, "end": 134, "surface": "B-트리"}, "source": {"noteId": "a03221f1-643c-56b9-ba2c-cba86de12e8b", "sentence": {"start": 8, "end": 55, "text": "B-트리는 한 노드에 여러 키를 담아 디스크를 읽는 횟수를 줄인 균형 탐색 트리이다."}}}
+  ]
+ },
+ {
+  "noteId": "6ca26805-ce1c-5661-9914-472a5307c79c",
+  "dismissed": ["b-트리", "트랜잭션"],
+  "marks": [
+   {"key": "해시 테이블", "label": "해시 테이블", "timing": "earlier", "current": {"start": 67, "end": 73, "surface": "해시 테이블"}, "source": {"noteId": "7781d890-8caf-5526-a332-f051cff491ac", "sentence": {"start": 10, "end": 52, "text": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다."}}}
+  ]
+ },
+ {
+  "noteId": "c86a3244-d72e-51f9-a400-b68c07538b31",
+  "dismissed": [],
+  "marks": [
+   {"key": "페이지 캐시", "label": "페이지 캐시", "timing": "earlier", "current": {"start": 98, "end": 104, "surface": "페이지 캐시"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 13, "end": 78, "text": "페이지 캐시란 디스크에서 읽은 블록을 메모리에 남겨 두는 공간이므로 같은 블록을 다시 읽을 때 디스크에 가지 않는다."}}},
+   {"key": "lru", "label": "LRU", "timing": "earlier", "current": {"start": 72, "end": 75, "surface": "LRU"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 79, "end": 124, "text": "💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다."}}},
+   {"key": "가상메모리", "label": "가상메모리", "timing": "earlier", "current": {"start": 106, "end": 111, "surface": "가상메모리"}, "source": {"noteId": "a7857a8c-07e1-58e9-8a63-6be10f46de1c", "sentence": {"start": 90, "end": 133, "text": "가상메모리는 프로세스마다 따로 주소 공간을 가진 것처럼 보이게 하는 기법이다."}}}
+  ]
+ },
+ {
+  "noteId": "c86a3244-d72e-51f9-a400-b68c07538b31",
+  "dismissed": ["lru"],
+  "marks": [
+   {"key": "페이지 캐시", "label": "페이지 캐시", "timing": "earlier", "current": {"start": 98, "end": 104, "surface": "페이지 캐시"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 13, "end": 78, "text": "페이지 캐시란 디스크에서 읽은 블록을 메모리에 남겨 두는 공간이므로 같은 블록을 다시 읽을 때 디스크에 가지 않는다."}}},
+   {"key": "가상메모리", "label": "가상메모리", "timing": "earlier", "current": {"start": 106, "end": 111, "surface": "가상메모리"}, "source": {"noteId": "a7857a8c-07e1-58e9-8a63-6be10f46de1c", "sentence": {"start": 90, "end": 133, "text": "가상메모리는 프로세스마다 따로 주소 공간을 가진 것처럼 보이게 하는 기법이다."}}}
+  ]
+ },
+ {
+  "noteId": "5cf5c890-a34a-53b2-88ed-03f2658f5f59",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "73446f48-3ec6-5efc-bd0e-004737177e50",
+  "dismissed": [],
+  "marks": [
+   {"key": "교착 상태", "label": "교착 상태", "timing": "earlier", "current": {"start": 2, "end": 7, "surface": "교착 상태"}, "source": {"noteId": "3da82c2d-2235-53b0-bde2-23c992c6b58a", "sentence": {"start": 9, "end": 50, "text": "교착 상태는 프로세스들이 서로 가진 자원을 기다리며 영원히 멈춘 상태이다."}}}
+  ]
+ },
+ {
+  "noteId": "d63f48ce-d8fc-5232-a326-f1948e6a4e85",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "6dcf961d-a2a4-5e60-af52-0ea8fba7b609",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "59a035f8-58e4-5907-90ab-6b481fd1df4b",
+  "dismissed": [],
+  "marks": [
+   {"key": "링 버퍼", "label": "링 버퍼", "timing": "earlier", "current": {"start": 131, "end": 135, "surface": "링 버퍼"}, "source": {"noteId": "e7d20f67-224a-5793-a0e8-b20504c14a3b", "sentence": {"start": 169, "end": 212, "text": "| 링 버퍼 | 고정 크기 배열의 끝과 처음을 이어 원형으로 돌려 쓰는 큐 |"}}},
+   {"key": "슬라이딩 윈도우", "label": "슬라이딩 윈도우", "timing": "unknown", "current": {"start": 56, "end": 64, "surface": "슬라이딩 윈도우"}, "source": {"noteId": "b4be2b0c-0ea9-578e-a5f7-b2b848e81544", "sentence": {"start": 0, "end": 51, "text": "슬라이딩 윈도우는 확인 응답을 기다리지 않고 한 번에 보낼 수 있는 데이터의 범위를 뜻한다."}}}
+  ]
+ },
+ {
+  "noteId": "59a035f8-58e4-5907-90ab-6b481fd1df4b",
+  "dismissed": ["링 버퍼", "슬라이딩 윈도우"],
+  "marks": []
+ },
+ {
+  "noteId": "370b0ae5-53c8-5d53-a5a1-9a46e8f0757c",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "4c8fd79a-3764-576d-a0de-c34e1e60a197",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "dffeaed5-2b9d-58d0-ba70-47e6a3c9f9b0",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "56df5117-e086-501f-9900-08a548bc9b09",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "03023044-3e69-58c9-a423-2ee53be0b847",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "40ede8c3-7c48-509a-a2c3-e380fa7cd056",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "ecb4e59f-4d6c-56e1-8b26-f940f4f38adc",
+  "dismissed": [],
+  "marks": [
+   {"key": "pipeline", "label": "pipeline", "timing": "earlier", "current": {"start": 15, "end": 23, "surface": "pipeline"}, "source": {"noteId": "370b0ae5-53c8-5d53-a5a1-9a46e8f0757c", "sentence": {"start": 15, "end": 58, "text": "pipeline은 응답이 오기를 기다리지 않고 요청을 연달아 보내는 방식이다."}}}
+  ]
+ },
+ {
+  "noteId": "c07d13df-1cf8-5aef-bfd8-ea1653db1adf",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "1ea6ed91-a68e-564a-8cd0-54c5d79f8bec",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "dad24243-3d4a-59d6-9dbf-f63f3c31935c",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "295d6556-64f2-5b53-80b6-b2559620a161",
+  "dismissed": [],
+  "marks": [
+   {"key": "pipeline", "label": "pipeline", "timing": "unknown", "current": {"start": 28, "end": 36, "surface": "pipeline"}, "source": {"noteId": "370b0ae5-53c8-5d53-a5a1-9a46e8f0757c", "sentence": {"start": 15, "end": 58, "text": "pipeline은 응답이 오기를 기다리지 않고 요청을 연달아 보내는 방식이다."}}}
+  ]
+ },
+ {
+  "noteId": "fc838dd7-7eb9-551e-b845-9a0211122f20",
+  "dismissed": [],
+  "marks": [
+   {"key": "mutex", "label": "mutex", "timing": "unknown", "current": {"start": 87, "end": 92, "surface": "mutex"}, "source": {"noteId": "fcb1a1c4-5505-5e07-8320-b849f088390b", "sentence": {"start": 147, "end": 226, "text": "Mutex is a lock that lets only one thread enter the critical section at a time."}}},
+   {"key": "상호 배제", "label": "상호 배제", "timing": "unknown", "current": {"start": 72, "end": 77, "surface": "상호 배제"}, "source": {"noteId": "fcb1a1c4-5505-5e07-8320-b849f088390b", "sentence": {"start": 68, "end": 108, "text": "상호 배제: 임계 구역에는 한 번에 한 프로세스만 들어갈 수 있다는 규칙"}}}
+  ]
+ },
+ {
+  "noteId": "fc838dd7-7eb9-551e-b845-9a0211122f20",
+  "dismissed": ["컨텍스트 스위칭"],
+  "marks": [
+   {"key": "mutex", "label": "mutex", "timing": "unknown", "current": {"start": 87, "end": 92, "surface": "mutex"}, "source": {"noteId": "fcb1a1c4-5505-5e07-8320-b849f088390b", "sentence": {"start": 147, "end": 226, "text": "Mutex is a lock that lets only one thread enter the critical section at a time."}}},
+   {"key": "상호 배제", "label": "상호 배제", "timing": "unknown", "current": {"start": 72, "end": 77, "surface": "상호 배제"}, "source": {"noteId": "fcb1a1c4-5505-5e07-8320-b849f088390b", "sentence": {"start": 68, "end": 108, "text": "상호 배제: 임계 구역에는 한 번에 한 프로세스만 들어갈 수 있다는 규칙"}}}
+  ]
+ },
+ {
+  "noteId": "3167a612-be01-5685-b8ee-5ef688018e5e",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "38cbcb67-a916-5955-9847-a762d31b758b",
+  "dismissed": [],
+  "marks": [
+   {"key": "교착 상태", "label": "교착 상태", "timing": "unknown", "current": {"start": 14, "end": 19, "surface": "교착 상태"}, "source": {"noteId": "73446f48-3ec6-5efc-bd0e-004737177e50", "sentence": {"start": 12, "end": 55, "text": "교착 상태는 두 트랜잭션이 서로 상대가 가진 잠금을 기다리며 멈추는 상태이다."}}}
+  ]
+ },
+ {
+  "noteId": "38cbcb67-a916-5955-9847-a762d31b758b",
+  "dismissed": ["교착 상태"],
+  "marks": []
+ },
+ {
+  "noteId": "b4be2b0c-0ea9-578e-a5f7-b2b848e81544",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "33d04a55-c831-5f3a-8e6a-8ad65410a6d4",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
+  "dismissed": [],
+  "marks": [
+   {"key": "교착 상태", "label": "교착 상태", "timing": "unknown", "current": {"start": 51, "end": 56, "surface": "교착 상태"}, "source": {"noteId": "73446f48-3ec6-5efc-bd0e-004737177e50", "sentence": {"start": 12, "end": 55, "text": "교착 상태는 두 트랜잭션이 서로 상대가 가진 잠금을 기다리며 멈추는 상태이다."}}},
+   {"key": "링 버퍼", "label": "링 버퍼", "timing": "unknown", "current": {"start": 97, "end": 101, "surface": "링 버퍼"}, "source": {"noteId": "e7d20f67-224a-5793-a0e8-b20504c14a3b", "sentence": {"start": 169, "end": 212, "text": "| 링 버퍼 | 고정 크기 배열의 끝과 처음을 이어 원형으로 돌려 쓰는 큐 |"}}},
+   {"key": "해시 테이블", "label": "해시 테이블", "timing": "unknown", "current": {"start": 21, "end": 27, "surface": "해시 테이블"}, "source": {"noteId": "7781d890-8caf-5526-a332-f051cff491ac", "sentence": {"start": 10, "end": 52, "text": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다."}}},
+   {"key": "write-ahead log", "label": "write-ahead log", "timing": "unknown", "current": {"start": 132, "end": 147, "surface": "write-ahead log"}, "source": {"noteId": "d63f48ce-d8fc-5232-a326-f1948e6a4e85", "sentence": {"start": 19, "end": 112, "text": "Write-ahead log is a file that records every change before the change reaches the data pages."}}},
+   {"key": "페이지 캐시", "label": "페이지 캐시", "timing": "unknown", "current": {"start": 75, "end": 81, "surface": "페이지 캐시"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 13, "end": 78, "text": "페이지 캐시란 디스크에서 읽은 블록을 메모리에 남겨 두는 공간이므로 같은 블록을 다시 읽을 때 디스크에 가지 않는다."}}}
+  ]
+ },
+ {
+  "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
+  "dismissed": ["교착 상태"],
+  "marks": [
+   {"key": "링 버퍼", "label": "링 버퍼", "timing": "unknown", "current": {"start": 97, "end": 101, "surface": "링 버퍼"}, "source": {"noteId": "e7d20f67-224a-5793-a0e8-b20504c14a3b", "sentence": {"start": 169, "end": 212, "text": "| 링 버퍼 | 고정 크기 배열의 끝과 처음을 이어 원형으로 돌려 쓰는 큐 |"}}},
+   {"key": "해시 테이블", "label": "해시 테이블", "timing": "unknown", "current": {"start": 21, "end": 27, "surface": "해시 테이블"}, "source": {"noteId": "7781d890-8caf-5526-a332-f051cff491ac", "sentence": {"start": 10, "end": 52, "text": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다."}}},
+   {"key": "write-ahead log", "label": "write-ahead log", "timing": "unknown", "current": {"start": 132, "end": 147, "surface": "write-ahead log"}, "source": {"noteId": "d63f48ce-d8fc-5232-a326-f1948e6a4e85", "sentence": {"start": 19, "end": 112, "text": "Write-ahead log is a file that records every change before the change reaches the data pages."}}},
+   {"key": "페이지 캐시", "label": "페이지 캐시", "timing": "unknown", "current": {"start": 75, "end": 81, "surface": "페이지 캐시"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 13, "end": 78, "text": "페이지 캐시란 디스크에서 읽은 블록을 메모리에 남겨 두는 공간이므로 같은 블록을 다시 읽을 때 디스크에 가지 않는다."}}},
+   {"key": "호출 스택", "label": "호출 스택", "timing": "unknown", "current": {"start": 111, "end": 116, "surface": "호출 스택"}, "source": {"noteId": "6e5f855b-cb6d-5acc-8116-b707738d4831", "sentence": {"start": 9, "end": 78, "text": "호출 스택이란 함수를 부를 때마다 돌아갈 위치와 지역 변수를 차례로 쌓아 두는 메모리 영역을 말하며 맨 위만 꺼낼 수 있다."}}}
+  ]
+ },
+ {
+  "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
+  "dismissed": ["교착 상태", "링 버퍼", "해시 테이블", "write-ahead log", "페이지 캐시"],
+  "marks": [
+   {"key": "호출 스택", "label": "호출 스택", "timing": "unknown", "current": {"start": 111, "end": 116, "surface": "호출 스택"}, "source": {"noteId": "6e5f855b-cb6d-5acc-8116-b707738d4831", "sentence": {"start": 9, "end": 78, "text": "호출 스택이란 함수를 부를 때마다 돌아갈 위치와 지역 변수를 차례로 쌓아 두는 메모리 영역을 말하며 맨 위만 꺼낼 수 있다."}}},
+   {"key": "b-트리", "label": "B-트리", "timing": "unknown", "current": {"start": 37, "end": 41, "surface": "B-트리"}, "source": {"noteId": "a03221f1-643c-56b9-ba2c-cba86de12e8b", "sentence": {"start": 8, "end": 55, "text": "B-트리는 한 노드에 여러 키를 담아 디스크를 읽는 횟수를 줄인 균형 탐색 트리이다."}}},
+   {"key": "lru", "label": "LRU", "timing": "unknown", "current": {"start": 83, "end": 86, "surface": "LRU"}, "source": {"noteId": "94ececd2-55ea-57f7-918e-c5dd3b69e1ae", "sentence": {"start": 79, "end": 124, "text": "💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다."}}}
+  ]
+ },
+ {
+  "noteId": "939896cb-9f3c-51c3-9f7f-030a33fde748",
+  "dismissed": [],
+  "marks": [
+   {"key": "락 에스컬레이션", "label": "락 에스컬레이션", "timing": "unknown", "current": {"start": 44, "end": 52, "surface": "락 에스컬레이션"}, "source": {"noteId": "6dcf961d-a2a4-5e60-af52-0ea8fba7b609", "sentence": {"start": 29, "end": 76, "text": "락 에스컬레이션은 행 단위 잠금이 너무 많아지면 테이블 잠금 하나로 바꾸는 동작이다."}}},
+   {"key": "혼잡 제어", "label": "혼잡 제어", "timing": "unknown", "current": {"start": 69, "end": 74, "surface": "혼잡 제어"}, "source": {"noteId": "40ede8c3-7c48-509a-a2c3-e380fa7cd056", "sentence": {"start": 61, "end": 106, "text": "혼잡 제어는 망이 감당할 만큼만 데이터를 보내도록 전송 속도를 조절하는 동작이다."}}},
+   {"key": "경사 하강법", "label": "경사 하강법", "timing": "unknown", "current": {"start": 91, "end": 97, "surface": "경사 하강법"}, "source": {"noteId": "dad24243-3d4a-59d6-9dbf-f63f3c31935c", "sentence": {"start": 10, "end": 55, "text": "손실의 기울기를 따라 매개변수를 조금씩 고쳐 가는 방식을 경사 하강법이라고 한다."}}},
+   {"key": "스핀 락", "label": "스핀 락", "timing": "unknown", "current": {"start": 21, "end": 25, "surface": "스핀 락"}, "source": {"noteId": "69467e06-07be-5295-9555-13e386ab65f0", "sentence": {"start": 27, "end": 83, "text": "스핀 락이란 잠금을 얻을 때까지 반복해서 확인하며 기다리는 방식이므로 기다리는 동안 CPU 를 쓴다."}}},
+   {"key": "이진 힙", "label": "이진 힙", "timing": "unknown", "current": {"start": 110, "end": 114, "surface": "이진 힙"}, "source": {"noteId": "0f07c37d-1724-5f83-9ccd-964a6f7e4c0d", "sentence": {"start": 8, "end": 44, "text": "이진 힙은 부모가 자식보다 항상 작거나 같은 완전 이진 트리이다."}}}
+  ]
+ },
+ {
+  "noteId": "939896cb-9f3c-51c3-9f7f-030a33fde748",
+  "dismissed": ["스핀 락", "혼잡 제어"],
+  "marks": [
+   {"key": "락 에스컬레이션", "label": "락 에스컬레이션", "timing": "unknown", "current": {"start": 44, "end": 52, "surface": "락 에스컬레이션"}, "source": {"noteId": "6dcf961d-a2a4-5e60-af52-0ea8fba7b609", "sentence": {"start": 29, "end": 76, "text": "락 에스컬레이션은 행 단위 잠금이 너무 많아지면 테이블 잠금 하나로 바꾸는 동작이다."}}},
+   {"key": "경사 하강법", "label": "경사 하강법", "timing": "unknown", "current": {"start": 91, "end": 97, "surface": "경사 하강법"}, "source": {"noteId": "dad24243-3d4a-59d6-9dbf-f63f3c31935c", "sentence": {"start": 10, "end": 55, "text": "손실의 기울기를 따라 매개변수를 조금씩 고쳐 가는 방식을 경사 하강법이라고 한다."}}},
+   {"key": "이진 힙", "label": "이진 힙", "timing": "unknown", "current": {"start": 110, "end": 114, "surface": "이진 힙"}, "source": {"noteId": "0f07c37d-1724-5f83-9ccd-964a6f7e4c0d", "sentence": {"start": 8, "end": 44, "text": "이진 힙은 부모가 자식보다 항상 작거나 같은 완전 이진 트리이다."}}}
+  ]
+ },
+ {
+  "noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c",
+  "dismissed": [],
+  "marks": []
+ },
+ {
+  "noteId": "430346c2-dfd9-5fa7-822f-9d348772124d",
+  "dismissed": [],
+  "marks": [
+   {"key": "탐욕 알고리즘", "label": "탐욕 알고리즘", "timing": "unknown", "current": {"start": 124, "end": 131, "surface": "탐욕 알고리즘"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 132, "end": 171, "text": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다."}}},
+   {"key": "분기 한정법", "label": "분기 한정법", "timing": "unknown", "current": {"start": 14, "end": 20, "surface": "분기 한정법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 211, "end": 245, "text": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다."}}},
+   {"key": "동적 계획법", "label": "동적 계획법", "timing": "unknown", "current": {"start": 98, "end": 104, "surface": "동적 계획법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 95, "end": 131, "text": "동적 계획법은 작은 문제의 답을 저장해 두고 다시 쓰는 방법이다."}}},
+   {"key": "이진 탐색", "label": "이진 탐색", "timing": "unknown", "current": {"start": 43, "end": 48, "surface": "이진 탐색"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 14, "end": 58, "text": "이진 탐색은 정렬된 배열의 가운데를 비교해 탐색 범위를 절반씩 줄이는 방법이다."}}},
+   {"key": "분할 정복", "label": "분할 정복", "timing": "unknown", "current": {"start": 71, "end": 76, "surface": "분할 정복"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 59, "end": 94, "text": "분할 정복은 문제를 작은 문제로 나누어 푼 뒤 합치는 방법이다."}}}
+  ]
+ },
+ {
+  "noteId": "430346c2-dfd9-5fa7-822f-9d348772124d",
+  "dismissed": ["분기 한정법"],
+  "marks": [
+   {"key": "탐욕 알고리즘", "label": "탐욕 알고리즘", "timing": "unknown", "current": {"start": 124, "end": 131, "surface": "탐욕 알고리즘"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 132, "end": 171, "text": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다."}}},
+   {"key": "동적 계획법", "label": "동적 계획법", "timing": "unknown", "current": {"start": 98, "end": 104, "surface": "동적 계획법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 95, "end": 131, "text": "동적 계획법은 작은 문제의 답을 저장해 두고 다시 쓰는 방법이다."}}},
+   {"key": "이진 탐색", "label": "이진 탐색", "timing": "unknown", "current": {"start": 43, "end": 48, "surface": "이진 탐색"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 14, "end": 58, "text": "이진 탐색은 정렬된 배열의 가운데를 비교해 탐색 범위를 절반씩 줄이는 방법이다."}}},
+   {"key": "분할 정복", "label": "분할 정복", "timing": "unknown", "current": {"start": 71, "end": 76, "surface": "분할 정복"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 59, "end": 94, "text": "분할 정복은 문제를 작은 문제로 나누어 푼 뒤 합치는 방법이다."}}},
+   {"key": "백트래킹 기법", "label": "백트래킹 기법", "timing": "unknown", "current": {"start": 151, "end": 158, "surface": "백트래킹 기법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 172, "end": 210, "text": "백트래킹 기법은 해가 될 수 없는 경로를 만나면 되돌아가는 방법이다."}}}
+  ]
+ },
+ {
+  "noteId": "7599f7c9-0e21-5fe5-a5ca-e6a93aadcd8e",
+  "dismissed": [],
+  "marks": [
+   {"key": "분기 한정법", "label": "분기 한정법", "timing": "unknown", "current": {"start": 146, "end": 152, "surface": "분기 한정법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 211, "end": 245, "text": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다."}}},
+   {"key": "백트래킹 기법", "label": "백트래킹 기법", "timing": "unknown", "current": {"start": 93, "end": 100, "surface": "백트래킹 기법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 172, "end": 210, "text": "백트래킹 기법은 해가 될 수 없는 경로를 만나면 되돌아가는 방법이다."}}},
+   {"key": "이진 탐색", "label": "이진 탐색", "timing": "unknown", "current": {"start": 9, "end": 14, "surface": "이진 탐색"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 14, "end": 58, "text": "이진 탐색은 정렬된 배열의 가운데를 비교해 탐색 범위를 절반씩 줄이는 방법이다."}}},
+   {"key": "분할 정복", "label": "분할 정복", "timing": "unknown", "current": {"start": 27, "end": 32, "surface": "분할 정복"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 59, "end": 94, "text": "분할 정복은 문제를 작은 문제로 나누어 푼 뒤 합치는 방법이다."}}},
+   {"key": "동적 계획법", "label": "동적 계획법", "timing": "unknown", "current": {"start": 46, "end": 52, "surface": "동적 계획법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 95, "end": 131, "text": "동적 계획법은 작은 문제의 답을 저장해 두고 다시 쓰는 방법이다."}}}
+  ]
+ },
+ {
+  "noteId": "4640a77b-a307-5172-89bd-abc01a4080b5",
+  "dismissed": [],
+  "marks": [
+   {"key": "분기 한정법", "label": "분기 한정법", "timing": "unknown", "current": {"start": 108, "end": 114, "surface": "분기 한정법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 211, "end": 245, "text": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다."}}},
+   {"key": "동적 계획법", "label": "동적 계획법", "timing": "unknown", "current": {"start": 39, "end": 45, "surface": "동적 계획법"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 95, "end": 131, "text": "동적 계획법은 작은 문제의 답을 저장해 두고 다시 쓰는 방법이다."}}},
+   {"key": "이진 탐색", "label": "이진 탐색", "timing": "unknown", "current": {"start": 9, "end": 14, "surface": "이진 탐색"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 14, "end": 58, "text": "이진 탐색은 정렬된 배열의 가운데를 비교해 탐색 범위를 절반씩 줄이는 방법이다."}}},
+   {"key": "분할 정복", "label": "분할 정복", "timing": "unknown", "current": {"start": 24, "end": 29, "surface": "분할 정복"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 59, "end": 94, "text": "분할 정복은 문제를 작은 문제로 나누어 푼 뒤 합치는 방법이다."}}},
+   {"key": "탐욕 알고리즘", "label": "탐욕 알고리즘", "timing": "unknown", "current": {"start": 74, "end": 81, "surface": "탐욕 알고리즘"}, "source": {"noteId": "76fe3eaa-ad08-5b89-8e30-fcef593d683c", "sentence": {"start": 132, "end": 171, "text": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다."}}}
+  ]
+ }
+]}

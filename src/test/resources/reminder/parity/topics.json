@@ -1,0 +1,9 @@
+[
+ {"id": "9f2cf182-cda4-59cd-96c7-722b8c7cadd3", "name": "자료구조", "termYear": 2022, "term": "first"},
+ {"id": "9689591f-44b0-5a6b-9dca-55a4be5c9a1c", "name": "운영체제", "termYear": 2022, "term": "second"},
+ {"id": "4f72d334-a9ba-5d5f-a6d4-227ab0fff5d3", "name": "데이터베이스", "termYear": 2023, "term": "first"},
+ {"id": "2e32176b-1ed4-582c-8193-27c7e9077af3", "name": "컴퓨터 네트워크", "termYear": 2023, "term": "second"},
+ {"id": "c0f92b65-f7ec-5d39-89ec-39a862f7b7e3", "name": "기계학습", "termYear": 2023, "term": "winter"},
+ {"id": "d0f88f81-f60e-5704-bd67-3ca6a3834808", "name": "소프트웨어공학", "termYear": null, "term": null},
+ {"id": "68305955-9793-574d-bb9d-b55876e35e0e", "name": "알고리즘", "termYear": 2023, "term": "winter"}
+]

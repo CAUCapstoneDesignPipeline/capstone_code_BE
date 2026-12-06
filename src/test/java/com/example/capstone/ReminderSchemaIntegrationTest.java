@@ -46,7 +46,7 @@ class ReminderSchemaIntegrationTest {
         assertThat(flagsBefore).hasSize(4);
         assertThat(query("select count(*) from information_schema.tables where table_name like 'reminder%'")).containsExactly("0");
 
-        migrate(null);
+        migrate("21");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("21");
         assertThat(query("select to_jsonb(f)::text from feature_flag f where key<>'reminder' order by key")).isEqualTo(flagsBefore);
