@@ -284,6 +284,72 @@ class ReminderCriteriaTest {
         assertEquals(List.of("a"), sources(CRITERIA.marks(n, List.of(n, kept, other), Set.of())));
     }
 
+    // ---- 긴 공백 ----
+
+    @Test void 겹친_공백_수량자를_풀어_쓴_정규식은_같은_글자열을_받는다() throws IOException {
+        // 운영 설정의 정의 꼴 패턴은 모두 키워드 뒤의 \s*(?:(...))?\s*(?:**|__|`)?\s* 를 풀어 쓴다
+        List<String> raw = new ArrayList<>();
+        try (var in = ReminderCriteriaTest.class.getResourceAsStream("/reminder/criteria.json")) {
+            JsonMapper.builder().build().readTree(in).path("sentence").path("definition_patterns").forEach(p -> raw.add(p.asString()));
+        }
+        assertEquals(6, raw.size());
+        String tangled = "\\s*(?:\\([^()\\n]{1,40}\\))?\\s*(?:\\*\\*|__|`)?\\s*";
+        String untangled = "(?:\\s*(?:\\([^()\\n]{1,40}\\)))?(?:\\s*(?:\\*\\*|__|`))?\\s*";
+        for (String p : raw) {
+            assertTrue(p.contains(tangled), p);
+            assertEquals(p.replace(tangled, untangled), ReminderPattern.untangle(p));
+        }
+        // 바꾸기 전과 뒤가 짧은 글자열 모두에서 같은 답을 낸다. 수량자가 더 붙은 \s*와 글자 묶음 안의 글자는 바꾸지 않는다
+        String before = "a\\s*(?:\\(b\\))?\\s*(?:\\*|_)?\\s*c";
+        String after = ReminderPattern.untangle(before);
+        assertEquals("a(?:\\s*(?:\\(b\\)))?(?:\\s*(?:\\*|_))?\\s*c", after);
+        java.util.regex.Pattern x = java.util.regex.Pattern.compile(before);
+        java.util.regex.Pattern y = java.util.regex.Pattern.compile(after);
+        char[] alphabet = {'a', 'b', 'c', ' ', '(', ')', '*', '_'};
+        for (int length = 0; length <= 6; length++) {
+            int total = (int) Math.pow(alphabet.length, length);
+            for (int code = 0; code < total; code++) {
+                StringBuilder text = new StringBuilder();
+                for (int i = 0, rest = code; i < length; i++, rest /= alphabet.length) {
+                    text.append(alphabet[rest % alphabet.length]);
+                }
+                assertEquals(x.matcher(text).find(), y.matcher(text).find(), text.toString());
+            }
+        }
+        for (String same : List.of("a\\s*(?:b)?\\s*?c", "a\\s*(?:b)??\\s*c", "[\\s*(?:b)?\\s*]", "a\\\\s*(?:b)?\\s*c", "a\\s*(?:b")) {
+            assertEquals(same, ReminderPattern.untangle(same));
+        }
+    }
+
+    @Test void 키워드_뒤에_공백이_2000자_이어진_문장도_정의_꼴인지_빨리_가린다() {
+        String key = "캐시 메모리";
+        String spaces = " ".repeat(2000);
+        // 정의 꼴 패턴 여섯 개의 키워드 앞뒤 모양이고 모두 정의가 아니다. 바꾸기 전에는 공백 400자에 패턴 하나가 0.2~0.6초, 2000자에 수십 초였다
+        String old = String.join("\n", key + spaces + "x", key + ":" + spaces + "x", "| " + key + " |" + spaces + "x |", "- " + key + spaces + "은 x",
+                "충돌 처리가 필요하다.");
+        String now = "인덱스는 캐시 메모리로 만든다. 충돌 처리도 본다.";
+        Note n = note("n", DB, 9000L, "인덱스", now, key, "충돌 처리");
+        long started = System.nanoTime();
+        assertTrue(CRITERIA.marks(n, List.of(n, note("o", DS, 1000L, "정리", old, key, "충돌 처리")), Set.of()).isEmpty());
+        // 같은 노트에 정의 문장이 더 있으면 그 문장을 보인다
+        String def = "캐시 메모리는 자주 쓰는 데이터를 둔 빠른 저장소이다.";
+        List<Mark> marks = CRITERIA.marks(n, List.of(n, note("o", DS, 1000L, "정리", old + "\n" + def, key, "충돌 처리")), Set.of());
+        assertEquals(List.of(key), keys(marks));
+        assertEquals(def, marks.getFirst().source().text());
+        assertTrue(System.nanoTime() - started < ReminderCriteria.REGEX_LIMIT.toNanos(), "두 번의 계산이 정규식 상한 안에 끝나야 함");
+    }
+
+    @Test void 정규식이_시간_상한을_넘으면_더_돌지_않고_실패한다() {
+        // "X:" 뒤 공백은 남은 글자를 다시 훑는 미리 보기 때문에 공백 수의 제곱으로 느려진다(공백 5만 자에 패턴 하나가 10초 넘게 걸린다)
+        String key = "캐시 메모리";
+        String old = key + ":" + " ".repeat(50_000) + "x\n충돌 처리가 필요하다.";
+        Note n = note("n", DB, 9000L, "인덱스", "인덱스는 캐시 메모리로 만든다. 충돌 처리도 본다.", key, "충돌 처리");
+        Note o = note("o", DS, 1000L, "정리", old, key, "충돌 처리");
+        long started = System.nanoTime();
+        assertThrows(ReminderCriteria.RegexTimeoutException.class, () -> CRITERIA.marks(n, List.of(n, o), Set.of()));
+        assertTrue(System.nanoTime() - started < ReminderCriteria.REGEX_LIMIT.toNanos() * 3, "상한을 넘은 뒤 곧 멈춰야 함");
+    }
+
     @Test void 서버의_두_단계_입력은_전체_입력과_같은_표시를_낸다() {
         Note n = note("n", DB, 9000L, "인덱스", NOW, BOTH);
         Note a = note("a", OS, 2000L, "해시 테이블", OLD, BOTH);

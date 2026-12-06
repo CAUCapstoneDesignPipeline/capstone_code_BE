@@ -2,6 +2,7 @@ package com.example.capstone.reminder.domain;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -45,10 +46,17 @@ import java.util.regex.Pattern;
  * <li>그만 보기한 key를 빼고 점수 내림차순, 예전 노트 언급 수 내림차순, key 오름차순으로 max_marks개.</li>
  * </ol>
  * 문자열 순서는 파이썬처럼 코드 포인트 순이다.
+ * <p>
+ * 정규식(정의 꼴·제외 패턴)은 한 번의 {@link #marks(Note, Corpus, Map, Set)}에서 모두 합쳐 {@link #REGEX_LIMIT} 안에 끝나야 한다. 넘으면
+ * {@link RegexTimeoutException}이다. 공백이 수만 자 이어진 문장처럼 되돌아가기가 커지는 입력에서 요청 하나가 스레드를 오래 잡지 않게 하는 상한이고,
+ * 보통의 노트는 이 시간의 천분의 일도 쓰지 않는다.
  */
 public final class ReminderCriteria {
     public static final String EARLIER = "earlier";
     public static final String UNKNOWN = "unknown";
+
+    /** 한 번의 표시 계산에서 정규식에 쓸 수 있는 시간. */
+    public static final Duration REGEX_LIMIT = Duration.ofSeconds(1);
 
     private static final Comparator<String> PYTHON_ORDER = ReminderText::compare;
 
@@ -135,6 +143,7 @@ public final class ReminderCriteria {
      */
     public List<Mark> marks(Note note, Corpus corpus, Map<String, Note> details, Set<String> dismissed) {
         corpus.require(note.id());
+        Budget budget = new Budget(System.nanoTime() + REGEX_LIMIT.toNanos());
         Set<String> currentKeys = senseKeys(note.concepts().stream().map(Concept::key).toList(), corpus);
         Map<String, List<Pattern>> definitions = new HashMap<>();
         Map<String, Index> indexes = new HashMap<>();
@@ -154,7 +163,7 @@ public final class ReminderCriteria {
                         .orElseThrow(() -> new IllegalArgumentException("노트 " + source.id() + "의 key 목록과 개념이 다르다: " + key));
                 Index index = indexes.computeIfAbsent(source.id(), id -> new Index(source.body()));
                 List<Pattern> patterns = definitions.computeIfAbsent(key, this::definitionPatterns);
-                Integer sentence = definitionSentence(index, sourceConcept, patterns);
+                Integer sentence = definitionSentence(index, sourceConcept, patterns, budget);
                 if (sentence == null) {
                     continue;   // 설명한 노트가 아니다(정의 꼴 문장 없음)
                 }
@@ -294,10 +303,10 @@ public final class ReminderCriteria {
     }
 
     /** criteria.pick_sentence(definition_only)와 explained_by(definition): 후보 문장 가운데 정의 꼴인 첫 문장 번호. */
-    private Integer definitionSentence(Index index, Concept concept, List<Pattern> patterns) {
-        for (int si : candidates(index, concept)) {
+    private Integer definitionSentence(Index index, Concept concept, List<Pattern> patterns, Budget budget) {
+        for (int si : candidates(index, concept, budget)) {
             ReminderText.Sentence s = index.sentences.get(si);
-            String text = index.body.substring(s.start(), s.end());
+            CharSequence text = budget.watch(index.body.substring(s.start(), s.end()));
             for (Pattern pattern : patterns) {
                 if (pattern.matcher(text).find()) {
                     return si;
@@ -308,7 +317,7 @@ public final class ReminderCriteria {
     }
 
     /** criteria.sentence_candidates: 언급이 든 문장(앞에서부터, 겹침 없이)에서 제목줄과 skip_patterns에 걸린 문장을 뺀다. */
-    private List<Integer> candidates(Index index, Concept concept) {
+    private List<Integer> candidates(Index index, Concept concept, Budget budget) {
         Set<Integer> seen = new HashSet<>();
         List<Integer> out = new ArrayList<>();
         for (Mention mention : concept.mentions().stream().sorted(MENTION_ORDER).toList()) {
@@ -320,7 +329,7 @@ public final class ReminderCriteria {
             if (config.skipHeadings() && s.level() > 0) {
                 continue;
             }
-            String text = index.body.substring(s.start(), s.end());
+            CharSequence text = budget.watch(index.body.substring(s.start(), s.end()));
             if (config.skipPatterns().stream().anyMatch(p -> p.find(text))) {
                 continue;
             }
@@ -376,6 +385,58 @@ public final class ReminderCriteria {
                 return c;
             }
             return ReminderText.compare(id, other.id);
+        }
+    }
+
+    /** 정규식이 {@link #REGEX_LIMIT}를 넘겨 표시 계산을 멈췄다. */
+    public static final class RegexTimeoutException extends RuntimeException {
+        RegexTimeoutException() {
+            super("전에 배운 내용 알림의 정규식이 " + REGEX_LIMIT.toMillis() + "ms를 넘었다");
+        }
+    }
+
+    /** 한 번의 표시 계산이 정규식에 쓸 수 있는 남은 시간. */
+    private static final class Budget {
+        private final long deadline;
+        private int reads;
+
+        Budget(long deadline) {
+            this.deadline = deadline;
+        }
+
+        CharSequence watch(String text) {
+            return new Watched(text, this);
+        }
+
+        /** 정규식이 글자를 4096번 읽을 때마다 시계를 본다. */
+        void read() {
+            if ((++reads & 0xFFF) == 0 && System.nanoTime() - deadline > 0) {
+                throw new RegexTimeoutException();
+            }
+        }
+    }
+
+    /** 정규식이 읽을 때마다 남은 시간을 세는 글자열. 글자는 text 그대로다. */
+    private record Watched(String text, Budget budget) implements CharSequence {
+        @Override
+        public int length() {
+            return text.length();
+        }
+
+        @Override
+        public char charAt(int index) {
+            budget.read();
+            return text.charAt(index);
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            return new Watched(text.substring(start, end), budget);
+        }
+
+        @Override
+        public String toString() {
+            return text;
         }
     }
 

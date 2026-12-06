@@ -14,6 +14,10 @@ import java.util.regex.PatternSyntaxException;
  * <li>정의 꼴 패턴의 {K}는 키워드(글자 그대로), {V}는 받침 없는 한글 음절 한 글자다.</li>
  * </ul>
  * 두 언어의 뜻이 다른 문법(\w, \b, 역참조, 이름 있는 묶음 등)은 받지 않는다. 기준 설정은 이것들을 쓰지 않는다.
+ * <p>
+ * 옮기기 전에 {@code \s*(?:G)?\s*}를 같은 글자열을 받는 {@code (?:\s*(?:G))?\s*}로 바꾼다({@link #untangle}). 정의 꼴 패턴은 키워드 뒤에
+ * 이 모양이 이어져 있어, 키워드 뒤에 공백이 길게 이어지고 정의 꼴이 아닌 문장에서 되돌아가기가 공백 수의 세제곱으로 늘었다. 받는 글자열이 같으므로
+ * 문장이 정의 꼴인지(find의 참·거짓)는 바꾸기 전과 같고, 설정 파일과 실험의 결과도 그대로다.
  */
 public final class ReminderPattern {
     public static final int FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.UNIX_LINES;
@@ -42,19 +46,19 @@ public final class ReminderPattern {
 
     /** 문장 제외 패턴(skip_patterns). {K}·{V}는 파이썬처럼 글자 그대로다. */
     public static ReminderPattern plain(String python) {
-        return new ReminderPattern(List.of(translate(python, false, new ArrayList<>())));
+        return new ReminderPattern(List.of(translate(untangle(python), false, new ArrayList<>())));
     }
 
     /** 정의 꼴 패턴(definition_patterns). 시험 삼아 키워드 하나로 만들어 본다. */
     public static ReminderPattern definition(String python) {
         List<String> parts = new ArrayList<>();
-        parts.add(translate(python, true, parts));
+        parts.add(translate(untangle(python), true, parts));
         ReminderPattern pattern = new ReminderPattern(parts);
         pattern.withKey("시험 key");
         return pattern;
     }
 
-    public boolean find(String text) {
+    public boolean find(CharSequence text) {
         if (plain == null) {
             throw new IllegalStateException("키워드가 필요한 패턴이다");
         }
@@ -182,6 +186,69 @@ public final class ReminderPattern {
             throw new IllegalArgumentException("정규식을 옮길 수 없다: " + python, exception);
         }
         return last;
+    }
+
+    /**
+     * 파이썬 정규식 안의 {@code \s*(?:G)?\s*}를 {@code (?:\s*(?:G))?\s*}로 바꾼다. 둘 다 받는 글자열은 "공백, 그 뒤에 G와 공백이 오거나 오지 않음"으로
+     * 같다. 바꾼 뒤에는 앞의 공백을 G가 있을 때만 따로 읽으므로, 공백을 세 \s*에 나눠 주는 가짓수가 사라진다. 뒤의 \s*는 남겨 두어 이어진 같은 모양
+     * ({@code \s*(?:P)?\s*(?:B)?\s*})도 차례로 바뀐다. 뒤의 \s*에 수량자가 더 붙었거나 G가 닫히지 않으면 바꾸지 않는다.
+     */
+    public static String untangle(String python) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < python.length()) {
+            if (python.startsWith("\\s*(?:", i)) {
+                int close = groupEnd(python, i + 3);
+                int after = close + 1 + "?\\s*".length();
+                if (close > 0 && python.startsWith("?\\s*", close + 1) && (after >= python.length() || "?*+{".indexOf(python.charAt(after)) < 0)) {
+                    out.append("(?:\\s*").append(python, i + 3, close + 1).append(")?");
+                    i = close + 2;   // 뒤의 \s*에서 다시 본다
+                    continue;
+                }
+            }
+            int next = token(python, i);
+            out.append(python, i, next);
+            i = next;
+        }
+        return out.toString();
+    }
+
+    /** open의 ( 와 짝인 ) 의 위치. 없으면 -1. */
+    private static int groupEnd(String python, int open) {
+        int depth = 0;
+        int i = open;
+        while (i < python.length()) {
+            char c = python.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return i;
+            }
+            i = token(python, i);
+        }
+        return -1;
+    }
+
+    /** i에서 시작하는 낱말 하나(\ 와 그 뒤 글자, 글자 묶음 전체, 또는 글자 하나)의 끝. */
+    private static int token(String python, int i) {
+        char c = python.charAt(i);
+        if (c == '\\') {
+            return Math.min(i + 2, python.length());
+        }
+        if (c != '[') {
+            return i + 1;
+        }
+        int j = i + 1;
+        if (j < python.length() && python.charAt(j) == '^') {
+            j++;
+        }
+        if (j < python.length() && python.charAt(j) == ']') {
+            j++;   // 맨 앞의 ] 는 글자다(옮길 때 거절한다)
+        }
+        while (j < python.length() && python.charAt(j) != ']') {
+            j += python.charAt(j) == '\\' ? 2 : 1;
+        }
+        return Math.min(j + 1, python.length());
     }
 
     private static String escape(String python, char e, boolean inClass) {
