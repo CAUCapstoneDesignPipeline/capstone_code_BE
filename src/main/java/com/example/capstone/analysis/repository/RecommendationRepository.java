@@ -22,7 +22,7 @@ public class RecommendationRepository {
     public static final int CARD_LIMIT=5;
     /** 답할 수 있는 추천 목록의 상한. */
     public static final int OPEN_LIMIT=500;
-    /** 노트가 지워진 작업은 행이 남아도(V25) 없는 작업과 같게 다룬다(지운 노트의 추천 작업 조회는 404). */
+    /** 노트가 지워진 작업은 행이 남아도(V24) 없는 작업과 같게 다룬다(지운 노트의 추천 작업 조회는 404). */
     private static final String JOB="""
         select jsonb_build_object('id',j.id,'noteId',j.note_id,'status',j.status,'lifecycleState',j.lifecycle_state,'createdAt',j.created_at,'finishedAt',j.finished_at)::text
         from analysis_job j join note requested on requested.id=j.note_id and requested.user_id=j.user_id

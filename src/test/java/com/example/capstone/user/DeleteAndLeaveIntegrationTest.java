@@ -1,6 +1,7 @@
 package com.example.capstone.user;
 
 import java.text.Normalizer;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,12 +26,19 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import com.example.capstone.analysis.client.AiHttpClient;
 import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.config.ExternalKnowledgeProperties;
+import com.example.capstone.analysis.repository.ExternalKnowledgeRepository;
+import com.example.capstone.analysis.repository.RecommendationRepository;
+import com.example.capstone.analysis.service.ExternalKnowledgeService;
 import com.example.capstone.analysis.support.ScriptedAiServer;
 import com.example.capstone.analysis.worker.AnalysisPipeline;
 import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
@@ -39,6 +47,7 @@ import com.example.capstone.analysis.worker.AnalysisWorker;
 import com.example.capstone.mcp.McpIntegrationSupport;
 import com.example.capstone.user.domain.AppUser;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -66,6 +75,11 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
     }
     static final String MCP_RESOURCE="http://localhost/api/mcp";
     @Autowired AnalysisWorker worker;
+    @Autowired ExternalKnowledgeRepository externalKnowledgeRepository;
+    @Autowired RecommendationRepository recommendationRepository;
+    @Autowired AiHttpClient aiHttpClient;
+    @Autowired AiPipelineConfiguration aiPipelineConfiguration;
+    @Autowired TransactionTemplate transactionTemplate;
 
     @BeforeEach void graph() { jdbc.update("update feature_flag set enabled=true where key='graph_v2'"); }
 
@@ -126,6 +140,47 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
 
         assertThat(rows(otherId)).isEqualTo(otherRows);
         assertThat(views(otherBearer)).isEqualTo(otherViews);
+    }
+
+    @Test void 근거_노트를_지우면_그_문장이_외부_AI로_나가지_않고_남는_작업_행에서도_글이_빠진다() throws Exception {
+        UUID a=noteAs(bearer,"재시도 정책","클라이언트는 응답 시간이 초과되면 요청을 재전송한다.");
+        UUID b=noteAs(bearer,"멱등성","멱등한 연산은 여러 번 실행해도 결과가 같다.");
+        action.set(w->output(result(w,List.of(a,b),"외부 지식을 기다리는 결론")));
+        UUID job=analyze(a,bearer);
+        UUID result=jdbc.queryForObject("select id from analysis_result where job_id=?",UUID.class,job);
+        UUID snapshot=jdbc.queryForObject("select id from analysis_snapshot where job_id=? and original_note_id=?",UUID.class,job,b);
+        // 외부 지식 대기열에 들어간 카드와, 지울 노트의 스냅숏에서 나온 그래프 항목·사실
+        transactionTemplate.executeWithoutResult(status->externalKnowledgeRepository.enqueue(userId,result));
+        jdbc.update("""
+            insert into analysis_graph_item(id,user_id,job_id,snapshot_id,kind,external_ref,value)
+            values(gen_random_uuid(),?,?,?,'relation','r1',jsonb_build_object('evidence',jsonb_build_array(jsonb_build_object('quote','멱등한 연산'))))
+            """,userId,job,snapshot);
+        jdbc.update("""
+            insert into analysis_fact(id,user_id,job_id,snapshot_id,external_ref,kind,subject_key,profile_version,value,provenance,start_offset,end_offset,quote)
+            values(gen_random_uuid(),?,?,?,'f1','stated_result','멱등성','fixture','{}'::jsonb,'{}'::jsonb,0,6,'멱등한 연산')
+            """,userId,job,snapshot);
+        assertThat(count("select count(*) from recommendation_external_knowledge where result_id=? and status='pending'",result)).isEqualTo(1);
+        Map<String,String> otherRows=rows(otherId);
+
+        call("DELETE","/api/notes/"+b,null).andExpect(status().isNoContent());
+
+        assertThat(count("select count(*) from recommendation_external_knowledge where result_id=?",result)).isZero();
+        var external=new ExternalKnowledgeService(new ExternalKnowledgeProperties(true,"fixture",3),externalKnowledgeRepository,recommendationRepository,
+                aiHttpClient,aiPipelineConfiguration,mapper,transactionTemplate);
+        assertThat(aiHttpClient.configured()).isTrue();
+        server.clearRequests();
+        assertThat(external.runOne()).isFalse();
+        assertThatThrownBy(()->server.takeRequest(Duration.ofMillis(200))).isInstanceOf(IllegalStateException.class);
+        // 스냅숏 본문은 비우고 그 스냅숏의 그래프 항목·사실은 지운다. 제목과 결과 근거의 인용 문장은 근거 소실 표시에 남는다
+        assertThat(jdbc.queryForObject("select body from analysis_snapshot where id=?",String.class,snapshot)).isEmpty();
+        assertThat(jdbc.queryForObject("select title from analysis_snapshot where id=?",String.class,snapshot)).isEqualTo("멱등성");
+        assertThat(count("select count(*) from analysis_graph_item where snapshot_id=?",snapshot)).isZero();
+        assertThat(count("select count(*) from analysis_fact where snapshot_id=?",snapshot)).isZero();
+        assertThat(count("select count(*) from analysis_result_evidence where result_id=? and snapshot_id=?",result,snapshot)).isEqualTo(1);
+        // 남은 노트의 스냅숏은 그대로다
+        assertThat(jdbc.queryForObject("select body from analysis_snapshot where job_id=? and original_note_id=?",String.class,job,a))
+                .isEqualTo("클라이언트는 응답 시간이 초과되면 요청을 재전송한다.");
+        assertThat(rows(otherId)).isEqualTo(otherRows);
     }
 
     @Test void 연결을_끊으면_keep은_노트를_남기고_delete는_노트를_삭제_규칙대로_지운다() throws Exception {

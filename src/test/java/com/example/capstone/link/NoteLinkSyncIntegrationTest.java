@@ -249,6 +249,36 @@ class NoteLinkSyncIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 글로_저장할_수_없는_본문은_그_파일만_넘기고_같은_요청의_다른_파일은_반영한다() throws Exception {
+        UUID link = link("학교 노트");
+        UUID sync = start(link);
+        // UTF-16 파일을 UTF-8로 읽으면 글자마다 U+0000이 섞인다.
+        JsonNode first = send(link, sync, List.of(
+                file("정상.md", "a", "정상 본문"),
+                file("utf16.txt", "b", "가\u0000나\u0000"),
+                file("기존.md", "c", "처음")));
+        assertThat(statuses(first)).containsExactly("created", "skipped", "created");
+        assertThat(reasons(first)).containsExactly(null, "unsupported_type", null);
+        assertThat(first.path("results").get(1).has("noteId")).isFalse();
+        call("POST", finish(link, sync), null).andExpect(status().isOk());
+        UUID existing = noteId(first, 2);
+
+        // 이미 노트가 있던 경로면 노트를 그대로 두고 본 경로로 친다. 짝 없는 서로게이트(JSON의 \ud800)도 같다.
+        UUID again = start(link);
+        String request = body(List.of(file("기존.md", "d", "바뀜\u0000"), file("새 파일.md", "e", "LONE"), manifest("정상.md", "a")))
+                .replace("LONE", "앞\\ud800뒤");
+        JsonNode second = json(call("POST", files(link, again), request).andExpect(status().isOk()));
+        assertThat(statuses(second)).containsExactly("skipped", "skipped", "unchanged");
+        assertThat(reasons(second)).containsExactly("unsupported_type", "unsupported_type", null);
+        assertThat(noteId(second, 0)).isEqualTo(existing);
+        call("POST", finish(link, again), null).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("select body from note where id=?", String.class, existing)).isEqualTo("처음");
+        assertThat(jdbc.queryForObject("select version from note where id=?", Integer.class, existing)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=? and external_missing", Integer.class, userId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=?", Integer.class, userId)).isEqualTo(2);
+    }
+
+    @Test
     void 한도를_넘는_요청은_413이고_반영하지_않는다() throws Exception {
         UUID link = link("학교 노트");
         UUID sync = start(link);

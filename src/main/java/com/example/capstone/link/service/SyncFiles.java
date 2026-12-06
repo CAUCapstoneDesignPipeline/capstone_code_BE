@@ -23,7 +23,8 @@ import com.example.capstone.global.validation.TextValidation;
  *   <li>형식 검사(400, 요청 전체 미반영): NFC로 맞춘 뒤 '/'로 시작·끝, 빈 조각, '.'·'..' 조각, 역슬래시, 제어 문자, 1,024자 초과, 255자 초과 조각,
  *       한 요청 안의 같은 경로.</li>
  *   <li>파일만 넘기는 조건({@link #skipReason}): 점으로 시작하는 조각(hidden), 받는 확장자가 아님(unsupported_type),
- *       폴더 이름이 주제 이름 규칙(1~50자)에, 확장자를 뺀 파일 이름이 노트 제목 규칙(1~200자)에 맞지 않음(invalid_name).</li>
+ *       폴더 이름이 주제 이름 규칙(1~50자)에, 확장자를 뺀 파일 이름이 노트 제목 규칙(1~200자)에 맞지 않음(invalid_name).
+ *       본문을 글로 저장할 수 없음({@link #storable}이 false, unsupported_type).</li>
  * </ul>
  */
 public final class SyncFiles {
@@ -130,6 +131,24 @@ public final class SyncFiles {
     }
 
     public static int chars(String text) { return text.codePointCount(0, text.length()); }
+
+    /**
+     * 본문을 노트 본문(PostgreSQL text)으로 저장할 수 있는지. U+0000이나 짝 없는 서로게이트가 있으면 false다.
+     * UTF-16으로 저장된 파일을 UTF-8로 읽으면 글자마다 U+0000이 섞인다. 이런 파일은 글 파일로 읽지 못한 것으로 보고 그 파일만 넘긴다.
+     */
+    public static boolean storable(String body) {
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c == 0) return false;
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= body.length() || !Character.isLowSurrogate(body.charAt(i + 1))) return false;
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static boolean fits(String name, int max) {
         return !name.isEmpty() && !name.contains("/") && chars(name) <= max;

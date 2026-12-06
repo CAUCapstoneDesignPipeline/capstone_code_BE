@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
  * 탈퇴(POST /account/delete)에서 분석 쪽을 뺀 나머지 행을 지운다. 분석 쪽은 계정의 분석 결과 초기화와 같은 순서
  * (DeveloperAnalysisResetRepository.reset)를 먼저 따른다. 모든 문장은 대상 사용자의 행만 고른다.
  * <p>
- * 사용자를 가리키는 표(V1~V25, user_id 열 또는 app_user FK)와 지우는 자리:
+ * 사용자를 가리키는 표(V1~V24, user_id 열 또는 app_user FK)와 지우는 자리:
  * <ul>
  *   <li>분석(reset이 지움): analysis_review_event, recommendation_feedback, recommendation_external_knowledge, analysis_result_evidence,
  *       analysis_dependency, analysis_result(analysis_analogy·analysis_analogy_item 함께), analysis_graph_item, analysis_fact, analogy_memo,

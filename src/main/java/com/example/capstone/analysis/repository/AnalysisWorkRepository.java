@@ -167,28 +167,41 @@ public class AnalysisWorkRepository {
           """,Map.of());
     }
     /**
-     * 다음 작업을 선점한다. single(노트 하나를 요청한 작업)을 먼저 지금처럼 접수 순서로 처리한다. batch(일괄 접수)는 받을 single이 없을 때만 시작하며
-     * 하나를 시작할 때마다 다시 따진다: (1) 다른 주제에 분석된 노트가 있는 노트 (2) 같은 주제에 분석된 노트가 적은 노트
-     * (3) 마지막 분석이 오래전에 끝난 주제의 노트(분석된 적 없는 주제가 가장 앞) (4) 최근에 고친 노트(연결된 노트는 바깥 파일의 수정 시각).
-     * 미분류 노트끼리는 같은 주제로 본다. batch는 처음 선점할 때 기한을 그때부터 runSeconds로 다시 정해 기다린 시간이 기한에 들어가지 않는다.
+     * 다음 작업을 선점한다. single(노트 하나를 요청한 작업)을 먼저 지금처럼 접수 순서로 처리한다. single 선점은 일괄 작업이 없을 때와 같은 문장이라
+     * 대기 중인 batch가 많아도 느려지지 않는다. batch(일괄 접수)는 받을 single이 없을 때만 {@link #claimBatch}로 시작한다.
      */
     public JsonNode claim(UUID token,long runSeconds) {
         expire();
+        JsonNode single=db.one("""
+          with candidate as (select id from analysis_job where user_id is not null and deadline>clock_timestamp() and attempt<3 and queue_class='single'
+           and (lifecycle_state='queued' or (lifecycle_state='running' and lease_until<clock_timestamp())) order by created_at,id for update skip locked limit 1)
+          update analysis_job j set status='running',lifecycle_state='running',attempt=attempt+1,lease_token=:token,
+           lease_until=least(deadline,clock_timestamp()+interval '60 seconds'),started_at=coalesce(started_at,clock_timestamp()),
+           graph_revision=coalesce(j.graph_revision,(select u.graph_revision from app_user u where u.id=j.user_id))
+          from candidate c where j.id=c.id returning to_jsonb(j)::text
+          """,Map.of("token",token));
+        return single!=null?single:claimBatch(token,runSeconds);
+    }
+    /**
+     * batch 작업 하나를 선점한다. 하나를 시작할 때마다 다시 따진다: (1) 다른 주제에 분석된 노트가 있는 노트 (2) 같은 주제에 분석된 노트가 적은 노트
+     * (3) 마지막 분석이 오래전에 끝난 주제의 노트(분석된 적 없는 주제가 가장 앞) (4) 최근에 고친 노트(연결된 노트는 바깥 파일의 수정 시각).
+     * 미분류 노트끼리는 같은 주제로 본다. 처음 선점할 때 기한을 그때부터 runSeconds로 다시 정해 기다린 시간이 기한에 들어가지 않는다.
+     */
+    private JsonNode claimBatch(UUID token,long runSeconds) {
         return db.one("""
           with candidate as (select j.id from analysis_job j join note n on n.id=j.note_id
-           where j.user_id is not null and j.deadline>clock_timestamp() and j.attempt<3
+           where j.user_id is not null and j.deadline>clock_timestamp() and j.attempt<3 and j.queue_class='batch'
             and (j.lifecycle_state='queued' or (j.lifecycle_state='running' and j.lease_until<clock_timestamp()))
-           order by j.queue_class='batch',
-            case when j.queue_class='batch' then not exists(select 1 from note o where o.user_id=j.user_id and o.topic_id is distinct from n.topic_id
-             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')) end,
-            case when j.queue_class='batch' then (select count(*) from note o where o.user_id=j.user_id and o.topic_id is not distinct from n.topic_id
-             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')) end,
-            case when j.queue_class='batch' then (select max(d.finished_at) from analysis_job d join note o on o.id=d.note_id where o.user_id=j.user_id
-             and o.topic_id is not distinct from n.topic_id and d.lifecycle_state='succeeded') end nulls first,
-            case when j.queue_class='batch' then coalesce(n.external_modified_at,n.updated_at) end desc,
+           order by not exists(select 1 from note o where o.user_id=j.user_id and o.topic_id is distinct from n.topic_id
+             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')),
+            (select count(*) from note o where o.user_id=j.user_id and o.topic_id is not distinct from n.topic_id
+             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')),
+            (select max(d.finished_at) from analysis_job d join note o on o.id=d.note_id where o.user_id=j.user_id
+             and o.topic_id is not distinct from n.topic_id and d.lifecycle_state='succeeded') nulls first,
+            coalesce(n.external_modified_at,n.updated_at) desc,
             j.created_at,j.id
            for update of j skip locked limit 1),
-          timing as (select j.id,case when j.queue_class='batch' and j.started_at is null then clock_timestamp()+make_interval(secs=>:run) else j.deadline end deadline
+          timing as (select j.id,case when j.started_at is null then clock_timestamp()+make_interval(secs=>:run) else j.deadline end deadline
            from analysis_job j join candidate c on c.id=j.id)
           update analysis_job j set status='running',lifecycle_state='running',attempt=attempt+1,lease_token=:token,deadline=t.deadline,
            lease_until=least(t.deadline,clock_timestamp()+interval '60 seconds'),started_at=coalesce(started_at,clock_timestamp()),

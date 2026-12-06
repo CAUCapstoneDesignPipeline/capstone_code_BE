@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * V25(근거로 쓰인 노트의 삭제, #217). 자료가 든 V23 DB에 덧붙여도 기존 행이 그대로이고,
+ * V24(근거로 쓰인 노트의 삭제, #217). 자료가 든 V23 DB에 덧붙여도 기존 행이 그대로이고,
  * 노트를 지워도 분석 작업 행이 원래 노트 id로 남으며, 작업을 만들 때는 여전히 같은 사용자의 노트가 있어야 한다.
  */
 @Testcontainers
@@ -36,7 +36,7 @@ class NoteDeleteSchemaIntegrationTest {
     }
 
     @Test
-    void 자료가_든_V23_DB에_V25를_덧붙여도_행은_그대로고_노트를_지우면_작업_행이_남는다() throws Exception {
+    void 자료가_든_V23_DB에_V24를_덧붙여도_행은_그대로고_노트를_지우면_작업_행이_남는다() throws Exception {
         open("upgrade");
         migrate("23");
         UUID user = insert("insert into app_user(email, display_name) values ('a@example.com', '사용자') returning id");
@@ -50,7 +50,7 @@ class NoteDeleteSchemaIntegrationTest {
 
         migrate(null);
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("25");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("24");
         assertThat(query("select to_jsonb(j)::text from analysis_job j order by id")).isEqualTo(jobsBefore);
         assertThat(query("select to_jsonb(n)::text from note n order by id")).isEqualTo(notesBefore);
         assertThat(query("select count(*) from pg_constraint where conrelid='analysis_job'::regclass and contype='f' and confrelid='note'::regclass"))

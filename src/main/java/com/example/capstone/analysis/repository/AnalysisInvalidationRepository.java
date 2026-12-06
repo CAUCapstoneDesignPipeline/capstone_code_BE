@@ -35,7 +35,7 @@ public class AnalysisInvalidationRepository {
         propagate(user);
     }
     /**
-     * 지우는 노트가 요청한 작업. 노트가 지워져도 작업 행은 남으므로(V25) 대기·진행 중이면 여기서 끝내 worker가 받지 않게 한다.
+     * 지우는 노트가 요청한 작업. 노트가 지워져도 작업 행은 남으므로(V24) 대기·진행 중이면 여기서 끝내 worker가 받지 않게 한다.
      * 스냅숏이 아직 없는 작업도 요청 노트로 찾는다. 지운 노트는 다시 접수하지 않는다.
      * 비슷한 개념 결과는 검토 이력이 없어 예전처럼(작업이 함께 지워지던 때) 그 노트가 요청한 작업의 결과를 지운다.
      * user_id가 없는 예전 작업(V3 이전)은 결과를 가질 수 없어 예전처럼 행을 지운다.
@@ -53,6 +53,35 @@ public class AnalysisInvalidationRepository {
            and exists(select 1 from analysis_job j where j.id=r.job_id and j.user_id=r.user_id and j.note_id in (:notes))
           """,p);
         db.write("delete from analysis_job j where j.user_id is null and j.note_id in (:notes) and exists(select 1 from note n where n.id=j.note_id and n.user_id=:user)",p);
+    }
+    /**
+     * 지우는 노트의 글이 작업 행과 함께 남지 않게 한다(작업 행이 남는 V24 이후). 노트를 지울 때 {@link #requesterDeleted} 다음에 부른다.
+     * <ul>
+     *   <li>그 노트를 인용했거나 그 노트가 요청한 결과의 외부 지식 가운데 아직 AI를 부르지 않은 것(pending·running)을 지운다. 지운 노트의 근거 문장이 외부 AI로 나가지 않는다.</li>
+     *   <li>그 노트의 스냅숏에서 나온 그래프 항목과, 결과의 근거가 가리키지 않는 사실을 지운다. 스냅숏 본문은 비운다.
+     *       제목·해시와 결과 근거의 인용 문장(analysis_result_evidence.quote)은 남은 추천의 근거 소실 표시에 쓰므로 둔다.</li>
+     * </ul>
+     */
+    public void deletedNoteText(UUID user,List<UUID> notes) {
+        if(notes.isEmpty()) return;
+        var p=Map.of("user",user,"notes",notes);
+        db.write("""
+          delete from recommendation_external_knowledge k where k.user_id=:user and k.status in ('pending','running') and (
+           exists(select 1 from analysis_result_evidence e join analysis_snapshot s on s.id=e.snapshot_id and s.user_id=e.user_id
+            where e.result_id=k.result_id and e.user_id=k.user_id and s.original_note_id in (:notes))
+           or exists(select 1 from analysis_result r join analysis_job j on j.id=r.job_id and j.user_id=r.user_id
+            where r.id=k.result_id and r.user_id=k.user_id and j.note_id in (:notes)))
+          """,p);
+        db.write("""
+          delete from analysis_graph_item g where g.user_id=:user
+           and exists(select 1 from analysis_snapshot s where s.id=g.snapshot_id and s.user_id=g.user_id and s.original_note_id in (:notes))
+          """,p);
+        db.write("""
+          delete from analysis_fact f where f.user_id=:user
+           and exists(select 1 from analysis_snapshot s where s.id=f.snapshot_id and s.user_id=f.user_id and s.original_note_id in (:notes))
+           and not exists(select 1 from analysis_result_evidence e where e.fact_id=f.id and e.user_id=f.user_id)
+          """,p);
+        db.write("update analysis_snapshot set body='' where user_id=:user and original_note_id in (:notes) and body<>''",p);
     }
     /** 같은 요청 노트의 더 새 분석이 성공하면 이전 작업의 결과는 stale이다. */
     public void supersededByNewerAnalysis(UUID user,UUID note,UUID job) {

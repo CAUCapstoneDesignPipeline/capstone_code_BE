@@ -106,6 +106,12 @@ public class NoteLinkSyncService {
                 results.add(Result.of(file.path(), NoteLinkSyncFileResultsResponse.NEEDS_BODY, null));
                 continue;
             }
+            // 글로 저장할 수 없는 본문은 그 파일만 넘긴다. 같은 요청의 다른 파일은 그대로 반영한다.
+            if (!SyncFiles.storable(file.body())) {
+                if (noteId != null) linkedNotes.seen(userId, noteId, seq);
+                results.add(Result.skipped(file.path(), "unsupported_type", noteId));
+                continue;
+            }
             int chars = SyncFiles.chars(file.body());
             if (chars > NoteLinkProperties.MAX_BODY_CHARS) {
                 if (noteId != null) linkedNotes.seen(userId, noteId, seq);

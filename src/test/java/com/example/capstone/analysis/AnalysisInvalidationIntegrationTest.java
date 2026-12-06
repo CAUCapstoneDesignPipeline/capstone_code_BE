@@ -74,7 +74,7 @@ class AnalysisInvalidationIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_snapshot where job_id=? and original_note_id=? and note_id is null",Integer.class,claimed.id(),b));
         assertThrows(AnalysisWorkService.LeaseLostException.class,()->work.complete(claimed,new PipelineOutput(List.of(),List.of(),List.of())));
         call("DELETE","/api/notes/"+a,null).andExpect(status().isNoContent());
-        // 노트를 지워도 작업 행은 남지만(V25) 끝난 채라 다시 살아나지 않고 조회에서는 없는 작업이다
+        // 노트를 지워도 작업 행은 남지만(V24) 끝난 채라 다시 살아나지 않고 조회에서는 없는 작업이다
         assertEquals("failed:superseded",jdbc.queryForObject("select status||':'||lifecycle_state from analysis_job where id=?",String.class,claimed.id()));
         assertEquals(0,jdbc.queryForObject("select count(*) from analysis_snapshot where job_id=? and note_id is not null",Integer.class,claimed.id()));
         call("GET","/api/recommendation-jobs/"+claimed.id(),null).andExpect(status().isNotFound());
