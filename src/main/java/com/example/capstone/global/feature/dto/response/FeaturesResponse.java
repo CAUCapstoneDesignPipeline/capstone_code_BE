@@ -29,6 +29,10 @@ public record FeaturesResponse(
                 + "analogyEnabled처럼 계정에 따라 다르다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         Boolean folderLinkEnabled,
+        @Schema(description = "로그인 튜토리얼(기능 플래그 login_tutorial)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean loginTutorialEnabled,
         @Schema(description = "이 서버에서 파일 변환을 시작할 수 있다. 서버 설정이 켜져 있고 저장소·한도·변환 엔진이 갖춰졌을 때만 true로 오고 "
                 + "아니면 필드가 없다. 기능 플래그가 아니라 서버 설정이며 모든 계정에 같다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
