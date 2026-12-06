@@ -1,6 +1,8 @@
 package com.example.capstone.analysis;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import org.junit.jupiter.api.Test;
 import com.example.capstone.analysis.worker.AnalogyRanking;
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,5 +36,37 @@ class AnalogyRankingTest {
     @Test void cardSimilarityIsTheBestGeneratedCosineOrTheParagraphCosine() {
         assertEquals(0.8,AnalogyRanking.similarity(QUERY,GENERATED,CANDIDATES.get(0)),1e-6);
         assertEquals(0.6,AnalogyRanking.similarity(QUERY,List.of(),CANDIDATES.get(0)),1e-6);
+    }
+
+    /**
+     * 후보를 나눠 받는 순위(TopK)가 전체를 한 번에 줄 세운 순위(order)와 같다. 후보가 남기는 수(k+2·limit)보다 많아 두 번째로 받아야 하는 경우,
+     * 동점이 많은 경우(성분을 작은 정수로 둔다), 가상 대응 글이 없는 질의가 섞인 경우를 함께 본다.
+     */
+    @Test void streamingTopKMatchesTheFullOrder() {
+        var random=new Random(207);int recounted=0;
+        for(int round=0;round<40;round++) {
+            int dimensions=round%2==0?4:16,count=round<10?random.nextInt(60):200+random.nextInt(900),limit=round%3==0?50:1+random.nextInt(60);
+            var candidates=new ArrayList<float[]>();for(int i=0;i<count;i++) candidates.add(vector(random,dimensions,round%4==0));
+            var queries=new ArrayList<float[]>();var generated=new ArrayList<List<float[]>>();
+            for(int q=0;q<3;q++) {
+                queries.add(vector(random,dimensions,round%4==0));
+                var texts=new ArrayList<float[]>();int n=q==2?0:1+random.nextInt(4);for(int g=0;g<n;g++) texts.add(vector(random,dimensions,round%4==0));
+                generated.add(texts);
+            }
+            var top=new AnalogyRanking.TopK(queries,generated,limit);
+            for(int i=0;i<count;i++) top.add(i,candidates.get(i));
+            if(top.secondPass()) { recounted++;for(int i=0;i<count;i++) top.recount(i,candidates.get(i)); }
+            var result=top.result();
+            for(int q=0;q<3;q++) {
+                var expected=AnalogyRanking.order(queries.get(q),generated.get(q),candidates,limit);
+                assertEquals(expected,result.get(q).stream().map(s->(int)s.key()).toList(),"round "+round+" query "+q);
+                for(var scored:result.get(q)) assertEquals(AnalogyRanking.similarity(queries.get(q),generated.get(q),candidates.get((int)scored.key())),scored.similarity());
+            }
+        }
+        assertTrue(recounted>=20,"두 번째로 받는 경우를 충분히 본다: "+recounted);
+    }
+    private static float[] vector(Random random,int dimensions,boolean coarse) {
+        float[] v=new float[dimensions];for(int i=0;i<dimensions;i++) v[i]=coarse?random.nextInt(3)-1:(float)random.nextGaussian();
+        return v;
     }
 }

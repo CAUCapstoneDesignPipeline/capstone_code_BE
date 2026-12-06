@@ -1,5 +1,7 @@
 package com.example.capstone.analysis.repository;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,7 +12,8 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 비슷한 개념 추천의 문단 색인(note_paragraph_index, note_paragraph). 모든 조회와 쓰기는 한 사용자의 노트로 한정한다.
- * 임베딩은 L2 정규화한 float32 little-endian 1,024개(bytea)이고 JSON으로 오갈 때는 base64다.
+ * 임베딩은 L2 정규화한 float32 little-endian 1,024개(bytea)다. 쓸 때와 같은 노트의 예전 임베딩을 옮길 때는 base64로 오가고,
+ * 견줄 후보를 읽을 때는 bytea를 그대로 받는다.
  * 최상위 주제는 topic.parent_id를 따라 올라간 주제이고(재귀 CTE, PostgreSQL), 미분류 노트는 최상위 주제가 없다.
  */
 @Repository
@@ -20,17 +23,23 @@ public class NoteParagraphRepository {
          select t.id,t.id,t.name from topic t where t.user_id=:user and t.parent_id is null
          union select c.id,r.root_id,r.root_name from topic c join roots r on c.parent_id=r.id where c.user_id=:user)
         """;
-    private static final String CANDIDATES=ROOTS+"""
-        select jsonb_build_object('id',p.id,'noteId',p.note_id,'ordinal',p.ordinal,'headingPath',p.heading_path,'text',p.body,
-         'textSha256',p.text_sha256,'positionKey',p.position_key,'startOffset',p.start_offset,'endOffset',p.end_offset,'bodySha256',i.body_sha256,
-         'rootId',r.root_id,'topicName',coalesce(r.root_name,'미분류'),'embedding',encode(p.embedding,'base64'))::text
-        from note_paragraph p join note n on n.id=p.note_id and n.user_id=p.user_id
-         join note_paragraph_index i on i.note_id=p.note_id and i.user_id=p.user_id
+    /**
+     * 견줄 후보 노트: 색인이 지금 본문·profile과 맞고 임베딩이 다 된 노트와 그 노트의 임베딩이 있는 문단 수(노트 id 순).
+     * 문단 본문과 임베딩은 읽지 않는다.
+     */
+    private static final String CANDIDATE_NOTES=ROOTS+"""
+        select jsonb_build_object('noteId',n.id,'rootId',r.root_id,'topicName',coalesce(r.root_name,'미분류'),'bodySha256',i.body_sha256,'paragraphs',c.count)::text
+        from note n join note_paragraph_index i on i.note_id=n.id and i.user_id=n.user_id
          left join roots r on r.id=n.topic_id
-        where p.user_id=:user and p.note_id<>:note and p.embedding is not null and i.status='ready'
+         cross join lateral(select count(*) count from note_paragraph p where p.user_id=n.user_id and p.note_id=n.id and p.embedding is not null) c
+        where n.user_id=:user and n.id<>:note and c.count>0 and i.status='ready'
          and i.segment_profile=:segment and i.embedding_profile=:embedding and char_length(n.body)<=50000
          and i.body_sha256=encode(sha256(convert_to(n.body,'UTF8')),'hex') and %s
-        order by p.note_id,p.ordinal
+        order by n.id
+        """;
+    private static final String FIELDS="""
+        'id',p.id,'noteId',p.note_id,'ordinal',p.ordinal,'headingPath',p.heading_path,'text',p.body,'textSha256',p.text_sha256,
+        'positionKey',p.position_key,'startOffset',p.start_offset,'endOffset',p.end_offset
         """;
     private static final String NEXT="""
         select jsonb_build_object('noteId',n.id,'userId',n.user_id)::text
@@ -138,23 +147,49 @@ public class NoteParagraphRepository {
     public void embeddingFailed(UUID user,UUID note) {
         db.write("update note_paragraph_index set attempts=attempts+1,indexed_at=clock_timestamp() where user_id=:user and note_id=:note",Map.of("user",user,"note",note));
     }
-    /** 분석한 노트의 문단(임베딩이 있는 것, 문서 순서). */
-    public List<JsonNode> paragraphs(UUID user,UUID note) {
-        return db.rows("""
-          select jsonb_build_object('id',p.id,'noteId',p.note_id,'ordinal',p.ordinal,'headingPath',p.heading_path,'text',p.body,'textSha256',p.text_sha256,
-           'positionKey',p.position_key,'startOffset',p.start_offset,'endOffset',p.end_offset,'embedding',encode(p.embedding,'base64'))::text
-          from note_paragraph p where p.user_id=:user and p.note_id=:note and p.embedding is not null order by p.ordinal
-          """,Map.of("user",user,"note",note));
+    /** 문단 하나의 정보(id·노트·순번·제목 경로·글·글 해시·위치 키·구간)와, 읽었으면 임베딩. */
+    public record Paragraph(JsonNode fields,float[] vector) { }
+    /** 견줄 후보 노트 하나. rootId는 최상위 주제(미분류면 null), paragraphs는 임베딩이 있는 문단 수다. */
+    public record CandidateNote(UUID noteId,UUID rootId,String topicName,String bodySha256,int paragraphs) { }
+    /** 후보 문단 하나의 임베딩. 순번은 노트 안 순서다. */
+    public record Vector(UUID noteId,int ordinal,float[] vector) { }
+    /** 노트와 순번으로 가리킨 문단. */
+    public record Position(UUID noteId,int ordinal) { }
+
+    /** 분석한 노트의 문단(임베딩이 있는 것, 문서 순서) 앞의 limit개와 그 임베딩. */
+    public List<Paragraph> paragraphs(UUID user,UUID note,int limit) {
+        return db.tuples("select jsonb_build_object("+FIELDS+")::text,p.embedding from note_paragraph p"
+                +" where p.user_id=:user and p.note_id=:note and p.embedding is not null order by p.ordinal limit :limit",Map.of("user",user,"note",note,"limit",limit))
+                .stream().map(row->new Paragraph(db.tree(row[0]),vector((byte[])row[1]))).toList();
     }
     /**
-     * 견줄 후보: 같은 사용자의 다른 노트 가운데 최상위 주제가 다른 노트의 문단. 색인이 지금 본문·profile과 맞고 임베딩이 다 된 노트만 쓴다.
+     * 견줄 후보 노트: 같은 사용자의 다른 노트 가운데 최상위 주제가 다른 노트(노트 id 순). 색인이 지금 본문·profile과 맞고 임베딩이 다 된 노트만 쓴다.
      * root가 null(미분류 노트)이면 주제가 있는 노트만, 아니면 최상위 주제가 다르거나 미분류인 노트다. 미분류끼리는 견주지 않는다.
      */
-    public List<JsonNode> candidates(UUID user,UUID note,UUID root,String segment,String embedding) {
+    public List<CandidateNote> candidateNotes(UUID user,UUID note,UUID root,String segment,String embedding) {
         var p=new LinkedHashMap<String,Object>();p.put("user",user);p.put("note",note);p.put("segment",segment);p.put("embedding",embedding);
-        if(root==null) return db.rows(CANDIDATES.formatted("r.root_id is not null"),p);
-        p.put("root",root);
-        return db.rows(CANDIDATES.formatted("(r.root_id is null or r.root_id<>:root)"),p);
+        List<JsonNode> rows;
+        if(root==null) rows=db.rows(CANDIDATE_NOTES.formatted("r.root_id is not null"),p);
+        else { p.put("root",root);rows=db.rows(CANDIDATE_NOTES.formatted("(r.root_id is null or r.root_id<>:root)"),p); }
+        return rows.stream().map(row->new CandidateNote(UUID.fromString(row.path("noteId").asString()),
+                row.path("rootId").isString()?UUID.fromString(row.path("rootId").asString()):null,row.path("topicName").asString(),
+                row.path("bodySha256").asString(),row.path("paragraphs").asInt())).toList();
+    }
+    /** 노트들의 임베딩이 있는 문단과 임베딩(노트 id, 순번 순). 본문은 읽지 않는다. */
+    public List<Vector> vectors(UUID user,Collection<UUID> notes) {
+        return db.tuples("""
+          select p.note_id,p.ordinal,p.embedding from note_paragraph p where p.user_id=:user and p.note_id in (:notes) and p.embedding is not null
+          order by p.note_id,p.ordinal
+          """,Map.of("user",user,"notes",notes)).stream().map(row->new Vector((UUID)row[0],((Number)row[1]).intValue(),vector((byte[])row[2]))).toList();
+    }
+    /** (노트, 순번)으로 가리킨 문단들의 정보. 임베딩은 읽지 않는다. 없는 문단은 빠진다. */
+    public List<JsonNode> details(UUID user,Collection<Position> keys) {
+        if(keys.isEmpty()) return List.of();
+        var rows=tools.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        for(var key:keys) rows.addObject().put("note",key.noteId().toString()).put("ordinal",key.ordinal());
+        return db.rows("select jsonb_build_object("+FIELDS+")::text from note_paragraph p"
+                +" join jsonb_to_recordset(cast(:keys as jsonb)) as k(note uuid,ordinal integer) on p.note_id=k.note and p.ordinal=k.ordinal"
+                +" where p.user_id=:user",Map.of("user",user,"keys",db.json(rows)));
     }
     /**
      * 한가할 때 색인할 노트(최근에 고친 것부터 count개). 색인이 없거나, 버전·profile이 다르거나, 덜 끝났는데 연속 실패가 attempts번 미만인 노트다.
@@ -165,6 +200,12 @@ public class NoteParagraphRepository {
         if(users==null) return db.rows(NEXT.formatted(""),p);
         p.put("users",users);
         return db.rows(NEXT.formatted("n.user_id in (:users) and"),p);
+    }
+    /** 임베딩 bytea(float32 little-endian)를 그대로 벡터로. */
+    static float[] vector(byte[] bytes) {
+        var buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);float[] out=new float[bytes.length/4];
+        for(int i=0;i<out.length;i++) out[i]=buffer.getFloat();
+        return out;
     }
     /** 이메일이 목록에 있는 계정(정규화한 이메일). */
     public List<UUID> users(Collection<String> emails) {

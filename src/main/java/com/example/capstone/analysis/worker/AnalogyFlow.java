@@ -35,6 +35,8 @@ import com.example.capstone.analysis.repository.AnalogyMemoRepository;
 import com.example.capstone.analysis.repository.AnalogyResultRepository;
 import com.example.capstone.analysis.repository.AnalogyRunRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository;
+import com.example.capstone.analysis.repository.NoteParagraphRepository.CandidateNote;
+import com.example.capstone.analysis.repository.NoteParagraphRepository.Position;
 import com.example.capstone.analysis.service.AnalogyCaller;
 import com.example.capstone.analysis.service.AnalogyIndexService;
 import com.example.capstone.analysis.service.AnalogyIndexService.Text;
@@ -49,7 +51,8 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  * <ol>
  * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
  * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다.</li>
- * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.</li>
+ * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.
+ * 후보 임베딩은 노트 묶음 단위로 나눠 읽고 질의마다 상위 몇 개만 남긴다(본문은 상위 후보만 읽는다). 후보 문단이 안전 상한을 넘으면 INPUT_LIMIT으로 멈춘다.</li>
  * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
  * 꺼진 계정은 플래그 조회 하나 뒤 아무것도 하지 않는다. 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
@@ -59,6 +62,8 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
 public class AnalogyFlow {
     /** 계약의 상한: 한 요청의 문단·질의, 질의마다 후보, 후보 글, 주제 이름, 다른 주제 수, 대응 작성 시도, 노트당 답 대기 카드. */
     static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
+    /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
+    static final int PAGE=512;
     /** record의 published 값: 작업이 게시되지 않음, 카드 저장만 실패. */
     public static final int NOT_PUBLISHED=-1,CARDS_FAILED=-2;
     static final String UNASSIGNED="미분류";
@@ -122,8 +127,10 @@ public class AnalogyFlow {
         Hypothesis(String key,JsonNode value,List<String> texts) { this.key=key;this.value=value;this.texts=texts; }
         List<float[]> generated() { return vectors==null?List.of():vectors; }
     }
-    private record Ranked(Para query,List<Para> candidates,String key) { }
+    /** similarity는 후보 문단 id마다 검색 유사도다. */
+    private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
     private record Pick(Para query,Para candidate,double similarity) { }
+    private interface Sink { void accept(long key,float[] vector); }
 
     /** 작업 하나의 흐름. 이 작업의 AI 호출 경로(AnalogyCaller)이기도 하다. */
     private final class Run implements AnalogyCaller {
@@ -177,29 +184,37 @@ public class AnalogyFlow {
         private void flow(int slots) {
             UUID user=job.userId(),id=job.noteId();
             indexNote();
-            List<Para> own=read(()->paragraphs.paragraphs(user,id)).stream().map(row->para(row,null,UNASSIGNED)).limit(properties.queries()).toList();
+            List<Para> own=read(()->paragraphs.paragraphs(user,id,properties.queries())).stream().map(row->para(row.fields(),row.vector(),null,UNASSIGNED,"")).toList();
             if(own.isEmpty()) { finish("skipped","NO_PARAGRAPHS");return; }
             JsonNode root=read(()->paragraphs.root(user,id));
             UUID rootId=root==null?null:UUID.fromString(root.path("id").asString());
             String topicName=root==null?UNASSIGNED:AnalogyText.cut(root.path("name").asString(),TOPIC);
-            List<Para> pool=read(()->paragraphs.candidates(user,id,rootId,properties.segmentProfile(),index.embeddingProfile())).stream()
-                    .map(row->para(row,row.path("rootId").isString()?UUID.fromString(row.path("rootId").asString()):null,row.path("topicName").asString())).toList();
-            if(pool.isEmpty()) { finish("skipped","NO_CANDIDATES");return; }
-            queries=own.size();candidates=pool.size();
-            Map<UUID,Hypothesis> hypotheses=hypotheses(own,topicName,otherTopics(pool,topicName));
-            List<float[]> vectors=pool.stream().map(Para::vector).toList();
+            List<CandidateNote> notes=read(()->paragraphs.candidateNotes(user,id,rootId,properties.segmentProfile(),index.embeddingProfile()));
+            int total=notes.stream().mapToInt(CandidateNote::paragraphs).sum();
+            if(total==0) { finish("skipped","NO_CANDIDATES");return; }
+            queries=own.size();candidates=total;
+            // 후보가 너무 많으면 순위 계산이 worker를 오래 붙잡는다. 가상 대응을 부르기 전에 흐름만 멈춘다.
+            if(total>properties.candidates()) { stopped("INPUT_LIMIT");return; }
+            Map<UUID,Hypothesis> hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
+            // 가상 대응이 failed인 문단은 이번 질의에서 뺀다.
+            List<Para> queried=own.stream().filter(query->hypotheses.containsKey(query.id())).toList();
+            List<List<AnalogyRanking.Scored>> tops=rank(queried,hypotheses,notes);
+            Map<Position,Para> found=candidates(tops,notes);
             var ranked=new ArrayList<Ranked>();
-            for(Para query:own) {
-                Hypothesis hypothesis=hypotheses.get(query.id());
-                if(hypothesis==null) continue;      // 가상 대응이 failed인 문단은 이번 질의에서 뺀다.
-                List<Para> top=AnalogyRanking.order(query.vector(),hypothesis.generated(),vectors,TOP).stream().map(pool::get).toList();
-                ranked.add(new Ranked(query,top,rankingKey(query,topicName,top)));
+            for(int q=0;q<queried.size();q++) {
+                var top=new ArrayList<Para>();var similarity=new HashMap<UUID,Double>();
+                for(var scored:tops.get(q)) {
+                    Para candidate=found.get(position(notes,scored.key()));
+                    if(candidate==null) continue;      // 순위를 센 뒤 지워진 노트
+                    top.add(candidate);similarity.put(candidate.id(),scored.similarity());
+                }
+                ranked.add(new Ranked(queried.get(q),top,rankingKey(queried.get(q),topicName,top),similarity));
             }
             Map<UUID,Para> chosen=rankings(ranked,topicName);
             var picks=new ArrayList<Pick>();
             for(Ranked r:ranked) {
                 Para candidate=chosen.get(r.query().id());
-                if(candidate!=null) picks.add(new Pick(r.query(),candidate,AnalogyRanking.similarity(r.query().vector(),hypotheses.get(r.query().id()).generated(),candidate.vector())));
+                if(candidate!=null) picks.add(new Pick(r.query(),candidate,r.similarity().get(candidate.id())));
             }
             picks.sort(Comparator.comparingDouble((Pick p)->-p.similarity()).thenComparingInt(p->p.query().ordinal()));
             // 같은 후보 문단은 유사도가 가장 높은 질의에만 쓴다.
@@ -233,10 +248,47 @@ public class AnalogyFlow {
             all(index.missing(user,id).stream().map(batch->(Callable<Void>)()->{ index.store(user,id,index.embed(this,batch));return null; }).toList());
         }
 
+        /**
+         * 질의마다 최종 순위 앞의 TOP개(AnalogyRanking.order와 같다). 후보 임베딩을 노트 묶음 단위로 나눠 읽으며 질의마다 상위 몇 개만 남기고,
+         * 한쪽 상위에만 든 후보의 다른 쪽 순위를 세야 하면 한 번 더 읽는다. 읽는 사이마다 흐름 마감과 양보를 확인한다.
+         */
+        private List<List<AnalogyRanking.Scored>> rank(List<Para> queried,Map<UUID,Hypothesis> hypotheses,List<CandidateNote> notes) {
+            var top=new AnalogyRanking.TopK(queried.stream().map(Para::vector).toList(),queried.stream().map(q->hypotheses.get(q.id()).generated()).toList(),TOP);
+            scan(notes,top::add);
+            if(top.secondPass()) scan(notes,top::recount);
+            return top.result();
+        }
+        /** 후보 문단의 임베딩을 노트 순서대로 PAGE개 안팎씩 읽어 넘긴다. key는 후보 목록 안 순서(노트 순서, 노트 안 순번)다. */
+        private void scan(List<CandidateNote> notes,Sink sink) {
+            var at=new HashMap<UUID,Integer>();for(int i=0;i<notes.size();i++) at.put(notes.get(i).noteId(),i);
+            var page=new ArrayList<UUID>();int size=0;
+            for(int i=0;i<notes.size();i++) {
+                page.add(notes.get(i).noteId());size+=notes.get(i).paragraphs();
+                if(i+1<notes.size() && size+notes.get(i+1).paragraphs()<=PAGE) continue;
+                guard();
+                List<UUID> ids=List.copyOf(page);
+                for(var vector:read(()->paragraphs.vectors(job.userId(),ids))) sink.accept(key(at.get(vector.noteId()),vector.ordinal()),vector.vector());
+                page.clear();size=0;
+            }
+        }
+        /** 순위에 든 후보 문단의 정보(본문 포함). 임베딩은 읽지 않는다. */
+        private Map<Position,Para> candidates(List<List<AnalogyRanking.Scored>> tops,List<CandidateNote> notes) {
+            var positions=new java.util.LinkedHashSet<Position>();
+            for(var top:tops) for(var scored:top) positions.add(position(notes,scored.key()));
+            var byNote=new HashMap<UUID,CandidateNote>();notes.forEach(note->byNote.put(note.noteId(),note));
+            var out=new HashMap<Position,Para>();
+            for(JsonNode row:read(()->paragraphs.details(job.userId(),positions))) {
+                CandidateNote owner=byNote.get(UUID.fromString(row.path("noteId").asString()));
+                Para para=para(row,null,owner.rootId(),owner.topicName(),owner.bodySha256());
+                out.put(new Position(para.noteId(),para.ordinal()),para);
+            }
+            return out;
+        }
+
         /** 다른 최상위 주제 가운데 후보 문단이 많은 30개(이름순으로 보낸다). 미분류와 이 노트의 주제는 넣지 않는다. */
-        private List<String> otherTopics(List<Para> pool,String topicName) {
+        private List<String> otherTopics(List<CandidateNote> notes,String topicName) {
             var counts=new LinkedHashMap<String,Integer>();
-            for(Para p:pool) if(p.rootId()!=null) counts.merge(AnalogyText.cut(p.topicName(),TOPIC),1,Integer::sum);
+            for(CandidateNote note:notes) if(note.rootId()!=null) counts.merge(AnalogyText.cut(note.topicName(),TOPIC),note.paragraphs(),Integer::sum);
             counts.remove(topicName);counts.remove(UNASSIGNED);
             return counts.entrySet().stream().sorted(Map.Entry.<String,Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
                     .limit(OTHER_TOPICS).map(Map.Entry::getKey).sorted().toList();
@@ -485,12 +537,14 @@ public class AnalogyFlow {
         }
     }
 
-    private Para para(JsonNode row,UUID rootId,String topicName) {
+    private static Para para(JsonNode row,float[] vector,UUID rootId,String topicName,String bodySha256) {
         return new Para(UUID.fromString(row.path("id").asString()),UUID.fromString(row.path("noteId").asString()),row.path("ordinal").asInt(),
                 AnalogyIndexService.strings(row.path("headingPath")),row.path("text").asString(),row.path("textSha256").asString(),row.path("positionKey").asString(),
-                row.path("startOffset").asInt(),row.path("endOffset").asInt(),AnalogyIndexService.decode(row.path("embedding").asString()).getFirst(),
-                rootId,topicName,row.path("bodySha256").asString(""));
+                row.path("startOffset").asInt(),row.path("endOffset").asInt(),vector,rootId,topicName,bodySha256);
     }
+    /** 후보 목록 안 순서: 노트 순서(노트 id 순)가 앞서고 같은 노트 안에서는 순번이다. */
+    private static long key(int note,int ordinal) { return (long)note<<32|ordinal; }
+    private static Position position(List<CandidateNote> notes,long key) { return new Position(notes.get((int)(key>>>32)).noteId(),(int)key); }
     /** 요청 본문(UTF-8)이 2 MiB를 넘지 않게 max개까지 묶는다. 하나만으로 넘으면 INPUT_LIMIT이다. */
     private <T> List<List<T>> sized(List<T> items,int max,Function<List<T>,ObjectNode> build) {
         var out=new ArrayList<List<T>>();int at=0;

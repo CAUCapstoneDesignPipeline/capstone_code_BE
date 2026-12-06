@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * 정책 지문에 넣지 않고 응답 meta는 AiPipelineConfiguration.accepts로만 확인한다.
  * queryLimit와 시간(flowLimit·minimumTime·deadlineMargin)은 계약이 BE에 맡긴 시작값이다. 묶음 8개·후보 50개·시도 6번·카드 3장은
  * 계약의 상한이라 여기서 바꾸지 않는다. embeddingChars는 임베딩 요청 하나에 싣는 글자 수 합의 상한이다.
+ * candidateLimit는 한 사용자의 견줄 후보 문단 수의 안전 상한이다. 넘으면 순위 계산이 worker를 오래 붙잡으므로 흐름을 INPUT_LIMIT으로 멈춘다.
  */
 @ConfigurationProperties("capstone.ai.analogy")
 public record AnalogyProperties(
@@ -25,9 +26,11 @@ public record AnalogyProperties(
         @DefaultValue("60s") Duration deadlineMargin,
         @DefaultValue("2000") int embeddingChars,
         @DefaultValue("10s") Duration readinessCache,
-        @DefaultValue("3") int indexAttempts) {
+        @DefaultValue("3") int indexAttempts,
+        @DefaultValue("20000") int candidateLimit) {
     public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
     public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
     public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }
     public int attempts() { return Math.max(1, Math.min(indexAttempts, 10)); }
+    public int candidates() { return Math.max(1, candidateLimit); }
 }

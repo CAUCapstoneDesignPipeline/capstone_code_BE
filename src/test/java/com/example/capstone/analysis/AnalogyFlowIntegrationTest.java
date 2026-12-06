@@ -53,7 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
         "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s","capstone.ai.client.retry-base=0s",
-        "capstone.developer.emails=dev@example.com"})
+        "capstone.developer.emails=dev@example.com","capstone.ai.analogy.candidate-limit=40"})
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -361,6 +361,18 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertTrue(worker.runOne());
         assertEquals(1,count("/analogy/paragraphs"));
         assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,plain));
+    }
+
+    @Test void tooManyCandidateParagraphsStopTheFlowWithInputLimitBeforeAnyLlmCall() throws Exception {
+        // 이 시험의 후보 문단 안전 상한은 40개다.
+        note("B",topic("운영체제"),body("B>C",java.util.stream.IntStream.range(0,41).mapToObj(i->"항목"+i).toArray(String[]::new)));
+        UUID a=note("A",topic("네트워크"),body("A>B","독점","상한"));
+        drainIdle();server.paths.clear();
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("failed","INPUT_LIMIT","41","0"),run(job,"status","reason","candidates","cards"));
+        assertTrue(server.paths.stream().noneMatch(p->p.equals("/analogy/hypotheses") || p.equals("/analogy/rankings")),server.paths.toString());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='graph'",Integer.class,job),"기존 흐름의 결과가 게시된다");
+        assertFalse(configuration.quarantined());
     }
 
     @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
