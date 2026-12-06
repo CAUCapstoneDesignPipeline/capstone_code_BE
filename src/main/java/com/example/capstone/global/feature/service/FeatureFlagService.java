@@ -24,7 +24,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 /**
  * 기능 플래그 읽기와 바꾸기. 서버를 다시 띄우지 않아도 다음 요청부터 반영되도록 요청마다 DB에서 읽는다(메모리 캐시 없음).
  * 저장되지 않은 key는 꺼진 것으로 본다. 기존 플래그는 모든 사용자에게 같은 값이고, analogy, reminder, connections_home,
- * folder_link, login_tutorial만 계정에 따라 다르다({@link #analogyEnabled(UUID)} 등).
+ * folder_link, login_tutorial, in_note_find, convert_handwriting만 계정에 따라 다르다({@link #analogyEnabled(UUID)} 등).
  */
 @Service
 public class FeatureFlagService {
@@ -88,6 +88,18 @@ public class FeatureFlagService {
         return scopedEnabled(FeatureFlag.LOGIN_TUTORIAL, userId);
     }
 
+    /** 노트 안에서 찾기(in_note_find)가 이 사용자에게 켜져 있는지. 단계별 규칙은 {@link #analogyEnabled(UUID)}와 같다. */
+    @Transactional(readOnly = true)
+    public boolean inNoteFindEnabled(UUID userId) {
+        return scopedEnabled(FeatureFlag.IN_NOTE_FIND, userId);
+    }
+
+    /** 필기 변환(convert_handwriting)이 이 사용자에게 켜져 있는지. 단계별 규칙은 {@link #analogyEnabled(UUID)}와 같다. */
+    @Transactional(readOnly = true)
+    public boolean convertHandwritingEnabled(UUID userId) {
+        return scopedEnabled(FeatureFlag.CONVERT_HANDWRITING, userId);
+    }
+
     /** 계정별 플래그가 꺼져 있으면 그 기능의 API는 없는 경로처럼 404다({@link #require(String)}와 같은 응답). */
     @Transactional(readOnly = true)
     public void requireFor(String key, UUID userId) {
@@ -119,6 +131,8 @@ public class FeatureFlagService {
                 connectionsHomeEnabled(userId) ? Boolean.TRUE : null,
                 folderLinkEnabled(userId) ? Boolean.TRUE : null,
                 loginTutorialEnabled(userId) ? Boolean.TRUE : null,
+                inNoteFindEnabled(userId) ? Boolean.TRUE : null,
+                convertHandwritingEnabled(userId) ? Boolean.TRUE : null,
                 conversionEnabled() ? Boolean.TRUE : null);
     }
 

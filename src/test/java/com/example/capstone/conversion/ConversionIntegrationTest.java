@@ -75,7 +75,7 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
     }
     @Test void invalidMultipartUnavailableAndMalformedRequestsCreateNoJobs()throws Exception {
         capture("unsupported","POST","/source-files",upload("not image".getBytes(),"image/png",bearer),415);
-        capture("oversize","POST","/source-files",upload(new byte[10_485_761],"image/png",bearer),413);
+        capture("oversize","POST","/source-files",upload(new byte[31_457_281],"image/png",bearer),413);
         var duplicate=mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png())).file(new MockMultipartFile("file","b","image/png",UploadValidationTest.png())).header("Authorization","Bearer "+bearer));capture("duplicate","POST","/source-files",duplicate,400);
         var extra=mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png())).param("url","https://untrusted.invalid/source").header("Authorization","Bearer "+bearer));capture("extra-url","POST","/source-files",extra,400);
         capture("unauth","POST","/source-files",mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png()))),401);

@@ -3,8 +3,8 @@ spring:
     name: capstone-be
   servlet:
     multipart:
-      max-file-size: 10MB
-      max-request-size: 11MB
+      max-file-size: 30MB
+      max-request-size: 31MB
       file-size-threshold: 0
   jpa:
     hibernate:
@@ -66,7 +66,7 @@ capstone:
     enabled: ${CAPSTONE_CONVERSION_ENABLED:false}
     storage-root: ${CAPSTONE_CONVERSION_STORAGE_ROOT:}
     validator-jar: ${CAPSTONE_CONVERSION_VALIDATOR_JAR:}
-    validation-seconds: ${CAPSTONE_CONVERSION_VALIDATION_SECONDS:20}
+    validation-seconds: ${CAPSTONE_CONVERSION_VALIDATION_SECONDS:30}
     call-seconds: ${CAPSTONE_CONVERSION_CALL_SECONDS:120}
     worker-enabled: ${CAPSTONE_CONVERSION_WORKER_ENABLED:false}
     budget-microunits: ${CAPSTONE_CONVERSION_BUDGET_MICROUNITS:0}

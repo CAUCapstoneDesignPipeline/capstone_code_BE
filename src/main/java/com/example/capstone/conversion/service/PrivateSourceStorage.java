@@ -13,7 +13,8 @@ import static com.example.capstone.conversion.service.ConversionErrors.*;
 
 @Component
 public class PrivateSourceStorage implements SourceStorage {
-    public static final int MAX_BYTES=10_485_760;
+    public static final int MAX_BYTES=31_457_280;
+    public static final int MAX_PAGES=60;
     private final ConversionProperties config;
     private final Semaphore validators=new Semaphore(1);
     public PrivateSourceStorage(ConversionProperties config) { this.config=config; }
@@ -61,7 +62,7 @@ public class PrivateSourceStorage implements SourceStorage {
             byte[] output=child.getInputStream().readNBytes(128);
             if(child.exitValue()==3)throw limit();if(child.exitValue()!=0 || output.length>=128)throw unsupported();
             String result=new String(output,java.nio.charset.StandardCharsets.US_ASCII);String prefix="OK "+type+" ";
-            if(!result.startsWith(prefix))throw unsupported();int pages=Integer.parseInt(result.substring(prefix.length()));if(pages<1 || pages>20)throw unsupported();return pages;
+            if(!result.startsWith(prefix))throw unsupported();int pages=Integer.parseInt(result.substring(prefix.length()));if(pages<1 || pages>MAX_PAGES)throw unsupported();return pages;
         } finally {
             if(child!=null) { if(child.isAlive())child.destroyForcibly();child.waitFor(5,TimeUnit.SECONDS);child.getInputStream().close();child.getErrorStream().close();child.getOutputStream().close(); }
             validators.release();
@@ -71,6 +72,17 @@ public class PrivateSourceStorage implements SourceStorage {
         try(var in=Files.newInputStream(path(key),LinkOption.NOFOLLOW_LINKS)) {
             byte[] bytes=in.readNBytes(MAX_BYTES+1);if(bytes.length!=size || !HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(hash))throw unavailable();return bytes;
         } catch(Exception invalid) { throw unavailable(); }
+    }
+    @Override public InputStream open(UUID key,String hash,long size) {
+        java.nio.channels.FileChannel channel=null;
+        try {
+            channel=java.nio.channels.FileChannel.open(path(key),StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS);
+            if(channel.size()!=size || size>MAX_BYTES)throw unavailable();
+            var digest=MessageDigest.getInstance("SHA-256");var buffer=java.nio.ByteBuffer.allocate(64*1024);long total=0;int n;
+            while((n=channel.read(buffer))!=-1) { total+=n;if(total>size)throw unavailable();buffer.flip();digest.update(buffer);buffer.clear(); }
+            if(total!=size || !HexFormat.of().formatHex(digest.digest()).equals(hash))throw unavailable();
+            channel.position(0);return java.nio.channels.Channels.newInputStream(channel);
+        } catch(Exception invalid) { if(channel!=null)try { channel.close(); } catch(Exception ignored) { } throw unavailable(); }
     }
     public boolean delete(UUID key) { try { Files.deleteIfExists(root().resolve(key.toString()));return true; } catch(Exception failure) { return false; } }
     public void discard(Stored file) { delete(file.key()); }

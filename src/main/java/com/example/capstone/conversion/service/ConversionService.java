@@ -36,8 +36,9 @@ public class ConversionService {
         JsonNode f=db.file(user,file,locked);if(f==null || !f.path("deleted_at").isNull() || (!Instant.parse(f.path("expires_at").asString()).isAfter(Instant.now()) && !db.retained(user,file)))throw missing();return f;
     }
     private JsonNode ownedJob(UUID user,UUID job,boolean locked) { JsonNode j=db.job(user,job,locked);if(j==null)throw missing();return j; }
-    public record Download(byte[] bytes,String media,String hash) { }
-    @Transactional(readOnly=true) public Download download(UUID user,UUID file) { var f=source(user,file,false);return new Download(storage.read(id(f,"object_key"),f.path("content_sha256").asString(),f.path("byte_size").asLong()),f.path("media_type").asString(),f.path("content_sha256").asString()); }
+    /** 원본 내려받기. 내용은 확인을 마친 스트림으로 넘겨 30MiB 파일을 힙에 올리지 않는다. 받는 쪽이 닫는다. */
+    public record Download(java.io.InputStream content,long size,String media,String hash) { }
+    @Transactional(readOnly=true) public Download download(UUID user,UUID file) { var f=source(user,file,false);long size=f.path("byte_size").asLong();return new Download(storage.open(id(f,"object_key"),f.path("content_sha256").asString(),size),size,f.path("media_type").asString(),f.path("content_sha256").asString()); }
     @Transactional public void deleteSource(UUID user,UUID file) { lock(user);var row=db.file(user,file,true);if(row==null)throw missing();db.tombstone(user,file); }
     @Transactional public void expireSourceIfEligible(UUID user,UUID file) {
         lock(user);var row=db.file(user,file,true);
@@ -81,7 +82,7 @@ public class ConversionService {
         lock(user);var initial=ownedJob(user,job,false);var f=source(user,id(initial,"file_id"),true);var j=ownedJob(user,job,true);if(!configured() || !db.valid(j,lease) || !j.path("engine_revision").asString().equals(converters.getObject().engineRevision()) || !db.reserve(job,lease,attempt))throw new Lost();
         var request=mapper.createObjectNode().put("contractRevision",ConversionWire.REVISION).put("jobId",job.toString()).put("attemptId",attempt.toString()).put("ownerId",user.toString()).put("conversionRevision",j.path("conversion_revision").asInt()).put("idempotencyKey",j.path("idempotency_key").asString());
         request.putObject("source").put("fileId",f.path("id").asString()).put("contentSha256",f.path("content_sha256").asString()).put("mediaType",f.path("media_type").asString()).put("byteSize",f.path("byte_size").asLong()).put("pageCount",f.path("page_count").asInt()).put("objectRef",f.path("object_key").asString());
-        request.putObject("limits").put("maxBytes",PrivateSourceStorage.MAX_BYTES).put("maxPages",20).put("maxPixelsPerPage",25_000_000).put("timeoutSeconds",config.callSeconds()).put("maxCostMicrounits",config.budgetMicrounits()).put("currency",config.currency());return request;
+        request.putObject("limits").put("maxBytes",PrivateSourceStorage.MAX_BYTES).put("maxPages",PrivateSourceStorage.MAX_PAGES).put("maxPixelsPerPage",25_000_000).put("timeoutSeconds",config.callSeconds()).put("maxCostMicrounits",config.budgetMicrounits()).put("currency",config.currency());return request;
     }
     @Transactional public boolean heartbeat(UUID job,UUID lease) { return configured() && db.heartbeat(job,lease); }
     @Transactional public void finish(UUID user,UUID job,UUID lease,JsonNode request,JsonNode response,String error) {
