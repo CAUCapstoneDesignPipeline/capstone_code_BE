@@ -50,7 +50,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     @BeforeEach
     void reset() {
         jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now(),"
-                + "audience=case when key in ('analogy','reminder') then 'developers' else 'all' end");
+                + "audience=case when key in ('analogy','reminder','connections_home','folder_link') then 'developers' else 'all' end");
         developerUser = users.saveAndFlush(new AppUser("dev@example.com", "개발자", Instant.now()));
         developer = tokens.issue(developerUser.getId());
     }
@@ -68,20 +68,26 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(5, list.path("features").size());
+        assertEquals(7, list.path("features").size());
         JsonNode analogy = list.path("features").get(0);
         assertEquals("analogy", analogy.path("key").asString());
         assertFalse(analogy.path("enabled").asBoolean(true));
         assertEquals("developers", analogy.path("audience").asString());
-        assertEquals("graph_v2_sand", list.path("features").get(2).path("key").asString());
-        assertFalse(list.path("features").get(2).path("enabled").asBoolean(true));
-        assertEquals("graph_v2_starfield", list.path("features").get(3).path("key").asString());
-        assertFalse(list.path("features").get(3).path("enabled").asBoolean(true));
-        JsonNode reminder = list.path("features").get(4);
+        for (int index : new int[] {1, 2}) {
+            JsonNode scoped = list.path("features").get(index);
+            assertEquals(index == 1 ? "connections_home" : "folder_link", scoped.path("key").asString());
+            assertFalse(scoped.path("enabled").asBoolean(true));
+            assertEquals("developers", scoped.path("audience").asString());
+        }
+        assertEquals("graph_v2_sand", list.path("features").get(4).path("key").asString());
+        assertFalse(list.path("features").get(4).path("enabled").asBoolean(true));
+        assertEquals("graph_v2_starfield", list.path("features").get(5).path("key").asString());
+        assertFalse(list.path("features").get(5).path("enabled").asBoolean(true));
+        JsonNode reminder = list.path("features").get(6);
         assertEquals("reminder", reminder.path("key").asString());
         assertFalse(reminder.path("enabled").asBoolean(true));
         assertEquals("developers", reminder.path("audience").asString());
-        JsonNode flag = list.path("features").get(1);
+        JsonNode flag = list.path("features").get(3);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
         assertTrue(flag.has("updatedBy") && flag.path("updatedBy").isNull());
@@ -292,7 +298,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         assertEquals(0, jdbc.queryForObject("select count(*) from feature_flag where enabled or updated_by is not null", Integer.class));
         assertEquals("developers", storedAudience());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link')", String.class));
     }
 
     @Test
@@ -392,7 +398,69 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         JsonNode untouched = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2_sand");
         assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(untouched));
         assertTrue(untouched.path("updatedBy").isNull());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link')", String.class));
+    }
+
+    @Test
+    void 연결한_노트의_두_플래그가_꺼져_있으면_모든_계정의_features가_이전과_글자_그대로_같다() throws Exception {
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+        // 꺼진 채로 audience만 all이 저장돼 있어도 켜지지 않는다
+        jdbc.update("update feature_flag set audience='all' where key in ('connections_home','folder_link')");
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        for (java.util.UUID user : new java.util.UUID[] {developerUser.getId(), otherId}) {
+            assertFalse(featureFlags.connectionsHomeEnabled(user));
+            assertFalse(featureFlags.folderLinkEnabled(user));
+        }
+    }
+
+    @Test
+    void 연결한_노트의_두_플래그도_세_단계로_계정마다_필드가_온다() throws Exception {
+        String[][] cases = {{"connections_home", "connectionsHomeEnabled"}, {"folder_link", "folderLinkEnabled"}};
+        for (String[] each : cases) {
+            String path = "/api/developer/features/" + each[0];
+            String only = "{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"" + each[1] + "\":true}";
+
+            // 개발자 계정만
+            call("PUT", path, "{\"enabled\":true}", developer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.key").value(each[0])).andExpect(jsonPath("$.audience").value("developers"));
+            assertEquals(only, body(call("GET", "/api/features", null, developer)));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+            // 전체
+            call("PUT", path, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.audience").value("all"));
+            assertEquals(only, body(call("GET", "/api/features", null, developer)));
+            assertEquals(only, body(call("GET", "/api/features", null, otherBearer)));
+            call("PUT", path, "{\"enabled\":true}", developer).andExpect(jsonPath("$.audience").value("all"));
+
+            // 꺼짐. audience는 developers로 되돌린다
+            call("PUT", path, "{\"enabled\":false,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.audience").value("developers"));
+            assertEquals("developers", storedAudience(each[0]));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+            for (String bad : new String[] {"{\"enabled\":true,\"audience\":\"everyone\"}", "{\"enabled\":true,\"audience\":null}"}) {
+                call("PUT", path, bad, developer).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error.details.fields[0].field").value("audience"));
+            }
+            call("PUT", path, "{\"enabled\":true}").andExpect(status().isForbidden());
+        }
+
+        // 둘은 서로, 그리고 다른 플래그와 따로다
+        call("PUT", "/api/developer/features/connections_home", "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk());
+        assertTrue(featureFlags.connectionsHomeEnabled(otherId));
+        assertFalse(featureFlags.folderLinkEnabled(otherId));
+        assertFalse(featureFlags.analogyEnabled(otherId));
+        call("PUT", "/api/developer/features/folder_link", "{\"enabled\":true}", developer).andExpect(status().isOk());
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,"
+                + "\"connectionsHomeEnabled\":true,\"folderLinkEnabled\":true}", body(call("GET", "/api/features", null, developer)));
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,"
+                + "\"connectionsHomeEnabled\":true}", body(call("GET", "/api/features", null, otherBearer)));
+        call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
     }
 
     private JsonNode flag(JsonNode list, String key) {
