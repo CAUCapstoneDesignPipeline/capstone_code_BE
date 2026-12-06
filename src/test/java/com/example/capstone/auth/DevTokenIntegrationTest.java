@@ -106,6 +106,13 @@ class DevTokenIntegrationTest {
                 .contains("생략", "null");
         assertThat(schemas.path("ErrorBody").path("properties").path("details").path("description").asString())
                 .contains("current", "미저장 입력");
+        // 수강 학기(#210): 응답에서는 필수가 아니고, 요청은 연도가 정수·학기가 글자로 문서에 나온다
+        assertThat(schemas.path("TopicResponse").path("required").toString()).contains("colorSlot").doesNotContain("termYear", "term\"");
+        assertThat(schemas.path("TopicResponse").path("properties").path("termYear").path("type").toString()).contains("integer");
+        assertThat(schemas.path("TopicResponse").path("properties").path("term").path("enum").size()).isEqualTo(4);
+        assertThat(schemas.path("TopicUpdateRequest").path("properties").path("termYear").path("type").toString()).contains("integer");
+        assertThat(schemas.path("TopicUpdateRequest").path("properties").path("term").path("type").toString()).contains("string");
+        assertThat(schemas.path("TopicNameRequest").path("properties").path("termYear").path("type").toString()).contains("integer");
     }
 
     @Test

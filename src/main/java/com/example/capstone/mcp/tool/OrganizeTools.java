@@ -53,6 +53,8 @@ public class OrganizeTools {
                   "sortOrder":{"type":"integer"},
                   "noteCount":{"type":"integer"},
                   "colorSlot":{"type":["integer","null"],"minimum":1,"maximum":24},
+                  "termYear":{"type":"integer","minimum":2000,"maximum":2100},
+                  "term":{"type":"string","enum":["first","summer","second","winter"]},
                   "createdAt":{"type":"string","format":"date-time"}},
                  "required":["id","parentId","name","sortOrder","noteCount","createdAt"]}
                 """;

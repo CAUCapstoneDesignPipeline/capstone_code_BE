@@ -20,13 +20,15 @@ import tools.jackson.databind.ObjectMapper;
  * 그 두 조회와 달리 구버전 개념 언급(concept_mention)은 합치지 않는다. 그 행에는 분석 snapshot(본문과 version)이 없어 표시 위치와 예전 문장의
  * 기준 본문을 정할 수 없다.
  * 주제는 노트가 속한 주제의 최상위 주제(topic.parent_id를 따라 올라간 주제, 재귀 CTE)이고 미분류는 null이다. PostgreSQL 전용 SQL이다.
+ * 최상위 주제의 수강 학기(docs #61)는 같은 CTE의 root_term_year(smallint)와 root_term(first·summer·second·winter, 적지 않았으면 둘 다 null)이다.
+ * 아직 어떤 조회의 결과에도 넣지 않았다(시점 규칙을 학기로 바꾸는 작업이 jsonb_build_object에 더한다).
  */
 @Repository
 public class ReminderSourceRepository {
     private static final String ROOTS = """
-            with recursive roots(id,root_id,root_name) as(
-             select t.id,t.id,t.name from topic t where t.user_id=:user and t.parent_id is null
-             union select c.id,r.root_id,r.root_name from topic c join roots r on c.parent_id=r.id where c.user_id=:user),
+            with recursive roots(id,root_id,root_name,root_term_year,root_term) as(
+             select t.id,t.id,t.name,t.term_year,t.term from topic t where t.user_id=:user and t.parent_id is null
+             union select c.id,r.root_id,r.root_name,r.root_term_year,r.root_term from topic c join roots r on c.parent_id=r.id where c.user_id=:user),
             """;
     /**
      * 앞의 %s는 더 읽을 snapshot 열, 뒤의 %s는 더할 조건이다. 개념 항목의 job_id는 외래 키로 snapshot의 job_id와 같으므로 exists의 job_id 조건은
