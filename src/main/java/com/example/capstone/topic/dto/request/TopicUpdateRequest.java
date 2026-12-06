@@ -2,7 +2,6 @@ package com.example.capstone.topic.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import tools.jackson.databind.JsonNode;
-import com.example.capstone.global.validation.TextValidation;
 
 /**
  * 주제 이름·색·수강 학기 변경. 보낸 값만 바꾸며 하나는 있어야 한다.
@@ -20,13 +19,8 @@ public record TopicUpdateRequest(
     public TopicUpdateRequest(String name,Integer colorSlot) { this(name,colorSlot,null,null); }
     /** 요청에서 수강 학기를 바꾸라고 한 부분. 연도가 정수가 아니거나 학기가 글자가 아니면 그 값은 허용 밖이다. */
     public TermChange termChange() {
-        Integer year=null;
-        if(termYear!=null && !termYear.isNull()) {
-            if(!termYear.isIntegralNumber()) throw TextValidation.invalid("termYear","invalid","연도는 2000년부터 2100년 사이의 정수로 입력하세요.");
-            year=termYear.canConvertToInt()?termYear.intValue():(termYear.bigIntegerValue().signum()<0?Integer.MIN_VALUE:Integer.MAX_VALUE);
-        }
-        String text=null;
-        if(term!=null && !term.isNull()) text=term.isString()?term.asString():term.toString();
+        Integer year=termYear==null || termYear.isNull()?null:TermChange.year(termYear);
+        String text=term==null || term.isNull()?null:TermChange.term(term);
         return new TermChange(termYear!=null,year,term!=null,text);
     }
 }

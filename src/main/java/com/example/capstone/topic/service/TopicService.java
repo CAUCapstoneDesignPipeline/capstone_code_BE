@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -53,12 +54,15 @@ public class TopicService {
     @Transactional
     public TopicResponse create(UUID userId,String rawName) { return create(userId,rawName,null); }
     @Transactional
-    public TopicResponse create(UUID userId,String rawName,UUID parentId) { return create(userId,rawName,parentId,null,null); }
-    /** 수강 학기는 최상위 주제에만 적을 수 있다. 연도와 학기를 모두 null로 보내면 학기가 없는 주제다. */
+    public TopicResponse create(UUID userId,String rawName,UUID parentId) { return create(userId,rawName,parentId,() -> TermChange.NONE); }
+    /**
+     * 수강 학기는 최상위 주제에만 적을 수 있다. 연도와 학기를 모두 null로 보내면 학기가 없는 주제다.
+     * term은 이름을 검사한 뒤에 읽는다(학기 값을 읽다 나는 형식 오류도 이름 오류 뒤다).
+     */
     @Transactional
-    public TopicResponse create(UUID userId,String rawName,UUID parentId,Integer termYear,String term) {
+    public TopicResponse create(UUID userId,String rawName,UUID parentId,Supplier<TermChange> term) {
         String name=TextValidation.title(rawName,"name","주제 이름",50);
-        TermChange change=TermChange.ofNullable(termYear,term);
+        TermChange change=term.get();
         checkTerm(change);
         lock(userId);
         // 학기 오류의 순서는 형식 → 범위 → 부모 주제 소유(404) → 최상위 여부다
@@ -68,7 +72,7 @@ public class TopicService {
         checkName(userId,parentId,name,topic.getId());
         // 최상위 주제는 빈 칸 가운데 가장 작은 번호를 받는다 (MCP로 만든 주제도 이 경로를 탄다)
         if(parentId==null) topic.paint(freeSlots(userId,null).poll());
-        if(change.sent()) topic.takeTerm(termYear,term);
+        if(change.sent()) topic.takeTerm(change.year(),change.term());
         save(topic);
         return response(topic,0);
     }

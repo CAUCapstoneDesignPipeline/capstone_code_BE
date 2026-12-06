@@ -167,7 +167,7 @@ class TopicTermIntegrationTest extends ApiIntegrationSupport {
         assertTerm(listed(a),2026,"first");
     }
 
-    /** JSON 타입이 틀린 학기 값과 그 오류(field, reason). int에 들지 않는 정수는 범위 밖이다 */
+    /** JSON 타입이 틀린 학기 값과 그 오류(field, reason). 만들기와 고치기가 같다. int에 들지 않는 정수는 범위 밖이다 */
     private static final String[][] WRONG_TYPES={
         {"\"termYear\":\"2026\",\"term\":\"first\"","termYear","invalid"},
         {"\"termYear\":2026.5,\"term\":\"first\"","termYear","invalid"},
@@ -183,6 +183,38 @@ class TopicTermIntegrationTest extends ApiIntegrationSupport {
         UUID a=root("A",2026,"first");
         for(String[] wrong:WRONG_TYPES) rejected(patch(a,"{"+wrong[0]+"}"),wrong[1],wrong[2]);
         assertTerm(listed(a),2026,"first");
+    }
+
+    @Test
+    void createRejectsWrongJsonTypesOfTermLikePatch() throws Exception {
+        for(String[] wrong:WRONG_TYPES) rejected(create("{\"name\":\"A\","+wrong[0]+"}"),wrong[1],wrong[2]);
+        // 하위 주제여도 형식이 최상위 여부보다 먼저다(고치기와 같다)
+        UUID parent=topic("부모");
+        rejected(create("{\"name\":\"A\",\"parentId\":\""+parent+"\",\"termYear\":\"2026\",\"term\":\"first\"}"),"termYear","invalid");
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=? and name='A'",Long.class,userId)).isZero();
+    }
+
+    @Test
+    void createKeepsNameAndParentIdBehaviorWithTermTypeCheck() throws Exception {
+        // 이름 오류는 학기 오류(타입이 틀린 학기 값 포함)보다 먼저다
+        rejected(create("{}"),"name","empty");
+        rejected(create("{\"name\":null}"),"name","empty");
+        rejected(create("{\"name\":\"\"}"),"name","empty");
+        rejected(create("{\"termYear\":2026,\"term\":\"first\"}"),"name","empty");
+        rejected(create("{\"name\":\"\",\"termYear\":\"2026\",\"term\":\"first\"}"),"name","empty");
+        rejected(create("{\"name\":\"a/b\",\"termYear\":1999,\"term\":\"first\"}"),"name","contains_slash");
+        // 읽을 수 없는 name·parentId는 전과 같이 필드 없는 400이다
+        for(String body:new String[]{"{\"name\":[\"x\"]}","{\"name\":\"A\",\"parentId\":\"not-a-uuid\"}","{\"name\":\"A\",\"parentId\":5}"}) {
+            create(body).andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.error.message").value("요청 값이 올바르지 않습니다.")).andExpect(jsonPath("$.error.details").doesNotExist());
+        }
+        create("{\"name\":\"A\",\"parentId\":\""+UUID.randomUUID()+"\"}").andExpect(status().isNotFound()).andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+        UUID parent=root("부모",2026,"first");
+        create("{\"name\":\" 부모 \",\"termYear\":2025,\"term\":\"second\"}").andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("TOPIC_NAME_TAKEN"));
+        create("{\"name\":\"하위\",\"parentId\":\""+parent+"\"}").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.name").value("하위")).andExpect(jsonPath("$.parentId").value(parent.toString()));
+        create("{\"name\":\"A\",\"parentId\":null,\"termYear\":2026,\"term\":\"first\"}").andExpect(status().isCreated())
+                .andExpect(jsonPath("$.parentId").isEmpty()).andExpect(jsonPath("$.termYear").value(2026));
     }
 
     @Test
