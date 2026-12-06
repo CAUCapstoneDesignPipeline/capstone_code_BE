@@ -26,8 +26,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.service.AnalysisWorkService;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
 import com.example.capstone.analysis.worker.AnalogyWorker;
+import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
+import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 import com.example.capstone.analysis.worker.AnalysisWorker;
 import com.example.capstone.mcp.McpIntegrationSupport;
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,6 +57,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     @Autowired AnalysisWorker worker;
     @Autowired AnalogyWorker analogyWorker;
     @Autowired AiPipelineConfiguration configuration;
+    @Autowired AnalysisWorkService work;
 
     @BeforeEach void reset() {
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
@@ -142,6 +146,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertEquals(jdbc.queryForObject("select xmin::text from analysis_job where id=?",String.class,job),
                 jdbc.queryForObject("select xmin::text from analysis_analogy_run where job_id=?",String.class,job));
         assertEquals("queued",jdbc.queryForObject("select status from analysis_analogy_run where job_id=?",String.class,job));
+        assertEquals("pending",job(job).path("analogyStatus").asString(),"대기 중인 실행");
         server.analogy.blockPath="/analogy/mappings";server.analogy.entered=new java.util.concurrent.CountDownLatch(1);server.analogy.release=new java.util.concurrent.CountDownLatch(1);
         try(var executor=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             var future=executor.submit(analogyWorker::runOne);
@@ -152,6 +157,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
             assertEquals("completed",during.path("status").asString());
             assertTrue(during.path("recommendations").valueStream().anyMatch(c->c.path("kind").asString().equals("conclusion")),during.toString());
             assertTrue(analogies(during).isEmpty());
+            assertEquals("pending",during.path("analogyStatus").asString(),"돌고 있는 실행");
             assertEquals(List.of("running"),List.of(run(job,"status").getFirst()));
             assertEquals(0,analogyRows());
             server.analogy.release.countDown();
@@ -159,6 +165,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         } finally { server.analogy.release.countDown(); }
         assertEquals(List.of("completed","2"),run(job,"status","cards"));
         assertEquals(2,analogies(job(job)).size(),"카드는 추천 실행이 끝난 뒤에 게시된다");
+        assertEquals("completed",job(job).path("analogyStatus").asString());
         assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='analogy'",Integer.class,job),"카드는 그 작업의 결과로 붙는다");
     }
 
@@ -305,6 +312,163 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertNotEquals(baseline.get("list"),on.get("list"));assertNotEquals(baseline.get("job:"+first),on.get("job:"+first));assertNotEquals(baseline.get("graph"),on.get("graph"));
     }
 
+    private static final List<String> OFF_KEYS=List.of("id","noteId","status","outcome","recommendations","createdAt","completedAt");
+    private static final List<String> ON_KEYS=List.of("id","noteId","status","outcome","recommendations","analogyStatus","createdAt","completedAt");
+    private String jobText(UUID job) throws Exception { return text(call("GET","/api/recommendation-jobs/"+job,null)); }
+    /** 그 상태의 실행 행을 직접 넣는다(CHECK 제약이 요구하는 시각·이유·살아 있다는 표시를 채운다). */
+    private void insertRun(UUID job,String status) {
+        boolean open=status.equals("queued") || status.equals("running");
+        jdbc.update("""
+            insert into analysis_analogy_run(job_id,user_id,status,reason,started_at,finished_at,lease_token,lease_until)
+            values (?,?,?,?,?,?,?,?)
+            """,job,userId,status,status.equals("completed") || open?null:"INTERNAL",
+                status.equals("queued")?null:java.sql.Timestamp.from(java.time.Instant.now()),open?null:java.sql.Timestamp.from(java.time.Instant.now()),
+                status.equals("running")?UUID.randomUUID():null,status.equals("running")?java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(60)):null);
+    }
+
+    @Test void 켜진_계정은_완료_직후_pending이고_추천이_끝나면_completed이며_꺼진_계정의_응답에는_키가_없다() throws Exception {
+        UUID a=pair("A>B","독점","상한");
+        // 요청 경로: 작업이 아직 진행 중(pending)이면 키가 없다.
+        JsonNode accepted=json(call("POST","/api/notes/"+a+"/recommendation-jobs",null).andExpect(status().isAccepted()));
+        UUID job=UUID.fromString(accepted.path("id").asString());
+        assertEquals("pending",accepted.path("status").asString());assertEquals(OFF_KEYS,fields(accepted));
+        assertEquals(OFF_KEYS,fields(job(job)));
+        assertTrue(worker.runOne());
+        // 완료 직후: 일반 결과는 게시됐고 추천 실행은 대기 중이다.
+        JsonNode queued=job(job);
+        assertEquals("completed",queued.path("status").asString());assertEquals("pending",queued.path("analogyStatus").asString());assertEquals(ON_KEYS,fields(queued));
+        assertTrue(analogies(queued).isEmpty());
+        assertTrue(analogyWorker.runOne());
+        JsonNode done=job(job);
+        assertEquals("completed",done.path("analogyStatus").asString());assertEquals(ON_KEYS,fields(done));assertEquals(2,analogies(done).size());
+        // MCP 도구는 켜져 있어도 이 필드를 주지 않는다.
+        assertFalse(callTool("get_recommendations",Map.of("jobId",job.toString())).toString().contains("analogyStatus"));
+        // 추천 실행 기록이 없는 작업에는 키가 없다(카드는 남아 있어도).
+        jdbc.update("delete from analysis_analogy_run where job_id=?",job);
+        assertEquals(OFF_KEYS,fields(job(job)));
+        jdbc.update("insert into analysis_analogy_run(job_id,user_id,status,started_at,finished_at) values (?,?,'completed',clock_timestamp(),clock_timestamp())",job,userId);
+        assertEquals(ON_KEYS,fields(job(job)));
+        // 기록이 있는데 이 사용자에게 꺼지면 키가 없고, 기록이 없을 때와 글자 그대로 같다. 다시 켜면 돌아온다.
+        flag(false,"developers");
+        String off=jobText(job);
+        assertEquals(OFF_KEYS,fields(job(job)));assertFalse(off.contains("analogyStatus"));
+        jdbc.update("delete from analysis_analogy_run where job_id=?",job);
+        assertEquals(off,jobText(job));
+        jdbc.update("insert into analysis_analogy_run(job_id,user_id,status,started_at,finished_at) values (?,?,'completed',clock_timestamp(),clock_timestamp())",job,userId);
+        assertEquals(off,jobText(job));
+        flag(true,"all");
+        assertEquals("completed",job(job).path("analogyStatus").asString());
+        jdbc.update("update analysis_analogy_run set status='queued',started_at=null,finished_at=null where job_id=?",job);
+        flag(false,"developers");
+        assertFalse(jobText(job).contains("analogyStatus"),"대기 중인 기록도 꺼진 계정에는 보이지 않는다");
+    }
+
+    @Test void 추천_실행의_여섯_상태는_pending과_completed로_옮겨지고_실행_기록이_없으면_키가_없다() throws Exception {
+        UUID a=pair("A>B","독점","상한");
+        UUID job=submit(a);assertTrue(worker.runOne());
+        String[][] states={{"queued","pending"},{"running","pending"},{"completed","completed"},{"partial","completed"},{"skipped","completed"},{"failed","completed"}};
+        for(String[] state:states) {
+            jdbc.update("delete from analysis_analogy_run where job_id=?",job);
+            insertRun(job,state[0]);
+            assertEquals(state[1],job(job).path("analogyStatus").asString(),state[0]);
+        }
+        jdbc.update("delete from analysis_analogy_run where job_id=?",job);
+        assertEquals(OFF_KEYS,fields(job(job)));
+    }
+
+    @Test void 추천이_건너뛰어지거나_실패하거나_버려져도_completed다() throws Exception {
+        UUID a=pair("A>B","독점","상한");
+        UUID first=submit(a);run(first);
+        assertEquals("completed",job(first).path("analogyStatus").asString());
+        // AI가 이 기능의 profile을 준비하지 않아 건너뜀
+        server.analogyReady=false;
+        UUID skipped=submit(a);assertTrue(worker.runOne());
+        assertEquals("pending",job(skipped).path("analogyStatus").asString());
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("skipped","AI_UNAVAILABLE"),run(skipped,"status","reason"));
+        assertEquals("completed",job(skipped).path("analogyStatus").asString());
+        server.analogyReady=true;
+        // 흐름이 실패함(요청 노트를 고쳐 다시 나눠야 하는데 분할 요청이 503)
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,a);
+        call("PUT","/api/notes/"+a,mapper.writeValueAsString(Map.of("title","A","body",body(a).replace("A>B","A>B 고침"),"version",version))).andExpect(status().isOk());
+        server.analogy.failures.put("/analogy/paragraphs","503");
+        UUID failed=submit(a);assertTrue(worker.runOne());
+        assertEquals("pending",job(failed).path("analogyStatus").asString());
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("failed","UNAVAILABLE"),run(failed,"status","reason"));
+        assertEquals("completed",job(failed).path("analogyStatus").asString());
+        server.analogy.failures.clear();
+        // 기다리는 동안 기능이 꺼져 건너뜀
+        UUID disabled=submit(a);assertTrue(worker.runOne());
+        flag(false,"developers");assertTrue(analogyWorker.runOne());flag(true,"all");
+        assertEquals(List.of("skipped","DISABLED"),run(disabled,"status","reason"));
+        assertEquals("completed",job(disabled).path("analogyStatus").asString());
+        // 더 새 분석이 먼저 완료돼 대기 중인 실행이 닫힘: 예전 작업은 자기 실행(SUPERSEDED)을 따라 completed, 새 작업은 대기라 pending
+        UUID older=submit(a);assertTrue(worker.runOne());
+        assertEquals("pending",job(older).path("analogyStatus").asString());
+        UUID newer=submit(a);assertTrue(worker.runOne());
+        assertEquals(List.of("skipped","SUPERSEDED"),run(older,"status","reason"));
+        assertEquals("completed",job(older).path("analogyStatus").asString(),"예전 작업 id는 그 작업 자신의 실행을 따른다");
+        assertEquals("pending",job(newer).path("analogyStatus").asString());
+        assertTrue(analogyWorker.runOne());
+        assertEquals("completed",job(newer).path("analogyStatus").asString());
+        assertEquals("completed",job(older).path("analogyStatus").asString());
+        assertEquals("completed",job(first).path("analogyStatus").asString(),"더 새 작업이 있어도 예전 작업의 값은 그대로다");
+    }
+
+    @Test void 작업이_진행_중이거나_실패_취소_대체로_끝났으면_실행_기록이_있어도_키가_없다() throws Exception {
+        UUID a=pair("A>B","독점","상한");
+        UUID waiting=submit(a);
+        insertRun(waiting,"queued");
+        assertEquals("pending",job(waiting).path("status").asString());assertEquals(OFF_KEYS,fields(job(waiting)));
+        jdbc.update("delete from analysis_analogy_run where job_id=?",waiting);
+        jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where id=?",waiting);
+        insertRun(waiting,"completed");
+        JsonNode cancelled=job(waiting);
+        assertEquals("RECOMMENDATION_FAILED",cancelled.path("outcome").asString());assertEquals(OFF_KEYS,fields(cancelled));
+
+        UUID b=note("F-"+UUID.randomUUID(),topic("T-"+UUID.randomUUID()),AnalogyFlowIntegrationTest.body("F>G","독점","상한"));
+        drainIdle();
+        work.submit(userId,b);Work claimed=work.claim();assertEquals(b,claimed.noteId());
+        work.fail(claimed,"INVALID_RESPONSE");
+        insertRun(claimed.id(),"completed");
+        JsonNode failed=job(claimed.id());
+        assertEquals("RECOMMENDATION_FAILED",failed.path("outcome").asString());assertEquals(OFF_KEYS,fields(failed));
+    }
+
+    @Test void 대체된_작업의_조회는_이어_실행_작업의_값을_따른다() throws Exception {
+        UUID a=pair("A>B","독점","상한"),b=other();
+        work.submit(userId,a);Work first=work.claim();assertEquals(a,first.noteId());
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,b);
+        call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",body(b)+"덧붙인 줄이다.\n","version",version))).andExpect(status().isOk());
+        assertEquals("superseded",jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,first.id()));
+        // 이어 실행을 기다리는 동안: 작업이 pending이라 키가 없다.
+        JsonNode waiting=job(first.id());assertEquals("pending",waiting.path("status").asString());assertEquals(OFF_KEYS,fields(waiting));
+        assertTrue(work.resume(null));Work resumed=work.claim();assertNotEquals(first.id(),resumed.id());
+        assertEquals(OFF_KEYS,fields(job(first.id())),"이어 실행이 돌고 있다");
+        work.complete(resumed,new PipelineOutput(List.of(),List.of(),List.of()));
+        // 이어 실행이 완료되고 추천 실행이 대기 중이면, 처음 요청한 id로 조회해도 pending이다.
+        JsonNode followed=job(first.id());
+        assertEquals(first.id().toString(),followed.path("id").asString());assertEquals("completed",followed.path("status").asString());
+        assertEquals("pending",followed.path("analogyStatus").asString());assertEquals(job(resumed.id()).path("analogyStatus"),followed.path("analogyStatus"));
+        // 대체된 작업 자신의 실행은 없으므로 이어 실행 작업의 것만 값이 된다.
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_analogy_run where job_id=?",Integer.class,first.id()));
+        assertTrue(analogyWorker.runOne());
+        assertEquals("completed",job(first.id()).path("analogyStatus").asString());assertEquals("completed",job(resumed.id()).path("analogyStatus").asString());
+        // 꺼진 계정은 같은 조회에서 키가 없다.
+        flag(false,"developers");
+        assertEquals(OFF_KEYS,fields(job(first.id())));
+        flag(true,"all");
+        // 이어 실행 없이 대체로 끝난 작업(연속 대체 상한 등)은 키가 없다.
+        work.submit(userId,a);Work third=work.claim();
+        version=jdbc.queryForObject("select version from note where id=?",Integer.class,b);
+        call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",body(b)+"한 줄 더.\n","version",version))).andExpect(status().isOk());
+        jdbc.update("update note set analysis_rerequested=false where id=?",a);
+        insertRun(third.id(),"completed");
+        JsonNode ended=job(third.id());
+        assertEquals("completed",ended.path("status").asString());assertEquals("NO_RECOMMENDATIONS",ended.path("outcome").asString());assertEquals(OFF_KEYS,fields(ended));
+    }
+
     // ---- 보조
 
     private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
@@ -378,7 +542,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         return response.getStatus()+" "+response.getContentAsString(StandardCharsets.UTF_8);
     }
     private static void assertNoAnalogyFields(Map<String,String> bodies) {
-        for(var entry:bodies.entrySet()) for(String field:List.of("\"kind\"","\"analogy\"","\"analogyEnabled\""))
+        for(var entry:bodies.entrySet()) for(String field:List.of("\"kind\"","\"analogy\"","\"analogyEnabled\"","\"analogyStatus\""))
             assertFalse(entry.getValue().contains(field),entry.getKey()+"에 "+field+"가 있다: "+entry.getValue());
     }
     private static void assertSameBodies(Map<String,String> expected,Map<String,String> actual,String label) {

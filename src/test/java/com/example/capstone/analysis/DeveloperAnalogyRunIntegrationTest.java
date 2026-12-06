@@ -127,6 +127,31 @@ class DeveloperAnalogyRunIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 대기로_되돌린_행과_오래_돈_실행_중_행도_durationMs가_0이고_목록에는_실행_기록이_없다() throws Exception {
+        UUID requeued = job(note("되돌림-" + UUID.randomUUID(), null, A_BODY), false);
+        // 살아 있다는 표시가 끊겨 대기로 돌아간 행: 시작 시각은 남아 있고 끝난 시각은 없다.
+        jdbc.update("insert into analysis_analogy_run(job_id,user_id,status,started_at,requeues) values (?,?,'queued',now()-interval '90 seconds',1)", requeued, userId);
+        UUID running = job(note("오래 돎-" + UUID.randomUUID(), null, A_BODY), false);
+        jdbc.update("""
+            insert into analysis_analogy_run(job_id,user_id,status,started_at,lease_token,lease_until)
+            values (?,?,'running',now()-interval '400 seconds',gen_random_uuid(),now()+interval '60 seconds')
+            """, running, userId);
+        String zero = "\"queries\":0,\"candidates\":0,\"attempts\":0,\"cards\":0,\"durationMs\":0,\"feedback\":{\"understood\":0,\"known\":0,\"confused\":0}}";
+        assertEquals("{\"status\":\"queued\",\"reason\":null," + zero, analogy(requeued));
+        assertEquals("{\"status\":\"running\",\"reason\":null," + zero, analogy(running));
+        JsonNode list = json(call("GET", LIST + "?limit=100", null, developer).andExpect(status().isOk()));
+        assertFalse(list.toString().contains("analogy"), "목록에는 실행 기록이 없다");
+        for (UUID id : List.of(requeued, running)) {
+            JsonNode detail = json(call("GET", LIST + "/" + id, null, developer).andExpect(status().isOk()));
+            assertTrue(detail.path("analogy").path("reason").isNull());
+            assertFalse(detail.path("analogy").has("inputTokens"));
+            assertFalse(detail.path("analogy").has("outputTokens"));
+            assertEquals("succeeded", detail.path("status").asString(), "작업은 이미 끝났고 추천 실행만 남았다");
+        }
+        jdbc.update("delete from analysis_analogy_run where job_id in (?,?)", requeued, running);
+    }
+
+    @Test
     void 집계는_비슷한_개념_결과와_피드백을_세지_않고_실행_기록이_따로_센다() throws Exception {
         UUID a = note("A-" + UUID.randomUUID(), null, A_BODY);
         UUID b = note("B-" + UUID.randomUUID(), null, B_BODY);
