@@ -51,7 +51,7 @@ class TopicTermSchemaIntegrationTest {
         assertThat(query("select count(*) from information_schema.columns where table_name='topic' and column_name in ('term_year','term')"))
                 .containsExactly("0");
 
-        migrate(null);
+        migrate("22");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("22");
         assertThat(query("select (to_jsonb(t) - 'term_year' - 'term')::text from topic t order by id")).isEqualTo(topicsBefore);

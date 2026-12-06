@@ -171,4 +171,13 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
         call("POST","/api/conversions/"+second+"/confirm",secondRequest.toString()).andExpect(status().isNotFound());assertEquals(0,jdbc.queryForObject("select count(*) from note where user_id=?",Integer.class,userId));
     }
 
+    @Test void featuresTellConversionEnabledOnlyWhileTheServerCanStartConversions()throws Exception {
+        assertTrue(service.configured());
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"conversionEnabled\":true}",
+                call("GET","/api/features",null).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        converter.enabled=false;
+        assertFalse(service.configured());
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false}",
+                call("GET","/api/features",null,otherBearer).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
 }
