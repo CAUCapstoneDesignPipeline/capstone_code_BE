@@ -1,9 +1,10 @@
 {
  "name": "production",
- "description": "확인용 노트에서 통과한 기준(r1). 서버는 작성 시각을 초 단위로 견주므로 window 만 600 이다",
+ "description": "확인용 노트에서 통과한 기준. 선후는 최상위 주제의 수강 학기 순번으로 견주고, 노트 안의 표시는 지금 노트에서의 비중(제목·소제목, 굵은 글씨, 언급 수) 순으로 고른다",
  "max_marks": 5,
  "timing": {
-  "window": 600
+  "window": 0,
+  "source": "term"
  },
  "common": {
   "min_hub": 5,
@@ -57,5 +58,12 @@
   "min_shared": 0,
   "min_topic_overlap": 0.035,
   "min_key_context": 0.02
+ },
+ "rank": {
+  "current": [
+   "title_or_heading",
+   "bold",
+   "mentions"
+  ]
  }
 }

@@ -1,6 +1,7 @@
 package com.example.capstone.reminder.domain;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,12 +17,16 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>
  * 서버는 운영 기준(configs/production.json)이 켠 경로만 옮겼다. 그래서 옮기지 않은 경로를 켜는 값이 들어오면(예: explained.title이 off가 아님,
  * sentence.mode가 definition_only가 아님, score.min이 0이 아님) 조용히 무시하지 않고 읽을 때 실패한다. 켜진 경로의 문턱(시점 창, 흔한 키워드,
- * 글자 수, 정의 꼴·제외 정규식, 다른 뜻 문턱, 제목 가중치, 개수)은 이 파일만 바꿔 조정할 수 있다.
+ * 글자 수, 정의 꼴·제외 정규식, 다른 뜻 문턱, 제목 가중치, 개수)과 지금 노트에서의 비중 순서(rank.current)는 이 파일만 바꿔 조정할 수 있다.
+ * <p>
+ * timing.source는 서버가 노트의 시점(when)을 무엇으로 채우는지다: {@link #TERM}은 최상위 주제의 수강 학기 순번, {@link #CREATED}는 노트 작성 시각(epoch 초).
+ * 실험의 기본값 when(기록에 적힌 값)은 서버가 채울 값을 정하지 않으므로 받지 않는다.
  */
 public record ReminderCriteriaConfig(
         String name,
         int maxMarks,
         long window,
+        String timingSource,
         int minHub,
         double hubRatio,
         Integer maxTopics,
@@ -34,24 +39,34 @@ public record ReminderCriteriaConfig(
         double titleWeight,
         int maxDf,
         double minTopicOverlap,
-        double minKeyContext) {
+        double minKeyContext,
+        List<String> rankCurrent) {
+
+    /** timing.source: 최상위 주제의 수강 학기 순번. */
+    public static final String TERM = "term";
+    /** timing.source: 노트 작성 시각(epoch 초). */
+    public static final String CREATED = "created";
+    /** rank.current에 쓸 수 있는 이름(criteria.RANK_CURRENT). */
+    public static final List<String> RANK_CURRENT = List.of("title", "heading", "bold", "mentions", "title_or_heading");
 
     /** criteria.DEFAULTS. */
     private static final String DEFAULTS = """
             {"name": "", "description": "", "max_marks": 5,
-             "timing": {"window": 0},
+             "timing": {"window": 0, "source": "when"},
              "common": {"min_hub": 5, "hub_ratio": 0.15, "max_topics": null},
              "shape": {"min_chars": 2, "single_token_min_chars": 0, "ascii_min_chars": 0, "hangul_single_min_chars": 0, "deny": []},
              "explained": {"title": "token", "heading_max_level": 0, "mention_top_k": 0, "min_mentions": 0, "definition": false},
              "sentence": {"mode": "first", "skip_headings": false, "min_chars": 0, "skip_patterns": [],
                           "definition_patterns": ["{K}\\\\s*(은|는|이란|란)\\\\s", "{K}\\\\s*[:：]"]},
              "score": {"min": 0, "cap": 5, "weights": {"title": 0.0, "heading": 0.0, "definition": 0.0, "mentions": 0.0, "bold": 0.0}},
-             "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0}}
+             "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0},
+             "rank": {"current": []}}
             """;
 
     public ReminderCriteriaConfig {
         skipPatterns = List.copyOf(skipPatterns);
         definitionPatterns = List.copyOf(definitionPatterns);
+        rankCurrent = List.copyOf(rankCurrent);
     }
 
     /** 다른 뜻 문턱이 하나라도 켜졌는가(criteria.marks의 sense_on). min_shared는 옮기지 않았으므로 늘 0이다. */
@@ -84,6 +99,14 @@ public record ReminderCriteriaConfig(
         if (maxDf < 1) {
             throw new IllegalArgumentException("sense.max_df는 1 이상이다");
         }
+        String source = text(c, "timing", "source");
+        if (!List.of("when", TERM, CREATED).contains(source)) {
+            throw new IllegalArgumentException("timing.source는 when, term, created 중 하나다");
+        }
+        List<String> rank = strings(c, "rank", "current");
+        if (!RANK_CURRENT.containsAll(rank) || new HashSet<>(rank).size() != rank.size()) {
+            throw new IllegalArgumentException("rank.current는 " + RANK_CURRENT + "에서 겹치지 않게 고른 목록이다");
+        }
         // 서버가 옮긴 경로만 쓴다
         off(title.equals("off"), "explained.title은 off만 쓸 수 있다");
         off(integer(c, "explained", "heading_max_level") == 0, "explained.heading_max_level은 0만 쓸 수 있다");
@@ -101,6 +124,7 @@ public record ReminderCriteriaConfig(
                     "score.weights." + weight + "는 0만 쓸 수 있다");
         }
         off(integer(c, "sense", "min_shared") == 0, "sense.min_shared는 0만 쓸 수 있다");
+        off(!source.equals("when"), "timing.source는 term이나 created만 쓸 수 있다");
 
         JsonNode maxTopics = c.path("common").path("max_topics");
         if (!maxTopics.isNull() && !(maxTopics.isIntegralNumber() && maxTopics.canConvertToInt())) {
@@ -118,6 +142,7 @@ public record ReminderCriteriaConfig(
                 c.path("name").asString(),
                 maxMarks,
                 window,
+                source,
                 integer(c, "common", "min_hub"),
                 hubRatio,
                 maxTopics.isNull() ? null : maxTopics.asInt(),
@@ -130,7 +155,8 @@ public record ReminderCriteriaConfig(
                 number(c, "score", "weights", "title"),
                 maxDf,
                 number(c, "sense", "min_topic_overlap"),
-                number(c, "sense", "min_key_context"));
+                number(c, "sense", "min_key_context"),
+                rank);
     }
 
     /** 기본값 위에 설정을 얹는다. 모르는 이름은 오타일 수 있어 거절한다. */

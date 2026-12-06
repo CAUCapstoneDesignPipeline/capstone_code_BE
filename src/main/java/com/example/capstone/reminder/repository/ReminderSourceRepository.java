@@ -21,7 +21,7 @@ import tools.jackson.databind.ObjectMapper;
  * 기준 본문을 정할 수 없다.
  * 주제는 노트가 속한 주제의 최상위 주제(topic.parent_id를 따라 올라간 주제, 재귀 CTE)이고 미분류는 null이다. PostgreSQL 전용 SQL이다.
  * 최상위 주제의 수강 학기(docs #61)는 같은 CTE의 root_term_year(smallint)와 root_term(first·summer·second·winter, 적지 않았으면 둘 다 null)이다.
- * 아직 어떤 조회의 결과에도 넣지 않았다(시점 규칙을 학기로 바꾸는 작업이 jsonb_build_object에 더한다).
+ * CTE는 이 사용자의 주제만 따라 올라가므로 다른 사용자의 주제 이름과 학기는 읽지 않는다.
  */
 @Repository
 public class ReminderSourceRepository {
@@ -49,7 +49,8 @@ public class ReminderSourceRepository {
              and jsonb_typeof(g.value->'mentions')='array' and jsonb_array_length(g.value->'mentions')>0
             """;
     private static final String KEYWORDS = ROOTS + LATEST.formatted("", "") + """
-            select jsonb_build_object('noteId',n.id,'topicId',r.root_id,'when',floor(extract(epoch from n.created_at))::bigint,
+            select jsonb_build_object('noteId',n.id,'topicId',r.root_id,'created',floor(extract(epoch from n.created_at))::bigint,
+             'termYear',r.root_term_year,'term',r.root_term,
              'labels',coalesce((select jsonb_agg(g.value->>'label' order by g.id) %s),'[]'::jsonb))::text
             from latest l join note n on n.id=l.note_id and n.user_id=:user left join roots r on r.id=n.topic_id
             order by n.id
@@ -72,7 +73,8 @@ public class ReminderSourceRepository {
 
     /**
      * 분석된 모든 노트의 키워드 이름(본문은 읽지 않는다). 노트마다 한 행이고 노트 id 순이다:
-     * {noteId, topicId(최상위 주제, 미분류는 null), when(note.created_at의 epoch 초), labels[개념 항목 id 순]}.
+     * {noteId, topicId(최상위 주제, 미분류는 null), created(note.created_at의 epoch 초), termYear·term(최상위 주제의 수강 학기, 적지 않았거나 미분류면 null),
+     * labels[개념 항목 id 순]}.
      * 쓸 개념이 없는 노트도 행은 있다(전체 노트 수에 든다).
      */
     public List<JsonNode> keywords(UUID user) {

@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -25,10 +26,18 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.global.feature.service.FeatureFlagService;
+import com.example.capstone.note.service.NoteService;
+import com.example.capstone.reminder.domain.ReminderCriteria;
+import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
+import com.example.capstone.reminder.repository.ReminderDismissalRepository;
+import com.example.capstone.reminder.repository.ReminderEventRepository;
 import com.example.capstone.reminder.repository.ReminderSourceRepository;
+import com.example.capstone.reminder.service.ReminderService;
 import com.example.capstone.support.ApiIntegrationSupport;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -37,7 +46,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * 전에 배운 내용 알림의 조회 API(GET /notes/{noteId}/reminders, #210). 분석 결과(작업·snapshot·개념 항목)는 분석 작업이 쓰는 표에 직접 넣고,
  * 노트·주제·그만 보기는 API로 만든다. 세 단계 플래그, 확인 순서, 다른 사용자의 노트를 세지 않음, 그만 보기, 지운 노트, 본문이 바뀐 예전 노트,
- * 분석 전 노트, 꺼진 계정의 기존 API 응답이 이 기능의 행과 무관함을 실제 PostgreSQL에서 본다. 노트는 모두 지어낸 것이다.
+ * 분석 전 노트, 꺼진 계정의 기존 API 응답이 이 기능의 행과 무관함, 시점을 최상위 주제의 수강 학기로 가림을 실제 PostgreSQL에서 본다.
+ * 노트는 모두 지어낸 것이다.
  */
 @SpringBootTest(properties = {"capstone.developer.emails=dev@example.com"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
@@ -55,6 +65,12 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     static final String[] BOTH = {"해시 테이블", "충돌 처리"};
     static final long T0 = 1_800_000_000L;
 
+    @Autowired FeatureFlagService features;
+    @Autowired NoteService noteService;
+    @Autowired ReminderDismissalRepository dismissals;
+    @Autowired ReminderEventRepository events;
+    @Autowired ReminderSourceRepository sources;
+
     @BeforeEach
     void reset() {
         stage(true, "all");
@@ -68,13 +84,11 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
 
     @Test
     void 켜진_계정은_계약의_모양으로_표시를_받는다() throws Exception {
-        UUID ds = topic("자료구조");
+        UUID ds = topic("자료구조", 2024, "first");
         UUID hashing = childTopic("해시", ds);
-        UUID db = topic("데이터베이스");
+        UUID db = topic("데이터베이스", 2024, "second");
         UUID old = note("해시 테이블 정리", hashing, OLD);
         UUID now = note("인덱스", db, NOW);
-        createdAt(old, T0);
-        createdAt(now, T0 + 3600);
         analyze(userId, old, BOTH);
         analyze(userId, now, BOTH);
         // 분석 뒤에 지금 노트를 고쳐도 위치는 분석이 본 version 기준이다
@@ -109,8 +123,8 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
-    void 미분류_예전_노트와_대문자_이름과_작성_시각이_가까운_노트() throws Exception {
-        UUID net = topic("네트워크");
+    void 미분류_예전_노트와_대문자_이름() throws Exception {
+        UUID net = topic("네트워크", 2025, "first");
         String old = "Round Robin: 프로세스마다 같은 시간 조각을 돌아가며 준다. 문맥 교환이 일어난다.\n";
         String now = "링크 스케줄러도 round robin 방식이 있다. 문맥 교환은 없다.\n";
         UUID o = note("스케줄링", null, old);
@@ -120,14 +134,157 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
         JsonNode item = reminders(n).path("items").get(0);
         assertEquals("round robin", item.path("keyword").asString());
         assertEquals("round robin", item.path("keywordKey").asString());
-        assertEquals("unknown", item.path("timing").asString());   // 두 노트를 거의 같은 때 만들었다
+        assertEquals("unknown", item.path("timing").asString());   // 미분류 노트는 학기가 없다
         assertTrue(item.path("source").path("topicId").isNull());
         assertTrue(item.path("source").path("topicName").isNull());
         assertEquals("Round Robin: 프로세스마다 같은 시간 조각을 돌아가며 준다.", item.path("source").path("quote").asString());
-        // 예전 노트가 600초 넘게 나중에 쓰였으면 뺀다
-        createdAt(o, T0 + 7200);
-        createdAt(n, T0);
-        assertTrue(reminders(n).path("items").isEmpty());
+    }
+
+    // ---- 시점: 최상위 주제의 수강 학기 ----
+
+    @Test
+    void 학기를_고치면_다음_조회에_바로_반영된다() throws Exception {
+        UUID ds = topic("자료구조", 2024, "first");
+        UUID db = topic("데이터베이스", 2024, "second");
+        UUID now = pair(ds, db);
+        assertEquals("earlier", timing(now));
+        term(ds, 2024, "second");
+        assertEquals("unknown", timing(now));      // 같은 학기
+        term(ds, 2025, "first");
+        assertNull(timing(now));                   // 예전 과목이 뒤라 뺀다
+        term(db, 2025, "winter");
+        assertEquals("earlier", timing(now));      // 지금 과목의 학기를 고쳐도 같다
+        call("PATCH", "/api/topics/" + ds, "{\"termYear\":null,\"term\":null}").andExpect(status().isOk());
+        assertEquals("unknown", timing(now));      // 비우면 unknown
+        // 학기를 겨울 → 이듬해 1학기 순으로 본다
+        term(ds, 2025, "winter");
+        term(db, 2026, "first");
+        assertEquals("earlier", timing(now));
+        // 그만 보기는 학기와 무관하게 그대로다
+        call("POST", "/api/reminders/dismissals", "{\"keywordKey\":\"해시 테이블\"}").andExpect(status().isNoContent());
+        term(ds, 2020, "first");
+        assertTrue(reminders(now).path("items").isEmpty());
+    }
+
+    @Test
+    void 주제를_다른_주제_아래로_옮겨_학기가_비면_unknown이다() throws Exception {
+        UUID ds = topic("자료구조", 2024, "first");
+        UUID db = topic("데이터베이스", 2024, "second");
+        UUID plain = topic("모음");
+        UUID now = pair(ds, db);
+        assertEquals("earlier", timing(now));
+        // 학기가 없는 주제 아래로 옮기면 예전 노트의 최상위 주제는 그 주제다
+        call("PUT", "/api/topics/" + ds + "/parent", "{\"parentId\":\"" + plain + "\"}").andExpect(status().isOk());
+        assertEquals("unknown", timing(now));
+        assertEquals(plain.toString(), reminders(now).path("items").get(0).path("source").path("topicId").asString());
+        // 다시 최상위로 올려도 학기는 비어 있다
+        call("PUT", "/api/topics/" + ds + "/parent", "{\"parentId\":null}").andExpect(status().isOk());
+        assertEquals("unknown", timing(now));
+        // 학기가 있는 주제 아래로 옮기면 그 주제의 학기를 따른다
+        UUID later = topic("나중 과목", 2025, "first");
+        call("PUT", "/api/topics/" + ds + "/parent", "{\"parentId\":\"" + later + "\"}").andExpect(status().isOk());
+        assertNull(timing(now));
+    }
+
+    @Test
+    void 하위_주제의_노트는_최상위_주제의_학기를_따른다() throws Exception {
+        UUID ds = topic("자료구조", 2024, "first");
+        UUID db = topic("데이터베이스", 2024, "second");
+        // 두 노트 모두 두 단계 아래 하위 주제에 둔다
+        UUID oldTopic = childTopic("충돌", childTopic("해시", ds));
+        UUID nowTopic = childTopic("색인", childTopic("물리 설계", db));
+        UUID now = pair(oldTopic, nowTopic);
+        assertEquals("earlier", timing(now));
+        term(ds, 2025, "first");
+        assertNull(timing(now));
+        term(db, 2025, "first");
+        assertEquals("unknown", timing(now));
+        // 하위 주제에는 학기를 적을 수 없다
+        call("PATCH", "/api/topics/" + nowTopic, "{\"termYear\":2020,\"term\":\"first\"}").andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void 학기를_하나도_적지_않은_사용자는_모든_표시가_unknown이고_빠지는_표시가_없다() throws Exception {
+        // 키워드마다 그 키워드를 정의한 예전 노트가 하나씩 있다. 지금 노트보다 훨씬 나중에 쓴 노트, 먼저 쓴 노트, 같은 때 쓴 노트, 미분류 노트다
+        String[] keywords = {"해시 테이블", "가상 메모리", "라우팅 표", "세마포어 변수"};
+        String[] topics = {"자료구조", "운영체제", "네트워크", null};
+        long[] created = {T0 + 86_400L * 100, T0 - 86_400L * 100, T0, T0 + 86_400L * 365};
+        Map<String, UUID> olds = new LinkedHashMap<>();
+        for (int i = 0; i < keywords.length; i++) {
+            UUID o = note("정리 " + i, topics[i] == null ? null : topic(topics[i]), "# 정리\n\n" + keywords[i] + "는 시험용으로 지어낸 개념이다. 충돌 처리가 필요하다.\n");
+            createdAt(o, created[i]);
+            analyze(userId, o, keywords[i], "충돌 처리");
+            olds.put(keywords[i], o);
+        }
+        UUID now = note("인덱스", topic("데이터베이스"), "# 인덱스\n\n" + String.join("와 ", keywords) + "를 쓴다. 충돌 처리도 본다.\n");
+        createdAt(now, T0);
+        analyze(userId, now, "해시 테이블", "가상 메모리", "라우팅 표", "세마포어 변수", "충돌 처리");
+        JsonNode items = reminders(now).path("items");
+        Map<String, String> shown = new LinkedHashMap<>();
+        for (JsonNode item : items) {
+            assertEquals("unknown", item.path("timing").asString(), item.toString());
+            shown.put(item.path("keywordKey").asString(), item.path("source").path("noteId").asString());
+        }
+        Map<String, String> expected = new LinkedHashMap<>();
+        olds.forEach((key, id) -> expected.put(key, id.toString()));
+        assertEquals(expected, shown);
+    }
+
+    @Test
+    void 다른_사용자의_주제_학기는_내_결과에_영향이_없다() throws Exception {
+        UUID ds = topic("자료구조", 2024, "first");
+        UUID db = topic("데이터베이스", 2024, "second");
+        UUID now = pair(ds, db);
+        String before = text(now);
+        assertEquals("earlier", timing(now));
+        // 다른 사용자가 같은 이름의 주제에 거꾸로 된 학기를 적고 같은 노트를 쓴다
+        for (String[] t : new String[][] {{"자료구조", "2030"}, {"데이터베이스", "2001"}}) {
+            UUID topic = UUID.fromString(json(call("POST", "/api/topics", mapper.writeValueAsString(Map.of("name", t[0], "termYear", Integer.parseInt(t[1]),
+                    "term", "winter")), otherBearer).andExpect(status().isCreated())).path("id").asString());
+            UUID o = otherNote("남의 " + t[0], topic, t[0].equals("자료구조") ? OLD : NOW);
+            analyze(otherId, o, BOTH);
+        }
+        assertEquals(before, text(now));
+        // 남의 주제에 내 학기를 적을 수 없다
+        call("PATCH", "/api/topics/" + ds, "{\"termYear\":2030,\"term\":\"first\"}", otherBearer).andExpect(status().isNotFound());
+        assertEquals(before, text(now));
+    }
+
+    @Test
+    void 시점의_출처가_작성_시각인_설정에서는_이전_동작이_나온다() throws Exception {
+        // 이전 운영 설정: 노트 작성 시각(초)을 견주고 창은 600초다. 학기는 보지 않는다
+        JsonMapper plain = JsonMapper.builder().build();
+        ObjectNode config;
+        try (var in = getClass().getResourceAsStream("/reminder/criteria.json")) {
+            config = (ObjectNode) plain.readTree(in);
+        }
+        ((ObjectNode) config.path("timing")).put("source", "created").put("window", 600);
+        ReminderService created = new ReminderService(features, users, noteService, dismissals, events, sources,
+                new ReminderCriteria(ReminderCriteriaConfig.parse(config, plain)));
+        UUID ds = topic("자료구조", 2030, "first");     // 학기로는 예전 과목이 뒤다
+        UUID db = topic("데이터베이스", 2020, "first");
+        UUID[] pair = notes(ds, db);
+        UUID old = pair[0];
+        UUID now = pair[1];
+        assertNull(timing(now));                       // 운영 설정(학기)으로는 뺀다
+        createdAt(old, T0);
+        createdAt(now, T0 + 601);
+        assertEquals("earlier", timing(created, now));
+        createdAt(now, T0 + 600);
+        assertEquals("unknown", timing(created, now));
+        createdAt(now, T0 - 600);
+        assertEquals("unknown", timing(created, now));
+        createdAt(now, T0 - 601);
+        assertNull(timing(created, now));
+        // 학기를 비워도 작성 시각으로 가린다
+        call("PATCH", "/api/topics/" + ds, "{\"termYear\":null,\"term\":null}").andExpect(status().isOk());
+        assertNull(timing(created, now));
+        assertEquals("unknown", timing(now));
+    }
+
+    private String timing(ReminderService service, UUID now) {
+        var items = service.list(userId, now).items();
+        return items.isEmpty() ? null : items.getFirst().timing();
     }
 
     // ---- 플래그와 확인 순서 ----
@@ -340,11 +497,12 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
         }
 
         JsonNode items = reminders(n).path("items");
-        // 순서는 예전 노트의 언급 수: UDP 21 > tcp 20(합친 30개를 20개로 자름) > b×200 1
+        // 순서는 먼저 지금 노트의 언급 수(tcp는 TCP 1 + tcp 1을 합쳐 2, 나머지 1)이고, 같으면 예전 노트의 언급 수(UDP 21 > b×200 1)다.
+        // 예전 노트의 tcp 언급은 합친 30개를 20개로 자른다
         List<String> keys = new ArrayList<>();
         items.forEach(item -> keys.add(item.path("keywordKey").asString()));
-        assertEquals(List.of("udp", "tcp", longest), keys);
-        JsonNode tcp = items.get(1);
+        assertEquals(List.of("tcp", "udp", longest), keys);
+        JsonNode tcp = items.get(0);
         assertEquals("TCP", tcp.path("keyword").asString());
         assertEquals(0, tcp.path("startOffset").asInt());
         assertEquals(3, tcp.path("endOffset").asInt());
@@ -486,6 +644,37 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     private String source(UUID note) throws Exception {
         JsonNode items = reminders(note).path("items");
         return items.isEmpty() ? null : items.get(0).path("source").path("noteId").asString();
+    }
+
+    /** 수강 학기를 적은 최상위 주제. */
+    private UUID topic(String name, int termYear, String term) throws Exception {
+        return UUID.fromString(json(call("POST", "/api/topics", mapper.writeValueAsString(Map.of("name", name, "termYear", termYear, "term", term)))
+                .andExpect(status().isCreated())).path("id").asString());
+    }
+
+    private void term(UUID topic, int termYear, String term) throws Exception {
+        call("PATCH", "/api/topics/" + topic, mapper.writeValueAsString(Map.of("termYear", termYear, "term", term))).andExpect(status().isOk());
+    }
+
+    /** 주제 oldTopic에 예전 노트(OLD), nowTopic에 지금 노트(NOW)를 만들고 분석해 둔다. {예전 노트 id, 지금 노트 id}. */
+    private UUID[] notes(UUID oldTopic, UUID nowTopic) throws Exception {
+        UUID old = note("정리", oldTopic, OLD);
+        UUID now = note("인덱스", nowTopic, NOW);
+        analyze(userId, old, BOTH);
+        analyze(userId, now, BOTH);
+        return new UUID[] {old, now};
+    }
+
+    /** {@link #notes}의 지금 노트 id. */
+    private UUID pair(UUID oldTopic, UUID nowTopic) throws Exception {
+        return notes(oldTopic, nowTopic)[1];
+    }
+
+    /** 운영 설정으로 본 지금 노트의 표시 하나의 timing. 표시가 없으면 null. */
+    private String timing(UUID now) throws Exception {
+        JsonNode items = reminders(now).path("items");
+        assertTrue(items.size() <= 1, items.toString());
+        return items.isEmpty() ? null : items.get(0).path("timing").asString();
     }
 
     /** 다른 주제의 예전 노트와 지금 노트를 하나씩 만들고 분석해 둔다. 지금 노트 id. */

@@ -16,7 +16,7 @@ public record ReminderResponse(
         int endOffset,
         @Schema(description = "noteVersion 본문의 startOffset~endOffset 글자 그대로", requiredMode = Schema.RequiredMode.REQUIRED)
         String surface,
-        @Schema(description = "earlier: 예전 노트가 먼저 쓰였다. unknown: 작성 시각으로 선후를 가릴 수 없다",
+        @Schema(description = "두 노트의 최상위 주제(과목)에 적힌 수강 학기를 견준 결과. earlier: 예전 과목의 학기가 앞이다. unknown: 같은 학기이거나 한쪽이라도 학기가 없다(학기를 적지 않은 주제, 미분류 노트)",
                 allowableValues = {"earlier", "unknown"}, requiredMode = Schema.RequiredMode.REQUIRED)
         String timing,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED)

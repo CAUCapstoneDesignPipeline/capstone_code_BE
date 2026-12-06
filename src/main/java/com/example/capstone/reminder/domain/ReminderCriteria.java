@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -23,8 +24,10 @@ import java.util.regex.Pattern;
  * 이 클래스는 DB·파일을 읽지 않는다.
  *
  * <h2>입력의 모양 (criteria.py의 note와 같다)</h2>
- * {@link Note}: id, topic(최상위 주제 id 문자열, 미분류는 null), when(작성 시각 epoch 초, 없으면 null), title, body,
+ * {@link Note}: id, topic(최상위 주제 id 문자열, 미분류는 null), when(시점, 없으면 null), title, body,
  * concepts(label, key, mentions[start, end, surface]). 위치는 본문의 UTF-16 단위다. 한 노트 안에서 key는 겹치지 않는다.
+ * when은 이 클래스가 값의 뜻을 모르고 크기만 견준다. 서버는 기준 설정의 timing.source에 따라 최상위 주제의 수강 학기 순번({@link #termOrdinal})이나
+ * 노트 작성 시각(epoch 초)으로 채운다.
  * liveBody는 서버만 쓰는 값으로, null이 아니면 예전 노트의 문장이 이 글에 글자 그대로 있을 때만 그 노트를 쓴다(실험과 대조할 때는 null).
  * <p>
  * 실험과 대조할 때는 {@link #marks(Note, List, Set)}에 노트 전체를 준다. 서버는 세는 데 쓰는 키 목록({@link Keys})만 모든 노트에서 읽어
@@ -34,7 +37,7 @@ import java.util.regex.Pattern;
  * <ol>
  * <li>색인: df[key]는 key를 가진 노트 수, topics[key]는 key가 나오는 서로 다른 주제 수(미분류 제외).</li>
  * <li>예전 노트 후보: 주제가 다르고(미분류끼리는 견주지 않는다) 같은 key가 있고 시점이 맞다. O가 N보다 window 넘게 앞서면 earlier,
- * 차이가 window 이내면 unknown, O가 나중이면 뺀다. when이 하나라도 없으면 unknown.</li>
+ * 차이가 window 이내면 unknown, O가 나중이면 뺀다. when이 하나라도 없으면 unknown(criteria.timing_of).</li>
  * <li>흔한 키워드: df &gt; max(min_hub, floor(노트 수 × hub_ratio)) 이거나 topics &gt; max_topics. 모양: 코드 포인트 수 &lt; min_chars,
  * 공백 없는 한글 낱말이 hangul_single_min_chars 미만.</li>
  * <li>다른 뜻(3a): df ≤ max_df인 key만 세어 주제 겹침 &lt; min_topic_overlap(한쪽이 미분류거나 비면 보지 않는다),
@@ -43,7 +46,10 @@ import java.util.regex.Pattern;
  * 정의 꼴(definition_patterns)인 첫 문장. 없으면 그 노트는 후보가 아니다.</li>
  * <li>점수: weights.title × (정규화한 제목에 key가 낱말로 있음), 소수 여섯째 자리 반올림. score.min 미만은 뺀다.</li>
  * <li>key마다 예전 노트 하나: 점수 내림차순, 언급 수 내림차순, when 오름차순(없음은 뒤), id 오름차순.</li>
- * <li>그만 보기한 key를 빼고 점수 내림차순, 예전 노트 언급 수 내림차순, key 오름차순으로 max_marks개.</li>
+ * <li>그만 보기한 key를 빼고 점수 내림차순, 예전 노트 언급 수 내림차순, key 오름차순으로 max_marks개. rank.current가 비어 있지 않으면
+ * 이 정렬 키 앞에 목록의 순서대로 지금 노트에서의 비중을 둔다(모두 내림차순, criteria.current_view·rank_prefix): title은 지금 노트의 정규화한
+ * 제목에 key가 낱말로 있음, heading은 지금 노트의 언급 가운데 # 제목줄 문장 안에 있는 것이 있음, bold는 언급 가운데 굵은 글씨 구간 안에 완전히
+ * 들어 있는 것이 있음, mentions는 지금 노트의 언급 수, title_or_heading은 title 또는 heading.</li>
  * </ol>
  * 문자열 순서는 파이썬처럼 코드 포인트 순이다.
  * <p>
@@ -147,7 +153,8 @@ public final class ReminderCriteria {
         Set<String> currentKeys = senseKeys(note.concepts().stream().map(Concept::key).toList(), corpus);
         Map<String, List<Pattern>> definitions = new HashMap<>();
         Map<String, Index> indexes = new HashMap<>();
-        List<Mark> found = new ArrayList<>();
+        List<Ranked> found = new ArrayList<>();
+        Current current = null;
         for (Concept concept : note.concepts()) {
             String key = concept.key();
             if (!passesKey(key, corpus, dismissed)) {
@@ -186,12 +193,95 @@ public final class ReminderCriteria {
                 continue;
             }
             Mention first = concept.mentions().stream().sorted(MENTION_ORDER).findFirst().orElseThrow();
-            found.add(new Mark(key, concept.label(), best.timing(), first, best.source(), best.score(), best.mentions()));
+            int[] prefix = NO_PREFIX;
+            if (!config.rankCurrent().isEmpty()) {
+                if (current == null) {
+                    current = new Current(note, budget);
+                }
+                prefix = rankPrefix(current.view(concept));
+            }
+            found.add(new Ranked(prefix, new Mark(key, concept.label(), best.timing(), first, best.source(), best.score(), best.mentions())));
         }
-        found.sort(Comparator.comparing(Mark::score, ReminderCriteria::descending)
-                .thenComparing(Mark::mentions, Comparator.reverseOrder())
-                .thenComparing(Mark::key, PYTHON_ORDER));
-        return List.copyOf(found.subList(0, Math.min(found.size(), config.maxMarks())));
+        found.sort(Comparator.<Ranked, int[]>comparing(Ranked::prefix, Arrays::compare)
+                .thenComparing(r -> r.mark().score(), ReminderCriteria::descending)
+                .thenComparing(r -> r.mark().mentions(), Comparator.reverseOrder())
+                .thenComparing(r -> r.mark().key(), PYTHON_ORDER));
+        return found.subList(0, Math.min(found.size(), config.maxMarks())).stream().map(Ranked::mark).toList();
+    }
+
+    /** 수강 학기의 순번: termYear × 4 + (first 0, summer 1, second 2, winter 3). 둘 중 하나라도 없으면 null(학기를 적지 않은 주제). */
+    public static Long termOrdinal(Integer termYear, String term) {
+        if (termYear == null || term == null) {
+            return null;
+        }
+        int index = TERMS.indexOf(term);
+        if (index < 0) {
+            throw new IllegalArgumentException("모르는 학기다: " + term);
+        }
+        return termYear * 4L + index;
+    }
+
+    private static final List<String> TERMS = List.of("first", "summer", "second", "winter");
+    private static final int[] NO_PREFIX = new int[0];
+
+    /** 정렬 전의 표시와 그 앞에 둘 지금 노트에서의 비중(부호를 바꿔 작을수록 앞). */
+    private record Ranked(int[] prefix, Mark mark) {
+    }
+
+    /** criteria.current_view: 지금 노트에서 key의 비중. */
+    record CurrentView(boolean title, boolean heading, boolean bold, int mentions) {
+    }
+
+    /** criteria.rank_prefix: rank.current의 이름마다 값의 부호를 바꿔(내림차순) 늘어놓는다. */
+    private int[] rankPrefix(CurrentView view) {
+        List<String> names = config.rankCurrent();
+        int[] out = new int[names.size()];
+        for (int i = 0; i < out.length; i++) {
+            int value = switch (names.get(i)) {
+                case "title" -> view.title() ? 1 : 0;
+                case "heading" -> view.heading() ? 1 : 0;
+                case "bold" -> view.bold() ? 1 : 0;
+                case "mentions" -> view.mentions();
+                case "title_or_heading" -> view.title() || view.heading() ? 1 : 0;
+                default -> throw new IllegalStateException("rank.current의 모르는 이름이다: " + names.get(i));
+            };
+            out[i] = -value;
+        }
+        return out;
+    }
+
+    /** 지금 노트의 문장과 굵은 글씨 구간. 지금 노트에서의 비중을 처음 볼 때 한 번 만든다. */
+    private static final class Current {
+        private final Note note;
+        private final String title;
+        private final Index index;
+        private final List<ReminderText.Span> bold;
+
+        Current(Note note, Budget budget) {
+            this.note = note;
+            this.title = ReminderKeyword.normalize(note.title());
+            this.index = new Index(note.body());
+            this.bold = ReminderText.boldSpans(budget.watch(note.body()));
+        }
+
+        /** 제목은 token 방식, 제목줄과 굵은 글씨는 언급의 시작이 든 문장과 언급 전체가 든 구간으로 본다(파이썬 글자 경계에 맞춘다). */
+        CurrentView view(Concept concept) {
+            boolean heading = false;
+            boolean inBold = false;
+            for (Mention mention : concept.mentions()) {
+                int start = ReminderText.boundary(note.body(), mention.start());
+                int end = ReminderText.boundary(note.body(), mention.end());
+                Integer si = index.sentenceAt(start);
+                heading |= si != null && index.sentences.get(si).level() > 0;
+                for (ReminderText.Span span : bold) {
+                    if (span.start() <= start && end <= span.end()) {
+                        inBold = true;
+                        break;
+                    }
+                }
+            }
+            return new CurrentView(ReminderText.titleHasToken(concept.key(), title), heading, inBold, concept.mentions().size());
+        }
     }
 
     // ---------------------------------------------------------------- key 하나

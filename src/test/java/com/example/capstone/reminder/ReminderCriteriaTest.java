@@ -6,11 +6,13 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.example.capstone.reminder.config.ReminderCriteriaConfiguration;
 import com.example.capstone.reminder.domain.ReminderCriteria;
 import com.example.capstone.reminder.domain.ReminderCriteria.Mark;
 import com.example.capstone.reminder.domain.ReminderCriteria.Mention;
 import com.example.capstone.reminder.domain.ReminderCriteria.Note;
+import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
 import com.example.capstone.reminder.domain.ReminderKeyword;
 import com.example.capstone.reminder.domain.ReminderPattern;
 import com.example.capstone.reminder.domain.ReminderText;
@@ -29,6 +31,18 @@ class ReminderCriteriaTest {
     static final String OLD = HASH_DEF + " 충돌 처리가 필요하다.";
     static final String NOW = "인덱스는 해시 테이블로 만든다. 충돌 처리도 본다.";
     static final String[] BOTH = {"해시 테이블", "충돌 처리"};
+
+    /** 운영 설정을 고쳐 만든 기준. */
+    static ReminderCriteria criteria(java.util.function.Consumer<ObjectNode> change) {
+        JsonMapper mapper = JsonMapper.builder().build();
+        try (var in = ReminderCriteriaTest.class.getResourceAsStream("/reminder/criteria.json")) {
+            ObjectNode config = (ObjectNode) mapper.readTree(in);
+            change.accept(config);
+            return new ReminderCriteria(ReminderCriteriaConfig.parse(config, mapper));
+        } catch (IOException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
 
     static ReminderCriteria production() {
         try {
@@ -131,19 +145,41 @@ class ReminderCriteriaTest {
 
     // ---- 시점과 주제 ----
 
-    @Test void 시점은_600초를_넘게_앞서면_earlier_600초_이내면_unknown_나중이면_뺀다() {
-        assertEquals("earlier", timing(10_000L, 9_399L));
-        assertEquals("unknown", timing(10_000L, 9_400L));
-        assertEquals("unknown", timing(10_000L, 10_600L));
-        assertNull(timing(10_000L, 10_601L));
-        assertEquals("unknown", timing(10_000L, null));
-        assertEquals("unknown", timing(null, 1L));
+    @Test void 운영_기준의_시점은_앞서면_earlier_같으면_unknown_나중이면_빼고_값이_없으면_unknown이다() {
+        // 학기 순번: 2023 1학기 8092, 2023 2학기 8094
+        assertEquals("earlier", timing(CRITERIA, 8094L, 8092L));
+        assertEquals("earlier", timing(CRITERIA, 8094L, 8093L));
+        assertEquals("unknown", timing(CRITERIA, 8094L, 8094L));
+        assertNull(timing(CRITERIA, 8094L, 8095L));
+        assertEquals("unknown", timing(CRITERIA, 8094L, null));
+        assertEquals("unknown", timing(CRITERIA, null, 8095L));
+        assertEquals("unknown", timing(CRITERIA, null, null));
     }
 
-    private static String timing(Long now, Long old) {
+    @Test void 시점_창은_설정_값을_그대로_쓴다() {
+        ReminderCriteria wide = criteria(c -> ((ObjectNode) c.path("timing")).put("window", 2));
+        assertEquals("earlier", timing(wide, 10L, 7L));
+        assertEquals("unknown", timing(wide, 10L, 8L));
+        assertEquals("unknown", timing(wide, 10L, 12L));
+        assertNull(timing(wide, 10L, 13L));
+    }
+
+    private static String timing(ReminderCriteria criteria, Long now, Long old) {
         Note n = note("n", DB, now, "인덱스", NOW, BOTH);
-        List<Mark> marks = CRITERIA.marks(n, List.of(note("o", DS, old, "자료구조", OLD, BOTH), n), Set.of());
+        List<Mark> marks = criteria.marks(n, List.of(note("o", DS, old, "자료구조", OLD, BOTH), n), Set.of());
         return marks.isEmpty() ? null : marks.getFirst().timing();
+    }
+
+    @Test void 학기_순번은_연도_곱하기_4에_학기_차례를_더하고_하나라도_없으면_null이다() {
+        assertEquals(8088L, ReminderCriteria.termOrdinal(2022, "first"));
+        assertEquals(8089L, ReminderCriteria.termOrdinal(2022, "summer"));
+        assertEquals(8090L, ReminderCriteria.termOrdinal(2022, "second"));
+        assertEquals(8091L, ReminderCriteria.termOrdinal(2022, "winter"));
+        assertEquals(8092L, ReminderCriteria.termOrdinal(2023, "first"));   // 2022 겨울 다음
+        assertNull(ReminderCriteria.termOrdinal(null, null));
+        assertNull(ReminderCriteria.termOrdinal(2022, null));
+        assertNull(ReminderCriteria.termOrdinal(null, "first"));
+        assertThrows(IllegalArgumentException.class, () -> ReminderCriteria.termOrdinal(2022, "spring"));
     }
 
     @Test void 주제가_같은_노트와_미분류끼리는_견주지_않고_미분류와_주제_있는_노트는_견준다() {
@@ -235,7 +271,7 @@ class ReminderCriteriaTest {
 
     // ---- 순서와 상한 ----
 
-    @Test void 키워드마다_예전_노트는_제목_일치_언급_수_먼저_쓴_노트_id_순으로_하나다() {
+    @Test void 키워드마다_예전_노트는_제목_일치_언급_수_시점이_앞선_노트_id_순으로_하나다() {
         Note n = note("n", DB, 9000L, "인덱스", NOW, BOTH);
         Note many = note("a-many", DS, 1000L, "정리", OLD + " 해시 테이블을 쓴다. 해시 테이블을 또 쓴다.", BOTH);
         Note titled = note("b-titled", OS, 2000L, "해시 테이블 정리", OLD, BOTH);
@@ -245,7 +281,7 @@ class ReminderCriteriaTest {
         assertEquals(List.of("a-many"), sources(CRITERIA.marks(n, List.of(n, many, early, late), Set.of())));
         assertEquals(List.of("c-early"), sources(CRITERIA.marks(n, List.of(n, early, late), Set.of())));
         assertEquals(List.of("a-same"), sources(CRITERIA.marks(n, List.of(n, early, note("a-same", OS, 500L, "정리", OLD, BOTH)), Set.of())));
-        // 작성 시각이 없는 노트는 뒤다
+        // 시점(학기)이 없는 노트는 뒤다
         assertEquals(List.of("c-early"), sources(CRITERIA.marks(n, List.of(n, early, note("0-undated", OS, null, "정리", OLD, BOTH)), Set.of())));
     }
 
@@ -269,6 +305,68 @@ class ReminderCriteriaTest {
         assertEquals(new Mention(102, 113, "Round Robin"), marks.getFirst().current());
         List<Mark> dismissed = CRITERIA.marks(n, List.of(o, n), Set.of("round robin", "dns 질의"));
         assertEquals(List.of("캐시 메모리", "가상 메모리", "세마포어 변수", "스택 프레임", "트랜잭션 격리"), keys(dismissed));
+    }
+
+    // ---- 지금 노트에서의 비중 ----
+
+    static final String[] RANKED = {"캐시 메모리", "가상 메모리", "스택 프레임", "세마포어 변수", "트랜잭션 격리", "DNS 질의", "Round Robin"};
+
+    /**
+     * 예전 노트는 일곱 키워드를 모두 정의하고(제목 일치 없음, 언급 수 Round Robin 3, DNS 질의 2, 나머지 1), 지금 노트는 제목에 캐시 메모리,
+     * 제목줄에 가상 메모리, 굵은 글씨 구간 안에 스택 프레임이 있고 세마포어 변수를 세 번, 트랜잭션 격리를 두 번 말한다.
+     */
+    private static List<String> ranked(ReminderCriteria criteria) {
+        StringBuilder old = new StringBuilder();
+        for (String label : RANKED) {
+            old.append(label).append("는 운영체제가 관리하는 단위이다.\n");
+        }
+        old.append("DNS 질의를 다시 쓴다.\nRound Robin을 다시 쓴다. Round Robin을 또 쓴다.\n");
+        String now = "# 가상 메모리\n\n**스택 프레임 구조**를 본다. 세마포어 변수와 세마포어 변수와 세마포어 변수를 본다. 트랜잭션 격리와 트랜잭션 격리를 본다.\n"
+                + "캐시 메모리도 본다. DNS 질의도 본다. Round Robin도 본다.\n";
+        Note o = note("o", OS, 8090L, "운영체제 정리", old.toString(), RANKED);
+        Note n = note("n", DS, 8092L, "캐시 메모리 실습", now, RANKED);
+        return keys(criteria.marks(n, List.of(o, n), Set.of()));
+    }
+
+    private static ReminderCriteria rank(String... names) {
+        return criteria(c -> {
+            var list = ((ObjectNode) c.path("rank")).putArray("current");
+            for (String name : names) {
+                list.add(name);
+            }
+        });
+    }
+
+    @Test void 운영_기준은_제목이나_소제목_굵은_글씨_지금_노트의_언급_수_순으로_고른다() {
+        // 기대값은 criteria.py의 marks()가 같은 입력에 낸 결과다
+        assertEquals(List.of("가상 메모리", "캐시 메모리", "스택 프레임", "세마포어 변수", "트랜잭션 격리"), ranked(CRITERIA));
+    }
+
+    @Test void 지금_노트에서의_비중은_이름마다_따로_매길_수_있고_비어_있으면_예전_순서다() {
+        assertEquals(List.of("round robin", "dns 질의", "가상 메모리", "세마포어 변수", "스택 프레임"), ranked(rank()));
+        assertEquals(List.of("캐시 메모리", "round robin", "dns 질의", "가상 메모리", "세마포어 변수"), ranked(rank("title")));
+        assertEquals(List.of("가상 메모리", "round robin", "dns 질의", "세마포어 변수", "스택 프레임"), ranked(rank("heading")));
+        assertEquals(List.of("스택 프레임", "round robin", "dns 질의", "가상 메모리", "세마포어 변수"), ranked(rank("bold")));
+        assertEquals(List.of("세마포어 변수", "트랜잭션 격리", "round robin", "dns 질의", "가상 메모리"), ranked(rank("mentions")));
+        assertEquals(List.of("가상 메모리", "캐시 메모리", "round robin", "dns 질의", "세마포어 변수"), ranked(rank("title_or_heading")));
+        assertEquals(List.of("세마포어 변수", "트랜잭션 격리", "스택 프레임", "round robin", "dns 질의"), ranked(rank("mentions", "bold")));
+    }
+
+    @Test void 굵은_글씨는_언급이_구간_안에_완전히_들어_있을_때이고_파이썬과_같은_구간을_찾는다() {
+        String body = "**스택 프레임** 그리고 __큐__와 ** 공백 ** 과 **줄\n넘김** 그리고 😀**캐시**";
+        List<String> spans = ReminderText.boldSpans(body).stream().map(span -> body.substring(span.start(), span.end())).toList();
+        assertEquals(List.of("스택 프레임", "큐", "캐시"), spans);
+        // 언급의 일부만 구간에 걸치면 굵은 글씨가 아니다. 둘 다 굵은 글씨가 아니면 키 순이라 뮤텍스 잠금이 앞이다(기대값은 criteria.py의 결과)
+        String old = "세마포어 변수는 정수 하나로 접근을 막는 도구이다. 뮤텍스 잠금은 한 번에 하나만 들어가게 하는 도구이다.";
+        Note o = note("o", OS, 8090L, "운영체제", old, "세마포어 변수", "뮤텍스 잠금");
+        ReminderCriteria bold = rank("bold");
+        String partial = "**세마포어** 변수로 막고 뮤텍스 잠금도 쓴다.";
+        Note n = new Note("n", DS, 8092L, "정리", partial, List.of(
+                new ReminderCriteria.Concept("세마포어 변수", "세마포어 변수", List.of(new Mention(2, partial.indexOf(" 변수") + 3, "세마포어** 변수"))),
+                note("x", DS, 8092L, "정리", partial, "뮤텍스 잠금").concepts().getFirst()), null);
+        assertEquals(List.of("뮤텍스 잠금", "세마포어 변수"), keys(bold.marks(n, List.of(o, n), Set.of())));
+        Note whole = note("n", DS, 8092L, "정리", "**세마포어 변수**로 막고 뮤텍스 잠금도 쓴다.", "세마포어 변수", "뮤텍스 잠금");
+        assertEquals(List.of("세마포어 변수", "뮤텍스 잠금"), keys(bold.marks(whole, List.of(o, whole), Set.of())));
     }
 
     // ---- 서버의 입력 ----

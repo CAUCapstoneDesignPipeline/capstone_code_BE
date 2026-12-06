@@ -18,6 +18,7 @@ import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.feature.service.FeatureFlagService;
 import com.example.capstone.note.service.NoteService;
 import com.example.capstone.reminder.domain.ReminderCriteria;
+import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
 import com.example.capstone.reminder.domain.ReminderKeyword;
 import com.example.capstone.reminder.dto.request.ReminderDismissalRequest;
 import com.example.capstone.reminder.dto.request.ReminderEventRequest;
@@ -65,17 +66,7 @@ public class ReminderService {
         if (!features.reminderEnabled(user)) {
             return NoteRemindersResponse.empty(noteId);
         }
-        List<ReminderCriteria.Keys> all = new ArrayList<>();
-        for (JsonNode row : sources.keywords(user)) {
-            List<String> keys = new ArrayList<>();
-            for (JsonNode label : row.path("labels")) {
-                String key = key(label.asString());
-                if (key != null) {
-                    keys.add(key);
-                }
-            }
-            all.add(new ReminderCriteria.Keys(row.path("noteId").asString(), text(row.path("topicId")), row.path("when").asLong(), keys));
-        }
+        List<ReminderCriteria.Keys> all = summaries(user);
         ReminderCriteria.Corpus corpus = new ReminderCriteria.Corpus(all);
         String current = noteId.toString();
         if (!corpus.contains(current)) {
@@ -107,6 +98,34 @@ public class ReminderService {
                             mark.source().start(), mark.source().end(), mark.source().text()));
         }).toList();
         return new NoteRemindersResponse(noteId, records.get(current).noteVersion(), items);
+    }
+
+    /**
+     * 세는 데 쓰는 노트 요약: 분석된 이 사용자의 노트마다 id, 최상위 주제, 시점, 키(노트 id 순). 시점은 기준 설정의 timing.source에 따라
+     * 최상위 주제의 수강 학기 순번(학기를 적지 않은 주제와 미분류 노트는 null) 또는 노트 작성 시각(epoch 초)이다. 플래그는 보지 않는다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<ReminderCriteria.Keys> summaries(UUID user) {
+        boolean term = criteria.config().timingSource().equals(ReminderCriteriaConfig.TERM);
+        List<ReminderCriteria.Keys> all = new ArrayList<>();
+        for (JsonNode row : sources.keywords(user)) {
+            List<String> keys = new ArrayList<>();
+            for (JsonNode label : row.path("labels")) {
+                String key = key(label.asString());
+                if (key != null) {
+                    keys.add(key);
+                }
+            }
+            Long when;
+            if (term) {
+                JsonNode year = row.path("termYear");
+                when = ReminderCriteria.termOrdinal(year.isNumber() ? Integer.valueOf(year.asInt()) : null, text(row.path("term")));
+            } else {
+                when = row.path("created").asLong();
+            }
+            all.add(new ReminderCriteria.Keys(row.path("noteId").asString(), text(row.path("topicId")), when, keys));
+        }
+        return all;
     }
 
     /** 응답에 쓰는 노트 값: 분석 snapshot의 version, 지금 제목, 최상위 주제. */

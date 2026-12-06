@@ -177,6 +177,30 @@ public final class ReminderText {
         return new int[] {i, rightStripped(raw), level};
     }
 
+    /** 본문의 구간. start·end는 UTF-16 위치(end 미포함)다. */
+    public record Span(int start, int end) {
+    }
+
+    /** criteria._BOLD. 파이썬의 \S는 str.isspace()가 아닌 글자이고 . 은 \n만 빼므로 UNIX_LINES다. */
+    private static final Pattern BOLD;
+
+    static {
+        String nonSpace = "[^\\x{9}-\\x{D}\\x{1C}-\\x{20}\\x{85}\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}]";
+        BOLD = Pattern.compile("\\*\\*(?=" + nonSpace + ")(.+?)(?<=" + nonSpace + ")\\*\\*|__(?=" + nonSpace + ")(.+?)(?<=" + nonSpace + ")__",
+                Pattern.UNIX_LINES);
+    }
+
+    /** criteria.bold_spans: 굵은 글씨(**...**, __...__) 안쪽 구간을 앞에서부터. 줄을 넘지 않는다. */
+    public static List<Span> boldSpans(CharSequence body) {
+        List<Span> out = new ArrayList<>();
+        Matcher m = BOLD.matcher(body);
+        while (m.find()) {
+            int group = m.start(1) >= 0 ? 1 : 2;
+            out.add(new Span(m.start(group), m.end(group)));
+        }
+        return out;
+    }
+
     /**
      * criteria.title_hit의 token 방식: 정규화한 제목에 key가 있고 그 앞뒤가 문자·숫자가 아닌 곳이 있는가.
      * 다른 방식(equals, substring)은 기준 설정이 쓰지 않으므로 옮기지 않았다.

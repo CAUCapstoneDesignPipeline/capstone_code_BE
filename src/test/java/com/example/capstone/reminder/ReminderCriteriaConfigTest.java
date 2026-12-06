@@ -28,7 +28,8 @@ class ReminderCriteriaConfigTest {
         ReminderCriteriaConfig config = parse(production());
         assertEquals("production", config.name());
         assertEquals(5, config.maxMarks());
-        assertEquals(600, config.window());
+        assertEquals(0, config.window());
+        assertEquals(ReminderCriteriaConfig.TERM, config.timingSource());
         assertEquals(5, config.minHub());
         assertEquals(0.15, config.hubRatio());
         assertEquals(4, config.maxTopics());
@@ -42,12 +43,16 @@ class ReminderCriteriaConfigTest {
         assertEquals(0.035, config.minTopicOverlap());
         assertEquals(0.02, config.minKeyContext());
         assertTrue(config.senseOn());
+        assertEquals(List.of("title_or_heading", "bold", "mentions"), config.rankCurrent());
     }
 
     @Test void 빠진_값은_실험의_기본값이고_모르는_이름은_거절한다() throws Exception {
         ObjectNode config = production();
-        config.remove("timing");
+        ((ObjectNode) config.path("timing")).remove("window");
         assertEquals(0, parse(config).window());
+        ObjectNode noRank = production();
+        noRank.remove("rank");
+        assertEquals(List.of(), parse(noRank).rankCurrent());
         ObjectNode typo = production();
         ((ObjectNode) typo.path("timing")).put("windows", 600);
         assertTrue(assertThrows(IllegalArgumentException.class, () -> parse(typo)).getMessage().contains("timing.windows"));
@@ -93,6 +98,38 @@ class ReminderCriteriaConfigTest {
         assertFalse(config.senseOn());
         assertNull(config.maxTopics());
         assertEquals(8, config.maxMarks());
+    }
+
+    @Test void 시점의_출처는_term이나_created이고_실험의_기본값_when은_서버가_받지_않는다() throws Exception {
+        ObjectNode created = production();
+        ((ObjectNode) created.path("timing")).put("source", "created").put("window", 600);
+        assertEquals(ReminderCriteriaConfig.CREATED, parse(created).timingSource());
+        assertEquals(600, parse(created).window());
+        // 빠지면 실험의 기본값 when이라 서버가 채울 값을 정하지 않은 설정이다
+        ObjectNode missing = production();
+        missing.remove("timing");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse(missing)).getMessage().contains("timing.source"));
+        for (String bad : List.of("\"when\"", "\"Term\"", "\"\"", "1", "null")) {
+            ObjectNode config = production();
+            ((ObjectNode) config.path("timing")).set("source", MAPPER.readTree(bad));
+            assertThrows(IllegalArgumentException.class, () -> parse(config), bad);
+        }
+    }
+
+    @Test void 지금_노트의_비중_순서는_정해진_이름만_겹치지_않게_받는다() throws Exception {
+        for (String ok : List.of("[]", "[\"title\"]", "[\"heading\",\"bold\",\"mentions\",\"title\",\"title_or_heading\"]")) {
+            ObjectNode config = production();
+            ((ObjectNode) config.path("rank")).set("current", MAPPER.readTree(ok));
+            assertEquals(MAPPER.readTree(ok).size(), parse(config).rankCurrent().size(), ok);
+        }
+        for (String bad : List.of("[\"titles\"]", "[\"bold\",\"bold\"]", "[\"score\"]", "[1]", "\"bold\"", "null")) {
+            ObjectNode config = production();
+            ((ObjectNode) config.path("rank")).set("current", MAPPER.readTree(bad));
+            assertThrows(IllegalArgumentException.class, () -> parse(config), bad);
+        }
+        ObjectNode typo = production();
+        ((ObjectNode) typo.path("rank")).putArray("previous");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse(typo)).getMessage().contains("rank.previous"));
     }
 
     @Test void 정규식은_파이썬과_뜻이_같게_옮기고_옮길_수_없는_문법은_거절한다() throws Exception {
