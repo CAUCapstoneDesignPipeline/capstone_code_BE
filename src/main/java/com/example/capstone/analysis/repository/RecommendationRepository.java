@@ -121,11 +121,11 @@ public class RecommendationRepository {
     }
     /**
      * 추천 id(주장 id, 또는 예전 응답의 지문 id)가 가리키는 주장의 대표 결과 id. 구성원이 없는 주장(답한 뒤 지문이 다른 문장으로 바뀜)은
-     * 그 주장의 가장 새 결과다. :id를 받는다.
+     * 그 주장의 가장 새 결과다. :id를 받는다. 두 갈래 모두 비슷한 개념 결과(kind=analogy)를 가리키지 않는다(그 카드는 AnalogyRecommendationRepository가 읽는다).
      */
     private static final String TARGET="""
         coalesce((select m.claim_id from members m where m.claim_id=:id or m.recommendation_id=:id limit 1),
-          (select x.claim_id from analysis_result x where x.user_id=:user and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
+          (select x.claim_id from analysis_result x where x.user_id=:user and x.kind<>'analogy' and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
         """;
     private static final String REPRESENTATIVE="coalesce((select m.id from members m where m.claim_id=("+TARGET+") order by m.intact desc,m.created_at desc,m.id desc limit 1),"
             +"(select y.id from analysis_result y where y.user_id=:user and y.claim_id=("+TARGET+") and "+ELIGIBLE.replace("r.","y.")+" order by y.created_at desc,y.id desc limit 1))";

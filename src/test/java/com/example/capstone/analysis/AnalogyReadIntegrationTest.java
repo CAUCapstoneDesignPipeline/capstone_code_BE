@@ -469,7 +469,10 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
             assertSameBodies(baseline,snapshot(eJob,sJob,e.id(),s.id(),conclusionResult,allNotes),"enabled="+enabled);
             assertEquals(4,jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
             // 비슷한 개념 카드 id로 답하기·챗봇을 부르면 없는 추천과 같은 404, 후보·검토 API도 404다
-            for(UUID id:List.of(analogyUnderstood,analogyKnown,analogyConfused)) {
+            // 카드 id(주장 id)와 결과의 지문 id(recommendation_id) 어느 쪽으로 불러도 같다
+            var analogyIds=new ArrayList<UUID>(List.of(analogyUnderstood,analogyKnown,analogyConfused));
+            analogyIds.addAll(jdbc.queryForList("select distinct recommendation_id from analysis_result where kind='analogy' and user_id=?",UUID.class,userId));
+            for(UUID id:analogyIds) {
                 call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\"understood\"}").andExpect(status().isNotFound());
                 call("POST","/api/recommendations/"+id+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}").andExpect(status().isNotFound());
             }
@@ -561,6 +564,10 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         call("GET","/api/recommendation-jobs/"+jobId,null,otherBearer).andExpect(status().isNotFound());
         assertTrue(json(call("GET","/api/recommendations",null,otherBearer)).path("recommendations").isEmpty());
         call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\"known\"}",otherBearer).andExpect(status().isNotFound());
+        // 다른 사용자의 카드 id(주장 id·지문 id)로 챗봇을 불러도 없는 추천과 같은 404다
+        UUID fingerprint=jdbc.queryForObject("select recommendation_id from analysis_result where claim_id=? limit 1",UUID.class,id);
+        for(UUID other:List.of(id,fingerprint))
+            call("POST","/api/recommendations/"+other+"/chat","{\"messages\":[{\"role\":\"user\",\"content\":\"질문\"}]}",otherBearer).andExpect(status().isNotFound());
         assertTrue(json(call("GET","/api/graph/bridges",null,otherBearer)).path("bridges").isEmpty());
         assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
     }
