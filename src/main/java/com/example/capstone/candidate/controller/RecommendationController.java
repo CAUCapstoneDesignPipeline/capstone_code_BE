@@ -31,12 +31,12 @@ public class RecommendationController {
     public ResponseEntity<RecommendationJobResponse> request(@AuthenticationPrincipal Jwt jwt,@PathVariable String noteId) {
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).body(service.request(user(jwt),InsightController.uuid(noteId)));
     }
-    @Operation(summary="추천 작업 조회",description="pending이면 만드는 중, completed면 끝났습니다. completed의 outcome은 RECOMMENDED, NO_RECOMMENDATIONS, RECOMMENDATION_FAILED 중 하나입니다. 추천은 그 노트가 근거인 답할 수 있는 추천이며 최대 5개입니다.")
+    @Operation(summary="추천 작업 조회",description="pending이면 만드는 중, completed면 끝났습니다. completed의 outcome은 RECOMMENDED, NO_RECOMMENDATIONS, RECOMMENDATION_FAILED 중 하나입니다. 추천은 그 노트가 근거인 답할 수 있는 추천이며 최대 5개입니다. 비슷한 개념 추천이 이 계정에 켜져 있으면 그 뒤에 비슷한 개념 추천이 최대 3개 붙고 모든 카드에 kind가 옵니다.")
     @GetMapping("/api/recommendation-jobs/{jobId}")
     public ResponseEntity<RecommendationJobResponse> get(@AuthenticationPrincipal Jwt jwt,@PathVariable String jobId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.get(user(jwt),InsightController.uuid(jobId)));
     }
-    @Operation(summary="답할 수 있는 추천 목록",description="최종 답이 없고 근거가 온전한 추천 전체입니다. 같은 노트 쌍·같은 결론의 결과는 주장 하나로 묶어 셉니다. status는 pending(답 대기) 또는 confused(이해가 안 됨만 남김)입니다. 사이드바의 노트별 개수와 \"발견\" 목록이 씁니다. 최대 500개입니다.")
+    @Operation(summary="답할 수 있는 추천 목록",description="최종 답이 없고 근거가 온전한 추천 전체입니다. 같은 노트 쌍·같은 결론의 결과는 주장 하나로 묶어 셉니다. status는 pending(답 대기) 또는 confused(이해가 안 됨만 남김)입니다. 사이드바의 노트별 개수와 \"발견\" 목록이 씁니다. 최대 500개입니다. 비슷한 개념 추천이 이 계정에 켜져 있으면 kind=analogy인 추천도 같은 순서에 섞여 옵니다.")
     @GetMapping("/api/recommendations")
     public ResponseEntity<RecommendationListResponse> list(@AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.list(user(jwt)));

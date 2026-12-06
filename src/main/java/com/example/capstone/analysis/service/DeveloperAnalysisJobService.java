@@ -56,6 +56,10 @@ public class DeveloperAnalysisJobService {
         detail.set("stages", mapper.valueToTree(repository.stages(id)));
         detail.set("inputs", mapper.valueToTree(repository.inputs(id)));
         detail.set("results", repository.results(id));
+        var analogy = repository.analogy(id);
+        if (analogy != null) {
+            detail.set("analogy", analogy);
+        }
         return mapper.treeToValue(detail, DeveloperAnalysisJobResponse.class);
     }
 

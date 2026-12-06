@@ -1,0 +1,2405 @@
+{
+  "AnalogyHypothesesRequest": {
+    "$defs": {
+      "AnalogyQueryParagraph": {
+        "additionalProperties": false,
+        "properties": {
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "paragraphId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "paragraphId",
+          "headingPath",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "otherTopics": {
+        "items": {
+          "maxLength": 50,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 30,
+        "minItems": 0,
+        "type": "array"
+      },
+      "paragraphs": {
+        "items": {
+          "$ref": "#/$defs/AnalogyQueryParagraph"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      },
+      "topicName": {
+        "maxLength": 50,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "topicName",
+      "otherTopics",
+      "paragraphs"
+    ],
+    "type": "object"
+  },
+  "AnalogyHypothesesResponse": {
+    "$defs": {
+      "AnalogyAnalog": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "topic": {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic",
+          "text"
+        ],
+        "type": "object"
+      },
+      "AnalogyHypothesis": {
+        "additionalProperties": false,
+        "properties": {
+          "analogs": {
+            "items": {
+              "$ref": "#/$defs/AnalogyAnalog"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "paragraphId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "generated",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 600,
+            "minLength": 0,
+            "type": "string"
+          }
+        },
+        "required": [
+          "paragraphId",
+          "status",
+          "summary",
+          "analogs"
+        ],
+        "type": "object"
+      },
+      "AnalogyUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "hypotheses": {
+        "items": {
+          "$ref": "#/$defs/AnalogyHypothesis"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "usage": {
+        "$ref": "#/$defs/AnalogyUsage"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "hypotheses"
+    ],
+    "type": "object"
+  },
+  "AnalogyMappingRequest": {
+    "$defs": {
+      "AnalogyNoteParagraph": {
+        "additionalProperties": false,
+        "properties": {
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "bodySha256",
+          "headingPath",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "NoteSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 50000,
+            "minLength": 0,
+            "title": "Body",
+            "type": "string"
+          },
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Bodysha256",
+            "type": "string"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "topic": {
+            "$ref": "#/$defs/TopicSnapshot"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "title",
+          "body",
+          "bodySha256",
+          "topic"
+        ],
+        "type": "object"
+      },
+      "TopicSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "a": {
+        "$ref": "#/$defs/AnalogyNoteParagraph"
+      },
+      "b": {
+        "$ref": "#/$defs/AnalogyNoteParagraph"
+      },
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "documents": {
+        "items": {
+          "$ref": "#/$defs/NoteSnapshot"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "documents",
+      "a",
+      "b"
+    ],
+    "type": "object"
+  },
+  "AnalogyMappingResponse": {
+    "$defs": {
+      "AnalogyCard": {
+        "additionalProperties": false,
+        "properties": {
+          "difference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idea": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/AnalogyMappingItem"
+            },
+            "maxItems": 3,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "idea",
+          "items",
+          "difference"
+        ],
+        "type": "object"
+      },
+      "AnalogyEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "bodySha256",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "AnalogyMappingItem": {
+        "additionalProperties": false,
+        "properties": {
+          "aEvidence": {
+            "$ref": "#/$defs/AnalogyEvidence"
+          },
+          "aItem": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "bEvidence": {
+            "$ref": "#/$defs/AnalogyEvidence"
+          },
+          "bItem": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "itemRef": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemRef",
+          "aItem",
+          "bItem",
+          "aEvidence",
+          "bEvidence"
+        ],
+        "type": "object"
+      },
+      "AnalogyUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "card": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AnalogyCard"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "droppedItems": {
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "noneReason": {
+        "anyOf": [
+          {
+            "enum": [
+              "declined",
+              "invalid_format",
+              "empty_idea",
+              "empty_difference",
+              "too_few_items"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "status": {
+        "enum": [
+          "card",
+          "none"
+        ],
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/AnalogyUsage"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "status",
+      "card",
+      "noneReason",
+      "droppedItems"
+    ],
+    "type": "object"
+  },
+  "AnalogyRankingsRequest": {
+    "$defs": {
+      "AnalogyCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "candidateId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 700,
+            "minLength": 1,
+            "type": "string"
+          },
+          "topicName": {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidateId",
+          "topicName",
+          "headingPath",
+          "text"
+        ],
+        "type": "object"
+      },
+      "AnalogyRankingQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/$defs/AnalogyCandidate"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+          },
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "paragraphId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "paragraphId",
+          "headingPath",
+          "text",
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      },
+      "queries": {
+        "items": {
+          "$ref": "#/$defs/AnalogyRankingQuery"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "topicName": {
+        "maxLength": 50,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "topicName",
+      "queries"
+    ],
+    "type": "object"
+  },
+  "AnalogyRankingsResponse": {
+    "$defs": {
+      "AnalogyRanking": {
+        "additionalProperties": false,
+        "properties": {
+          "paragraphId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "ranked": {
+            "items": {
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 0,
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ranked",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "paragraphId",
+          "status",
+          "ranked"
+        ],
+        "type": "object"
+      },
+      "AnalogyUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "rankings": {
+        "items": {
+          "$ref": "#/$defs/AnalogyRanking"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "usage": {
+        "$ref": "#/$defs/AnalogyUsage"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "rankings"
+    ],
+    "type": "object"
+  },
+  "AnalogySegmentRequest": {
+    "$defs": {
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "NoteSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 50000,
+            "minLength": 0,
+            "title": "Body",
+            "type": "string"
+          },
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Bodysha256",
+            "type": "string"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "topic": {
+            "$ref": "#/$defs/TopicSnapshot"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "title",
+          "body",
+          "bodySha256",
+          "topic"
+        ],
+        "type": "object"
+      },
+      "TopicSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "note": {
+        "$ref": "#/$defs/NoteSnapshot"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "note"
+    ],
+    "type": "object"
+  },
+  "AnalogySegmentResponse": {
+    "$defs": {
+      "AnalogyParagraph": {
+        "additionalProperties": false,
+        "properties": {
+          "charCount": {
+            "maximum": 2000,
+            "minimum": 80,
+            "type": "integer"
+          },
+          "embeddingText": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "endLine": {
+            "maximum": 50001,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "headingOccurrence": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "ordinal": {
+            "maximum": 399,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "part": {
+            "maximum": 399,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "parts": {
+            "maximum": 400,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startLine": {
+            "maximum": 50001,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "headingPath",
+          "headingOccurrence",
+          "part",
+          "parts",
+          "startOffset",
+          "endOffset",
+          "quote",
+          "startLine",
+          "endLine",
+          "text",
+          "embeddingText",
+          "charCount"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "excluded": {
+        "additionalProperties": false,
+        "properties": {
+          "empty": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "short": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "short",
+          "empty"
+        ],
+        "type": "object"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "paragraphs": {
+        "items": {
+          "$ref": "#/$defs/AnalogyParagraph"
+        },
+        "maxItems": 400,
+        "minItems": 0,
+        "type": "array"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "paragraphs",
+      "excluded"
+    ],
+    "type": "object"
+  },
+  "AnalogyVerifyRequest": {
+    "$defs": {
+      "AnalogyCard": {
+        "additionalProperties": false,
+        "properties": {
+          "difference": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "idea": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/AnalogyMappingItem"
+            },
+            "maxItems": 3,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "idea",
+          "items",
+          "difference"
+        ],
+        "type": "object"
+      },
+      "AnalogyEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "bodySha256",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "AnalogyMappingItem": {
+        "additionalProperties": false,
+        "properties": {
+          "aEvidence": {
+            "$ref": "#/$defs/AnalogyEvidence"
+          },
+          "aItem": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "bEvidence": {
+            "$ref": "#/$defs/AnalogyEvidence"
+          },
+          "bItem": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "itemRef": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemRef",
+          "aItem",
+          "bItem",
+          "aEvidence",
+          "bEvidence"
+        ],
+        "type": "object"
+      },
+      "AnalogyNoteParagraph": {
+        "additionalProperties": false,
+        "properties": {
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "headingPath": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 0,
+            "type": "array"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "bodySha256",
+          "headingPath",
+          "startOffset",
+          "endOffset",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ModelStamp": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion"
+        ],
+        "type": "object"
+      },
+      "NoteSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 50000,
+            "minLength": 0,
+            "title": "Body",
+            "type": "string"
+          },
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Bodysha256",
+            "type": "string"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "topic": {
+            "$ref": "#/$defs/TopicSnapshot"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "title",
+          "body",
+          "bodySha256",
+          "topic"
+        ],
+        "type": "object"
+      },
+      "TopicSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "a": {
+        "$ref": "#/$defs/AnalogyNoteParagraph"
+      },
+      "b": {
+        "$ref": "#/$defs/AnalogyNoteParagraph"
+      },
+      "card": {
+        "$ref": "#/$defs/AnalogyCard"
+      },
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "documents": {
+        "items": {
+          "$ref": "#/$defs/NoteSnapshot"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+      },
+      "generationProvenance": {
+        "items": {
+          "$ref": "#/$defs/ModelStamp"
+        },
+        "maxItems": 8,
+        "minItems": 1,
+        "type": "array"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "documents",
+      "a",
+      "b",
+      "card",
+      "generationProvenance"
+    ],
+    "type": "object"
+  },
+  "AnalogyVerifyResponse": {
+    "$defs": {
+      "AnalogyItemVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "itemRef": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "pass",
+              "fail",
+              "uncertain"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemRef",
+          "outcome",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "AnalogyUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "AnalogyVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "pass",
+              "fail",
+              "uncertain"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Analysisjobid",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Graphrevision",
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Inputrevision",
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Noteid",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Noteversion",
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Pipelineversion",
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Stageexecutionid",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Userid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "differenceVerdict": {
+        "$ref": "#/$defs/AnalogyVerdict"
+      },
+      "ideaVerdict": {
+        "$ref": "#/$defs/AnalogyVerdict"
+      },
+      "itemVerdicts": {
+        "items": {
+          "$ref": "#/$defs/AnalogyItemVerdict"
+        },
+        "maxItems": 3,
+        "minItems": 2,
+        "type": "array"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "overall": {
+        "enum": [
+          "pass",
+          "fail",
+          "uncertain"
+        ],
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/AnalogyUsage"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "overall",
+      "ideaVerdict",
+      "differenceVerdict",
+      "itemVerdicts"
+    ],
+    "type": "object"
+  }
+}

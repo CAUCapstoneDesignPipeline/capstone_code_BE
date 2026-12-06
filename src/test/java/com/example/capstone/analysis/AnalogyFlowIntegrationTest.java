@@ -1,0 +1,566 @@
+package com.example.capstone.analysis;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.domain.AnalogyCard;
+import com.example.capstone.analysis.repository.AnalogyResultRepository;
+import com.example.capstone.analysis.support.SyntheticPipelineServer;
+import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
+import com.example.capstone.analysis.worker.AnalysisWorker;
+import com.example.capstone.user.domain.AppUser;
+import com.example.capstone.user.domain.UserIdentity;
+import com.example.capstone.support.ApiIntegrationSupport;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 비슷한 개념 추천 흐름(docs #55)을 실제 worker·기존 두 흐름·합성 AI로 돌린다. 카드 저장(AnalogyResultRepository)은 다른 작업이라 대역으로 받는다.
+ * 앞 테스트의 노트는 색인된 것으로 표시해 한가할 때 채우기가 이번 테스트의 노트만 고르게 한다.
+ */
+@SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
+        "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s","capstone.ai.client.retry-base=0s",
+        "capstone.developer.emails=dev@example.com","capstone.ai.analogy.candidate-limit=40"})
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
+@ActiveProfiles("test")
+@Testcontainers
+class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
+    @Container @ServiceConnection static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:16.15");
+    static final SyntheticPipelineServer server=new SyntheticPipelineServer();
+    static final Path policy=policy();
+    static Path policy() { try { Path path=Files.createTempFile("synthetic-policy-",".json");Files.writeString(path,SyntheticPipelineServer.POLICY);return path; } catch(Exception e) { throw new IllegalStateException(e); } }
+    @DynamicPropertySource static void ai(DynamicPropertyRegistry p) { p.add("capstone.ai.client.base-url",()->server.uri().toString());p.add("capstone.ai.client.service-token",()->SyntheticPipelineServer.TOKEN);p.add("capstone.ai.pipeline.policy-file",policy::toString); }
+    @AfterAll static void cleanup() throws Exception { server.close();Files.delete(policy); }
+    static final List<String> ANALOGY_PATHS=List.of("/analogy/paragraphs","/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies");
+    static final String[] NEW_TABLES={"note_paragraph_index","note_paragraph","analogy_memo","analysis_analogy_run"};
+    @Autowired AnalysisWorker worker;
+    @Autowired AiPipelineConfiguration configuration;
+    @Autowired EntityManager entityManager;
+    @MockitoBean AnalogyResultRepository analogyResults;
+
+    @BeforeEach void reset() {
+        server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
+        jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
+        jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
+        jdbc.update("""
+            insert into note_paragraph_index(note_id,user_id,note_version,body_sha256,segment_profile,embedding_profile,status)
+            select n.id,n.user_id,n.version,encode(sha256(convert_to(n.body,'UTF8')),'hex'),'analogy-segment-1','embeddings-bge-m3-1','ready' from note n
+            on conflict(note_id) do update set note_version=excluded.note_version,body_sha256=excluded.body_sha256,status='ready',attempts=0
+            """);
+        flag(true,"all");
+    }
+
+    @Test void disabledAccountMakesNoAnalogyCallsAndWritesNothingNew() throws Exception {
+        flag(false,"developers");
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));note("B",topic("운영체제"),body("개요","독점","상한"));
+        UUID job=submit(a);run(job);
+        assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains),server.paths.toString());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:%'",Integer.class,job));
+        assertFalse(worker.runOne(),"꺼진 계정의 노트는 한가할 때도 색인하지 않는다");
+        for(String table:NEW_TABLES) assertEquals(0,count(table,userId),table);
+        verifyNoInteractions(analogyResults);
+        // 개발자 계정만 단계: 개발자가 아닌 계정은 꺼진 것과 같다.
+        flag(true,"developers");server.paths.clear();
+        job=submit(a);run(job);
+        assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains),server.paths.toString());
+        assertFalse(worker.runOne());
+        for(String table:NEW_TABLES) assertEquals(0,count(table,userId),table);
+        verifyNoInteractions(analogyResults);
+    }
+
+    @Test void enabledAccountIndexesSearchesOtherTopicsPicksMapsVerifiesAndPublishesCards() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID a=note("A",network,body("개요","독점","상한")),b=note("B",os,body("개요","독점","상한"));
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,b));
+        server.paths.clear();server.requests.clear();
+        long revision=jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId);
+        UUID job=submit(a);run(job);
+        assertEquals(revision,jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId),"카드는 그래프 revision을 올리지 않는다");
+        assertEquals(List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies","/analogy/mappings","/verifications/analogies"),
+                server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList());
+        List<AnalogyCard> cards=published(job);assertEquals(2,cards.size());
+        String aBody=body(a),bBody=body(b);
+        for(AnalogyCard card:cards) {
+            assertEquals(a,card.a().noteId());assertEquals(b,card.b().noteId());assertTrue(card.similarity()>0);
+            assertEquals(card.a().positionKey(),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,a,card.a().textSha256()));
+            assertEquals(card.b().positionKey(),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,b,card.b().textSha256()));
+            assertTrue(card.a().positionKey().matches("\\[\".+ 절\"\\]#0#0"),card.a().positionKey());
+            assertEquals(2,card.items().size());
+            for(var item:card.items()) {
+                assertEquals(item.aQuote(),aBody.substring(item.aStartOffset(),item.aEndOffset()));assertEquals(item.bQuote(),bBody.substring(item.bStartOffset(),item.bEndOffset()));
+                assertFalse(item.aQuote().contains("\n") || item.bQuote().contains("\n"));
+            }
+        }
+        var run=run(job,"status","reason","queries","candidates","attempts","cards");
+        assertEquals(List.of("completed","null","2","2","2","2"),run);
+        assertNotNull(jdbc.queryForObject("select input_tokens from analysis_analogy_run where job_id=?",Long.class,job));
+        var operations=new HashSet<>(jdbc.queryForList("select operation from analysis_stage where job_id=? and stage_key like 'analogy:%'",String.class,job));
+        assertEquals(Set.of("ANALOGY_HYPOTHESES","EMBEDDINGS","ANALOGY_RANKINGS","ANALOGY_MAPPINGS","ANALOGY_VERIFICATIONS"),operations);
+        assertFalse(configuration.quarantined());
+    }
+
+    @Test void candidatesAreParagraphsOfOtherTopLevelTopicsAndUnassignedNotesOnlyMeetTopicNotes() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID child=UUID.fromString(json(call("POST","/api/topics","{\"name\":\"이더넷\",\"parentId\":\""+network+"\"}").andExpect(status().isCreated())).path("id").asString());
+        UUID a=note("A",network,body("개요","독점")),sameRoot=note("A2",child,body("개요","독점")),b=note("B",os,body("개요","독점"));
+        UUID loose=note("U1",null,body("개요","독점")),looseOther=note("U2",null,body("개요","독점"));
+        drainIdle();server.requests.clear();
+        run(submit(a));
+        assertEquals(paragraphs(b,loose,looseOther),rankedCandidates(),"같은 최상위 주제(하위 주제 포함)의 노트는 견주지 않는다");
+        server.requests.clear();
+        run(submit(loose));
+        assertEquals(paragraphs(a,sameRoot,b),rankedCandidates(),"미분류끼리는 견주지 않는다");
+    }
+
+    @Test void anotherUsersParagraphsNeverEnterThisUsersRequests() throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));note("B",topic("운영체제"),body("개요","독점","상한"));
+        UUID foreignTopic=UUID.fromString(json(call("POST","/api/topics","{\"name\":\"데이터베이스\"}",otherBearer).andExpect(status().isCreated())).path("id").asString());
+        String foreignBody="다른 사용자\n\n## 독점 절\n\n타인 노트의 첫 문장은 독점 상황을 자기 말로 길게 적어 이 사용자의 글과 구분되게 만든다.\n"
+                +"타인 노트의 둘째 문장도 독점 처리 방식을 자기 표현으로 길게 이어서 팔십 글자를 충분히 넘긴다.\n";
+        UUID foreign=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(Map.of("title","C","topicId",foreignTopic,"body",foreignBody)),otherBearer)
+                .andExpect(status().isCreated())).path("id").asString());
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,foreign));
+        server.requests.clear();
+        run(submit(a));
+        Set<String> foreignIds=new HashSet<>(jdbc.queryForList("select id::text from note_paragraph where note_id=?",String.class,foreign));
+        for(JsonNode request:server.requests) {
+            if(!request.path("context").path("userId").asString().equals(userId.toString())) continue;
+            String raw=request.toString();
+            assertFalse(raw.contains(foreign.toString()) || raw.contains(foreignTopic.toString()),"다른 사용자의 노트 id");
+            assertFalse(foreignIds.stream().anyMatch(raw::contains),"다른 사용자의 문단 id");
+            assertFalse(raw.contains("타인 노트"),"다른 사용자의 본문");
+        }
+        assertFalse(rankedCandidates().isEmpty());
+        assertTrue(rankedCandidates().stream().noneMatch(foreignIds::contains));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analogy_memo m join note n on n.id=m.note_id where m.user_id=? and n.user_id<>?",Integer.class,userId,userId));
+    }
+
+    @Test void stopsAtThreePassedCards() throws Exception {
+        UUID a=pair("독점","상한","선점","경쟁");
+        UUID job=submit(a);run(job);
+        assertEquals(3,published(job).size());assertEquals(3,count("/analogy/mappings"));
+        assertEquals(List.of("completed","3","3"),run(job,"status","attempts","cards"));
+    }
+    @Test void stopsAfterSixMappingAttempts() throws Exception {
+        server.analogy.verdict="idea-fail";
+        UUID a=pair("독점","상한","선점","경쟁","기록","복구","교체");
+        UUID job=submit(a);run(job);
+        assertEquals(6,count("/analogy/mappings"));assertEquals(6,count("/verifications/analogies"));
+        verify(analogyResults,never()).publish(any(),any());
+        assertEquals(List.of("completed","6","0"),run(job,"status","attempts","cards"));
+    }
+    @Test void skipsWhenTheNoteAlreadyHasThreeOpenCardsAndFillsOnlyTheFreeSlots() throws Exception {
+        UUID a=pair("독점","상한");
+        when(analogyResults.openCardCount(userId,a)).thenReturn(3);
+        UUID job=submit(a);run(job);
+        assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains));
+        assertEquals(List.of("skipped","CARD_LIMIT","0"),run(job,"status","reason","cards"));
+        when(analogyResults.openCardCount(userId,a)).thenReturn(2);
+        job=submit(a);run(job);
+        assertEquals(1,published(job).size());assertEquals(1,count("/analogy/mappings"));
+    }
+
+    @ParameterizedTest(name="{0} {1}")
+    @CsvSource({
+        "/analogy/paragraphs,503,failed,UNAVAILABLE","/analogy/paragraphs,422,failed,INVALID_RESPONSE","/analogy/paragraphs,garbage,failed,INVALID_RESPONSE",
+        "/analogy/paragraphs,schema,failed,INVALID_RESPONSE","/analogy/paragraphs,invalid,failed,INVALID_RESPONSE","/analogy/paragraphs,profile422,failed,PROFILE",
+        "/analogy/hypotheses,503,failed,UNAVAILABLE","/analogy/hypotheses,422,failed,INVALID_RESPONSE","/analogy/hypotheses,garbage,failed,INVALID_RESPONSE",
+        "/analogy/hypotheses,schema,failed,INVALID_RESPONSE","/analogy/hypotheses,invalid,failed,INVALID_RESPONSE","/analogy/hypotheses,meta,failed,PROFILE",
+        "/analogy/rankings,503,failed,UNAVAILABLE","/analogy/rankings,422,failed,INVALID_RESPONSE","/analogy/rankings,garbage,failed,INVALID_RESPONSE",
+        "/analogy/rankings,schema,failed,INVALID_RESPONSE","/analogy/rankings,invalid,failed,INVALID_RESPONSE","/analogy/rankings,profile422,failed,PROFILE",
+        "/analogy/mappings,503,failed,UNAVAILABLE","/analogy/mappings,422,failed,INVALID_RESPONSE","/analogy/mappings,garbage,failed,INVALID_RESPONSE",
+        "/analogy/mappings,schema,failed,INVALID_RESPONSE","/analogy/mappings,invalid,failed,INVALID_RESPONSE","/analogy/mappings,meta,failed,PROFILE",
+        "/verifications/analogies,503,failed,UNAVAILABLE","/verifications/analogies,422,failed,INVALID_RESPONSE","/verifications/analogies,garbage,failed,INVALID_RESPONSE",
+        "/verifications/analogies,schema,failed,INVALID_RESPONSE","/verifications/analogies,invalid,failed,INVALID_RESPONSE","/verifications/analogies,profile422,failed,PROFILE",
+        "/embeddings,503,failed,UNAVAILABLE","/embeddings,garbage,failed,INVALID_RESPONSE","/embeddings,meta,failed,PROFILE"})
+    void anyAnalogyFailureKeepsTheJobAndItsExistingResultsWithoutQuarantine(String path,String failure,String state,String reason) throws Exception {
+        note("B",topic("운영체제"),body("B>C","독점","상한"));drainIdle();
+        UUID a=note("A",topic("네트워크"),body("A>B","독점","상한"));
+        server.analogy.failures.put(path,failure);
+        UUID job=submit(a);run(job);
+        assertTrue(server.paths.contains(path));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='graph'",Integer.class,job),"기존 흐름의 결과가 게시된다");
+        assertFalse(configuration.quarantined(),"AI 격리가 일어나지 않는다");
+        verify(analogyResults,never()).publish(any(),any());
+        assertEquals(List.of(state,reason,"0"),run(job,"status","reason","cards"));
+        // 실패한 요청이 아닌 분석은 그대로 다음 작업에 쓸 수 있다.
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
+    }
+
+    @Test @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void cardStorageFailureRollsBackOnlyTheCardsAndPublishesTheExistingResults(org.springframework.boot.test.system.CapturedOutput output) throws Exception {
+        note("B",topic("운영체제"),body("B>C","독점","상한"));drainIdle();
+        UUID a=note("A",topic("네트워크"),body("A>B","독점","상한"));
+        doThrow(new IllegalStateException("card storage down")).when(analogyResults).publish(any(),any());
+        UUID job=submit(a);run(job);
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,job));
+        assertEquals(List.of("failed","INTERNAL","0"),run(job,"status","reason","cards"));
+        // 로그에는 예외 종류와 작업 id만 남고 예외 메시지(본문·요청이 섞일 수 있다)는 남지 않는다.
+        assertTrue(output.getOut().contains("java.lang.IllegalStateException job="+job),"카드 저장 실패의 종류와 작업 id를 남긴다");
+        assertFalse(output.getOut().contains("card storage down"));
+        // 저장소의 SQL이 실패해 Hibernate가 트랜잭션을 rollback-only로 표시해도 기존 결과는 게시된다.
+        org.mockito.Mockito.reset(analogyResults);
+        doAnswer(invocation->{ entityManager.createNativeQuery("insert into analysis_analogy_run(job_id) values(null)").executeUpdate();return null; }).when(analogyResults).publish(any(),any());
+        job=submit(a);run(job);
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,job));
+        verify(analogyResults).publish(any(),any());
+        assertEquals(List.of("failed","INTERNAL","0"),run(job,"status","reason","cards"));
+    }
+
+    @Test void doesNotStartWithoutTimeBudgetOrAnalogyProfilesOrWhenAnotherJobWaits() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID job=submit(a);
+        jdbc.update("update analysis_job set deadline=clock_timestamp()+interval '170 seconds' where id=?",job);    // 작업 마감 60초 전까지 110초
+        run(job);
+        assertEquals(List.of("skipped","TIME_BUDGET"),run(job,"status","reason"));
+        server.analogyReady=false;
+        job=submit(a);run(job);
+        assertEquals(List.of("skipped","AI_UNAVAILABLE"),run(job,"status","reason"));
+        server.analogyReady=true;
+        job=submit(a);
+        UUID waiting=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(Map.of("title","W","body","기다리는 노트")),otherBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID other=UUID.fromString(json(call("POST","/api/notes/"+waiting+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
+        run(job);
+        assertEquals(List.of("skipped","YIELDED","0"),run(job,"status","reason","durationMs"));
+        assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains),server.paths.toString());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:%'",Integer.class,job));
+        run(other);
+    }
+
+    @Test void yieldsBeforeTheNextCallIncludingARetransmission() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID waiting=note("W",null,"기다리는 노트");
+        server.analogy.failures.put("/analogy/rankings","503");
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/rankings")) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        UUID job=submit(a);run(job);
+        assertEquals(1,count("/analogy/rankings"),"503 뒤 재전송 전에 양보한다");
+        assertEquals(List.of("partial","YIELDED","0"),run(job,"status","reason","cards"));
+        assertEquals(1,jdbc.queryForObject("select attempts from analysis_stage where job_id=? and operation='ANALOGY_RANKINGS'",Integer.class,job));
+    }
+    @Test void yieldsBeforeWaitingOutARetryAfter() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID waiting=note("W",null,"기다리는 노트");
+        server.analogy.failures.put("/analogy/rankings","503:30");
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/rankings")) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        long started=System.nanoTime();
+        UUID job=submit(a);run(job);
+        assertTrue(Duration.ofNanos(System.nanoTime()-started).compareTo(Duration.ofSeconds(15))<0,"Retry-After 30초를 기다리지 않고 양보한다");
+        assertEquals(1,count("/analogy/rankings"));
+        assertEquals(List.of("partial","YIELDED","0"),run(job,"status","reason","cards"));
+    }
+    @Test void yieldingMidFlowPublishesTheCardsVerifiedSoFar() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID waiting=note("W",null,"기다리는 노트");
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/mappings") && count==2) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        UUID job=submit(a);run(job);
+        assertEquals(2,count("/analogy/mappings"));assertEquals(1,count("/verifications/analogies"));
+        assertEquals(1,published(job).size());
+        assertEquals(List.of("partial","YIELDED","1"),run(job,"status","reason","cards"));
+    }
+    @Test void supersededJobStopsCallingAndPublishesNothing() throws Exception {
+        UUID a=pair("독점","상한");
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/analogy/mappings") || count!=1) return;
+            try { call("PUT","/api/notes/"+a,mapper.writeValueAsString(Map.of("title","A","body",body("개요","독점","상한","선점"),"version",0))).andExpect(status().isOk()); }
+            catch(Exception e) { throw new IllegalStateException(e); }
+        };
+        UUID job=submit(a);assertTrue(worker.runOne());
+        assertEquals("superseded",jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,job));
+        assertEquals(1,count("/analogy/mappings"));assertEquals(0,count("/verifications/analogies"));
+        verify(analogyResults,never()).publish(any(),any());
+        assertEquals(List.of("partial","SUPERSEDED","0"),run(job,"status","reason","cards"));
+    }
+
+    @Test void sameInputIsNotSentAgainAndAnEditedNoteIsTheOnlyOneReindexed() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID a=note("A",network,body("개요","독점","상한")),b=note("B",os,body("개요","독점","상한"));
+        drainIdle();
+        UUID first=submit(a);run(first);
+        List<AnalogyCard> before=published(first);assertEquals(2,before.size());
+        server.paths.clear();server.requests.clear();clearInvocations(analogyResults);
+        UUID second=submit(a);run(second);
+        assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains),server.paths.toString());
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:%'",Integer.class,second));
+        assertEquals(before,published(second));
+        assertEquals(List.of("completed","0","2"),run(second,"status","attempts","cards"),"보관한 결과를 다시 쓴 것은 시도로 세지 않는다");
+        // A의 한 문단만 고친다. A만 다시 나누고, 글이 그대로인 문단과 B는 임베딩을 다시 만들지 않는다.
+        var bParagraphs=jdbc.queryForList("select id::text from note_paragraph where note_id=? order by ordinal",String.class,b);
+        String unchanged=jdbc.queryForObject("select body from note_paragraph where note_id=? and ordinal=0",String.class,a);
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,a);
+        call("PUT","/api/notes/"+a,mapper.writeValueAsString(Map.of("title","A","body","개요"+section("독점")+section("병합")+"\n","version",version))).andExpect(status().isOk());
+        server.paths.clear();server.requests.clear();
+        run(submit(a));
+        assertEquals(1,count("/analogy/paragraphs"));
+        assertEquals(a.toString(),server.requests.stream().filter(r->r.has("note") && r.path("profileVersion").asString().startsWith("analogy-")).findFirst().orElseThrow().path("note").path("noteId").asString());
+        var embedded=server.requests.stream().filter(r->r.has("expectedDimensions")).flatMap(r->r.path("items").valueStream()).map(i->i.path("text").asString()).toList();
+        assertTrue(embedded.stream().anyMatch(t->t.contains("병합")),embedded.toString());
+        assertTrue(embedded.stream().noneMatch(t->t.endsWith(unchanged)),"글이 그대로인 문단은 다시 임베딩하지 않는다");
+        assertEquals(bParagraphs,jdbc.queryForList("select id::text from note_paragraph where note_id=? order by ordinal",String.class,b));
+    }
+
+    @Test void hypothesisEmbeddingsAreKeptPerBatchSoTheNextAnalysisDoesNotResendAFinishedBatch() throws Exception {
+        UUID a=pair("독점","상한");
+        // 가상 대응 글이 길어 가상 대응 둘이 임베딩 묶음 둘로 나뉜다. 그 가운데 뒤에 도착한 묶음이 실패한다.
+        server.analogy.longHypotheses=true;
+        server.analogy.failures.put("/embeddings#"+(server.analogy.count("/embeddings")+2),"garbage");
+        UUID first=submit(a);run(first);
+        assertEquals(List.of("failed","INVALID_RESPONSE"),run(first,"status","reason"));
+        assertEquals(2,server.requests.stream().filter(r->r.has("expectedDimensions")).count(),server.paths.toString());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='hypothesis' and vectors is not null",Integer.class,userId),
+                "끝난 묶음의 가상 대응은 벡터까지 보관한다");
+        // 다음 분석은 끝나지 않은 가상 대응의 묶음 하나만 보낸다.
+        server.paths.clear();server.requests.clear();
+        UUID second=submit(a);run(second);
+        assertEquals(1,server.requests.stream().filter(r->r.has("expectedDimensions")).count(),server.paths.toString());
+        assertEquals(0,count("/analogy/hypotheses"));
+        assertEquals("completed",run(second,"status").getFirst());
+        assertEquals(2,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='hypothesis' and vectors is not null",Integer.class,userId));
+    }
+
+    @Test void heartbeatKeepsTheLeaseWhileTheFlowRuns() throws Exception {
+        UUID a=pair("독점");
+        server.analogy.blockPath="/analogy/mappings";server.analogy.entered=new CountDownLatch(1);server.analogy.release=new CountDownLatch(1);
+        UUID job=submit(a);
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var future=executor.submit(worker::runOne);
+            assertTrue(server.analogy.entered.await(20,TimeUnit.SECONDS));
+            Instant before=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
+            // heartbeat는 10초마다다. 정해진 시간만큼 자지 않고, 느린 환경을 생각해 30초까지 lease가 늘어나기를 기다린다.
+            Instant after=before;
+            for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);!after.isAfter(before) && System.nanoTime()-until<0;) {
+                Thread.sleep(200);
+                after=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
+            }
+            server.analogy.release.countDown();
+            assertTrue(future.get(30,TimeUnit.SECONDS));
+            assertTrue(after.isAfter(before),before+" -> "+after);
+        } finally { server.analogy.release.countDown(); }
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
+        assertEquals(1,published(job).size());
+    }
+
+    @Test void idleFillIndexesOnlyEnabledAccountsOneCallAtATimeAndYields() throws Exception {
+        flag(true,"developers");
+        var developer=users.saveAndFlush(new AppUser("dev@example.com","개발자",Instant.now()));
+        identities.saveAndFlush(new UserIdentity(developer.getId(),"google",UUID.randomUUID().toString(),developer.getEmail(),true,Instant.now()));
+        String devBearer=tokens.issue(developer.getId());
+        UUID devNote=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(Map.of("title","D","body",body("개요","독점","상한"))),devBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID plain=note("N",null,body("개요","독점","상한"));
+        int calls=0;
+        while(true) {
+            int before=server.paths.size();boolean worked=worker.runOne();
+            assertTrue(server.paths.size()-before<=1,"한 번에 AI 호출 하나");
+            if(!worked) break;
+            assertTrue(++calls<20);
+        }
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,devNote));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,plain));
+        // 분석 작업이 생기면 재전송 전에 양보하고, 양보는 실패로 세지 않는다.
+        flag(true,"all");
+        UUID waiting=note("W",null,"기다리는 노트");
+        server.analogy.failures.put("/analogy/paragraphs","503");
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/paragraphs")) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        server.paths.clear();
+        assertTrue(worker.runOne());
+        assertEquals(1,count("/analogy/paragraphs"));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,plain));
+    }
+
+    @Test void cardsWhoseOtherNoteChangedDuringTheFlowAreNotPublished() throws Exception {
+        // B가 작업 문서(가장 최근에 고친 20개)에 들지 않아야 B를 고쳐도 작업이 대체되지 않는다.
+        UUID b=note("B",topic("운영체제"),body("개요","독점","상한"));
+        for(int i=0;i<20;i++) note("메모"+i,null,"짧은 메모 "+i);
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));
+        drainIdle();server.paths.clear();server.requests.clear();clearInvocations(analogyResults);
+        String changed="앞에 한 줄을 더했다.\n"+body(b);
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/verifications/analogies") || count!=1) return;
+            try { call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",changed,"version",0))).andExpect(status().isOk()); }
+            catch(Exception e) { throw new IllegalStateException(e); }
+        };
+        UUID job=submit(a);run(job);
+        assertEquals(2,count("/verifications/analogies"),"흐름은 그대로 끝까지 돈다");
+        verify(analogyResults,never()).publish(any(),any());
+        assertEquals(List.of("completed","0"),run(job,"status","cards"));
+    }
+
+    @Test void aParagraphWhoseHypothesisFailedStillQueriesWithTheParagraphRankingOnly() throws Exception {
+        UUID a=pair("독점","상한");
+        server.analogy.hypothesesFailed=true;
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies","/analogy/mappings","/verifications/analogies"),
+                server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList(),"가상 대응 글이 없으니 임베딩 없이 기준 순위로 고르기를 부른다");
+        assertEquals(2,server.requests.stream().filter(r->r.has("queries")).mapToInt(r->r.path("queries").size()).sum());
+        assertEquals(2,published(job).size());
+        for(AnalogyCard card:published(job)) assertTrue(card.similarity()>0.9,"검색 유사도는 두 문단 임베딩의 코사인이다: "+card.similarity());
+        assertEquals(List.of("completed","2","2"),run(job,"status","queries","cards"));
+    }
+
+    @Test void tooManyCandidateParagraphsStopTheFlowWithInputLimitBeforeAnyLlmCall() throws Exception {
+        // 이 시험의 후보 문단 안전 상한은 40개다.
+        note("B",topic("운영체제"),body("B>C",java.util.stream.IntStream.range(0,41).mapToObj(i->"항목"+i).toArray(String[]::new)));
+        UUID a=note("A",topic("네트워크"),body("A>B","독점","상한"));
+        drainIdle();server.paths.clear();
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("failed","INPUT_LIMIT","41","0"),run(job,"status","reason","candidates","cards"));
+        assertTrue(server.paths.stream().noneMatch(p->p.equals("/analogy/hypotheses") || p.equals("/analogy/rankings")),server.paths.toString());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='graph'",Integer.class,job),"기존 흐름의 결과가 게시된다");
+        assertFalse(configuration.quarantined());
+    }
+
+    @Test void idleFillTakesTurnsAmongUsersAndRestsUntilANoteIsSaved() throws Exception {
+        UUID mine=note("M1",null,"짧은 메모 하나");note("M2",null,"짧은 메모 둘");
+        for(String title:List.of("O1","O2")) call("POST","/api/notes",mapper.writeValueAsString(Map.of("title",title,"body","다른 사용자의 짧은 메모 "+title)),otherBearer).andExpect(status().isCreated());
+        server.paths.clear();server.requests.clear();
+        for(int i=0;i<4;i++) assertTrue(worker.runOne());
+        List<String> owners=server.requests.stream().filter(r->r.has("note") && r.path("profileVersion").asString().startsWith("analogy-")).map(r->r.path("context").path("userId").asString()).toList();
+        assertEquals(4,owners.size(),server.paths.toString());
+        assertNotEquals(owners.get(0),owners.get(1),"사용자를 돌아가며 고른다: "+owners);
+        assertNotEquals(owners.get(2),owners.get(3),"사용자를 돌아가며 고른다: "+owners);
+        // 색인할 노트가 없으면 쉰다. 저장 경로를 거치지 않고 본문을 바꾸면 쉬는 동안 조회하지 않는다.
+        assertFalse(worker.runOne());
+        jdbc.update("update note set body='바뀐 짧은 메모',version=version+1 where id=?",mine);
+        server.paths.clear();
+        assertFalse(worker.runOne());
+        assertEquals(0,count("/analogy/paragraphs"));
+        // 노트를 저장하면 깨어나 다음 차례에 색인한다.
+        note("M3",null,"짧은 메모 셋");
+        assertTrue(worker.runOne());
+        assertEquals(1,count("/analogy/paragraphs"));
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,mine));
+    }
+
+    @Test void idleTimeDeletesMemosUnusedForLongOnlyWhileTheFeatureIsOn() throws Exception {
+        UUID a=note("A",null,"짧은 메모");
+        String insert="insert into analogy_memo(user_id,note_id,stage,input_sha256,value,used_at) values (?,?,'ranking',?,'{}'::jsonb,now()-cast(? as interval))";
+        jdbc.update(insert,userId,a,"1".repeat(64),"40 days");jdbc.update(insert,userId,a,"2".repeat(64),"1 day");
+        flag(false,"developers");
+        assertFalse(worker.runOne());
+        assertEquals(2,count("analogy_memo",userId),"꺼져 있으면 지우지 않는다");
+        flag(true,"all");
+        drainIdle();
+        assertEquals(List.of("2".repeat(64)),jdbc.queryForList("select input_sha256 from analogy_memo where user_id=?",String.class,userId),"30일 넘게 쓰지 않은 행만 지운다");
+    }
+
+    @Test void aNoteDeletedWhileItIsBeingSegmentedLeavesNothingBehind() throws Exception {
+        UUID gone=note("G",null,body("개요","독점","상한"));
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/analogy/paragraphs")) return;
+            try { call("DELETE","/api/notes/"+gone,null).andExpect(status().isNoContent()); }
+            catch(Exception e) { throw new IllegalStateException(e); }
+        };
+        assertTrue(worker.runOne());
+        assertEquals(1,count("/analogy/paragraphs"));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,gone));
+        assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph where note_id=?",Integer.class,gone));
+        assertFalse(worker.runOne());
+    }
+
+    @Test void aParagraphUnderVeryLongHeadingsIsIndexedWithAShortenedPositionKey() throws Exception {
+        // 따옴표 200자 제목 여섯 겹: JSON 이스케이프로 위치 키가 2,000자를 넘는다.
+        String quotes="\"".repeat(200);var body=new StringBuilder();
+        for(int level=1;level<=6;level++) body.append("#".repeat(level)).append(' ').append(quotes).append('\n');
+        String text=section("독점").substring(section("독점").indexOf("첫째"));
+        UUID deep=note("D",null,body.append('\n').append(text).append('\n').toString());
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,deep));
+        String key=jdbc.queryForObject("select position_key from note_paragraph where note_id=?",String.class,deep);
+        String full=String.valueOf(new tools.jackson.databind.ObjectMapper().valueToTree(java.util.Collections.nCopies(6,quotes)))+"#0#0";
+        assertTrue(full.length()>2000);
+        assertEquals("sha256:"+com.example.capstone.analysis.client.AiResponseValidator.hash(full),key,"긴 키는 해시로 줄이고 같은 문단이면 같은 키다");
+        assertEquals(key,com.example.capstone.analysis.service.AnalogyIndexService.positionKey(java.util.Collections.nCopies(6,quotes),0,0));
+        assertEquals("[\"a b\"]#1#0",com.example.capstone.analysis.service.AnalogyIndexService.positionKey(List.of(" A  B "),1,0),"짧은 키는 그대로다");
+    }
+
+    @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
+        UUID shortNote=note("S",topic("네트워크"),"짧은 노트");
+        UUID job=submit(shortNote);run(job);
+        assertEquals(List.of("skipped","NO_PARAGRAPHS","0"),run(job,"status","reason","durationMs"));
+        UUID lonely=note("L",topic("운영체제"),body("개요","독점"));
+        job=submit(lonely);run(job);
+        assertEquals(List.of("skipped","NO_CANDIDATES"),run(job,"status","reason"));
+    }
+
+    // ---- helpers
+
+    private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
+    private UUID submit(UUID note) throws Exception { return UUID.fromString(json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted())).path("id").asString()); }
+    private void run(UUID job) {
+        assertTrue(worker.runOne());
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job),
+                ()->jdbc.queryForObject("select coalesce(failure_code,lifecycle_state) from analysis_job where id=?",String.class,job));
+    }
+    private void drainIdle() { for(int i=0;i<100 && worker.runOne();i++) { } }
+    private int count(String table,UUID user) { return jdbc.queryForObject("select count(*) from "+table+" where user_id=?",Integer.class,user); }
+    private long count(String path) { return server.paths.stream().filter(path::equals).count(); }
+    private String body(UUID note) { return jdbc.queryForObject("select body from note where id=?",String.class,note); }
+    private List<String> run(UUID job,String... columns) {
+        var row=jdbc.queryForMap("select *,(extract(epoch from finished_at-started_at)*1000)::bigint \"durationMs\" from analysis_analogy_run where job_id=?",job);
+        var out=new ArrayList<String>();for(String column:columns) out.add(String.valueOf(row.get(column)));return out;
+    }
+    @SuppressWarnings("unchecked")
+    private List<AnalogyCard> published(UUID job) {
+        ArgumentCaptor<List<AnalogyCard>> cards=ArgumentCaptor.forClass(List.class);ArgumentCaptor<Work> work=ArgumentCaptor.forClass(Work.class);
+        verify(analogyResults,atLeastOnce()).publish(work.capture(),cards.capture());
+        for(int i=work.getAllValues().size()-1;i>=0;i--) if(work.getAllValues().get(i).id().equals(job)) return cards.getAllValues().get(i);
+        return fail("publish not called for "+job);
+    }
+    private Set<String> paragraphs(UUID... notes) {
+        var out=new HashSet<String>();for(UUID note:notes) out.addAll(jdbc.queryForList("select id::text from note_paragraph where note_id=?",String.class,note));return out;
+    }
+    private Set<String> rankedCandidates() {
+        var out=new HashSet<String>();
+        for(JsonNode request:server.requests) for(var query:request.path("queries")) for(var candidate:query.path("candidates")) out.add(candidate.path("candidateId").asString());
+        return out;
+    }
+    /** 두 주제에 같은 표지 단어의 절을 가진 노트 A·B를 만들고 색인을 채운 뒤 A를 준다. */
+    private UUID pair(String... markers) throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요",markers));note("B",topic("운영체제"),body("개요",markers));
+        drainIdle();server.paths.clear();server.requests.clear();
+        return a;
+    }
+    static String body(String head,String... markers) {
+        var out=new StringBuilder(head);for(String marker:markers) out.append(section(marker));return out.append("\n").toString();
+    }
+    static String section(String marker) {
+        return "\n\n## "+marker+" 절\n\n첫째 줄은 "+marker+"에 관한 시험 설명이다. 여러 쪽이 같은 자원을 함께 쓰는 상황을 적어 둔다.\n"
+                +"둘째 줄은 "+marker+"을 다루는 방법을 적는다. 한쪽이 오래 쓰지 못하게 차례를 다시 정하는 규칙을 길게 풀어 쓴다.";
+    }
+}

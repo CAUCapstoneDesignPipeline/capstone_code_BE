@@ -11,6 +11,8 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import com.example.capstone.analysis.repository.AnalogyRecommendationRepository;
 import com.example.capstone.analysis.repository.RecommendationRepository;
 import com.example.capstone.candidate.dto.response.RecommendationResponse;
 import com.example.capstone.candidate.service.RecommendationService;
@@ -38,6 +40,9 @@ import com.example.capstone.topic.service.TopicService;
  *       노트 쌍별 개수(pendingNotes)로만 준다. 노트 쌍은 그래프가 주제를 펼쳐 이어진 노트를 그릴 때 쓴다. 둘 다 주장 하나를 하나로 센다.</li>
  *   <li>근거 노트의 주제는 지금 그 노트가 속한 주제의 최상위 주제다. 주제 계층은 사이드바와 같은 목록을 한 번 읽어 올린다.</li>
  *   <li>수는 전부 센 뒤에 bridges를 answeredAt 최신순(같으면 id 순)으로 {@link #LIMIT}개까지 자른다.</li>
+ *   <li>비슷한 개념 추천({@link AnalogyRecommendationRepository})은 이 사용자에게 기능이 켜져 있을 때만 같은 규칙으로 넣고
+ *       연결에 kind·analogy를 준다. 꺼져 있으면 그 추천에 답해서 생긴 선과 표시를 모두 뺀다. 기존 추천을 읽는 조회가 종류로 거르므로
+ *       꺼진 계정은 비슷한 개념 카드가 없을 때와 같다.</li>
  * </ul>
  */
 @Service
@@ -46,22 +51,30 @@ public class BridgeGraphService {
     public static final int LIMIT = 500;
     private final FeatureFlagService features;
     private final RecommendationRepository recommendations;
+    private final AnalogyRecommendationRepository analogies;
     private final TopicService topics;
+    private final ObjectMapper mapper;
 
-    public BridgeGraphService(FeatureFlagService features, RecommendationRepository recommendations, TopicService topics) {
+    public BridgeGraphService(FeatureFlagService features, RecommendationRepository recommendations, AnalogyRecommendationRepository analogies,
+            TopicService topics, ObjectMapper mapper) {
         this.features = features;
         this.recommendations = recommendations;
+        this.analogies = analogies;
         this.topics = topics;
+        this.mapper = mapper;
     }
 
     public BridgeGraphResponse bridges(UUID user) {
         features.require(FeatureFlag.GRAPH_V2);
+        boolean analogy = features.analogyEnabled(user);
         TopicListResponse list = topics.list(user);
         TopicHierarchy hierarchy = new TopicHierarchy(list.topics());
         var tally = new HashMap<String, int[]>();
         var bridges = new ArrayList<Bridge>();
         int understood = 0, confused = 0, known = 0, evidenceLost = 0;
-        for (JsonNode row : recommendations.bridges(user)) {
+        var answered = new ArrayList<>(recommendations.bridges(user));
+        if (analogy) answered.addAll(analogies.bridges(user));
+        for (JsonNode row : answered) {
             boolean lost = !row.path("intact").asBoolean();
             if (lost) evidenceLost++;
             if (!row.path("a").isObject() || !row.path("b").isObject()) continue;
@@ -84,17 +97,21 @@ public class BridgeGraphService {
                 count(tally, tb, 0, isConfused);
             }
             var external = row.path("externalKnowledge");
+            boolean analogous = row.path("analogy").isObject();
             bridges.add(new Bridge(UUID.fromString(row.path("id").asString()), row.path("revision").asInt(), action,
                     OffsetDateTime.parse(row.path("answeredAt").asString()).toInstant(), row.path("conclusion").asString(),
                     row.path("relatedKeywords").valueStream().map(JsonNode::asString).toList(), a, b,
                     external.isObject() ? new RecommendationResponse.ExternalKnowledge(external.path("summary").asString(), external.path("sourceUrl").asString()) : null,
-                    !ta.equals(tb), lost));
+                    !ta.equals(tb), lost, analogy ? (analogous ? "analogy" : "conclusion") : null,
+                    analogy && analogous ? mapper.treeToValue(row.path("analogy"), RecommendationResponse.Analogy.class) : null));
         }
         bridges.sort(Comparator.comparing(Bridge::answeredAt).reversed().thenComparing(bridge -> bridge.id().toString()));
         var pending = new TreeMap<String, Pending>();
         var pendingNotes = new TreeMap<String, PendingNotes>();
         int pendingTotal = 0;
-        for (JsonNode row : recommendations.open(user)) {
+        var open = new ArrayList<>(recommendations.open(user));
+        if (analogy) open.addAll(analogies.open(user));
+        for (JsonNode row : open) {
             if (!"pending".equals(row.path("status").asString())) continue;
             TopicRef a = hierarchy.top(row.path("aTopicId")), b = hierarchy.top(row.path("bTopicId"));
             if (a.id().compareTo(b.id()) > 0) {

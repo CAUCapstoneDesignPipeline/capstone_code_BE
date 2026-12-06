@@ -1,0 +1,361 @@
+package com.example.capstone.analysis;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.support.SyntheticPipelineServer;
+import com.example.capstone.analysis.worker.AnalysisWorker;
+import com.example.capstone.mcp.McpIntegrationSupport;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 비슷한 개념 추천을 흐름부터 조회까지 진짜 저장소(AnalogyResultRepository)로 잇는다(#207, docs #55).
+ * 합성 AI와 실제 worker가 분석 작업을 돌리고, 흐름이 넘긴 카드가 추천 작업 조회·목록·답하기·그래프 v2에 계약의 모양으로 나오는지,
+ * 다시 분석해도 카드 id가 유지되고 이미 정리된 문단 쌍은 다시 쓰지 않는지, 꺼진 계정의 응답이 그 결과가 없을 때와 같은지 본다.
+ */
+@SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
+        "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s","capstone.ai.client.retry-base=0s",
+        "capstone.ai.external-knowledge.enabled=true","capstone.mcp.enabled=true","capstone.mcp.write-enabled=true","capstone.developer.emails=dev@example.com"})
+@AutoConfigureMockMvc(print=MockMvcPrint.NONE)
+@ActiveProfiles("test")
+@Testcontainers
+class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
+    @Container @ServiceConnection static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:16.15");
+    static final SyntheticPipelineServer server=new SyntheticPipelineServer();
+    static final Path policy=policy();
+    static Path policy() { try { Path path=Files.createTempFile("synthetic-policy-",".json");Files.writeString(path,SyntheticPipelineServer.POLICY);return path; } catch(Exception e) { throw new IllegalStateException(e); } }
+    @DynamicPropertySource static void ai(DynamicPropertyRegistry p) { p.add("capstone.ai.client.base-url",()->server.uri().toString());p.add("capstone.ai.client.service-token",()->SyntheticPipelineServer.TOKEN);p.add("capstone.ai.pipeline.policy-file",policy::toString); }
+    @AfterAll static void cleanup() throws Exception { server.close();Files.delete(policy); }
+    @Autowired AnalysisWorker worker;
+    @Autowired AiPipelineConfiguration configuration;
+
+    @BeforeEach void reset() {
+        server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
+        jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
+        jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
+        // 앞 테스트의 노트는 색인된 것으로 표시하고 외부 지식 대기열을 비워, 한가할 때 채우기가 이번 테스트의 노트만 고르게 한다.
+        jdbc.update("""
+            insert into note_paragraph_index(note_id,user_id,note_version,body_sha256,segment_profile,embedding_profile,status)
+            select n.id,n.user_id,n.version,encode(sha256(convert_to(n.body,'UTF8')),'hex'),'analogy-segment-1','embeddings-bge-m3-1','ready' from note n
+            on conflict(note_id) do update set note_version=excluded.note_version,body_sha256=excluded.body_sha256,status='ready',attempts=0
+            """);
+        jdbc.update("delete from recommendation_external_knowledge");
+        jdbc.update("update feature_flag set enabled=true where key='graph_v2'");
+        flag(true,"all");
+    }
+
+    @Test void 흐름의_카드가_결론_카드_뒤에_계약의_모양으로_나오고_답하기와_그래프로_이어진다() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID a=note("A",network,AnalogyFlowIntegrationTest.body("A>B","독점","상한")),b=note("B",os,AnalogyFlowIntegrationTest.body("B>C","독점","상한"));
+        drainIdle();
+        UUID job=submit(a);run(job);
+        assertFalse(configuration.quarantined());
+
+        JsonNode view=job(job);
+        assertEquals("RECOMMENDED",view.path("outcome").asString());
+        List<String> kinds=view.path("recommendations").valueStream().map(c->c.path("kind").asString()).toList();
+        assertTrue(kinds.contains("conclusion"),kinds.toString());
+        assertEquals(kinds.indexOf("analogy"),kinds.size()-2,"새 결론 카드 뒤에 비슷한 개념 카드 두 장: "+kinds);
+        List<JsonNode> cards=analogies(view);assertEquals(2,cards.size());
+        String aBody=body(a),bBody=body(b);
+        Set<String> headings=new HashSet<>();
+        for(JsonNode card:cards) {
+            assertEquals(List.of("id","revision","freshness","evidenceA","evidenceB","externalKnowledge","conclusion","relatedKeywords","kind","analogy"),fields(card));
+            assertEquals(1,card.path("revision").asInt());assertEquals("current",card.path("freshness").asString());
+            assertTrue(card.path("externalKnowledge").isNull());assertTrue(card.path("relatedKeywords").isEmpty());
+            JsonNode analogy=card.path("analogy");
+            assertEquals(analogy.path("idea").asString(),card.path("conclusion").asString());assertFalse(analogy.path("difference").asString().isBlank());
+            // A는 요청 노트, B는 다른 주제의 노트. 근거 위치는 지금 본문과 글자 그대로 맞는다.
+            assertEquals(a.toString(),card.path("evidenceA").path("noteId").asString());assertEquals(b.toString(),card.path("evidenceB").path("noteId").asString());
+            assertEquals("A",card.path("evidenceA").path("noteTitle").asString());assertEquals("B",card.path("evidenceB").path("noteTitle").asString());
+            assertSpan(aBody,card.path("evidenceA"));assertSpan(bBody,card.path("evidenceB"));
+            assertEquals(2,analogy.path("mappings").size());
+            assertEquals(card.path("evidenceA"),analogy.path("mappings").get(0).path("evidenceA"));assertEquals(card.path("evidenceB"),analogy.path("mappings").get(0).path("evidenceB"));
+            for(JsonNode mapping:analogy.path("mappings")) { assertSpan(aBody,mapping.path("evidenceA"));assertSpan(bBody,mapping.path("evidenceB")); }
+            assertEquals(analogy.path("headingPathA"),analogy.path("headingPathB"),"합성 AI는 같은 표지 단어의 절끼리 고른다");
+            headings.add(analogy.path("headingPathA").toString());
+        }
+        assertEquals(Set.of("[\"독점 절\"]","[\"상한 절\"]"),headings);
+        // 저장 행은 흐름이 넘긴 위치 키·글 해시 그대로다.
+        for(var row:jdbc.queryForList("select a_note_id,a_position_key,a_text_sha256,b_note_id,b_position_key,b_text_sha256 from analysis_analogy where job_id=?",job)) {
+            assertEquals(a,row.get("a_note_id"));assertEquals(b,row.get("b_note_id"));
+            assertEquals(row.get("a_position_key"),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,a,row.get("a_text_sha256")));
+            assertEquals(row.get("b_position_key"),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,b,row.get("b_text_sha256")));
+        }
+        assertEquals(List.of("completed","2"),run(job,"status","cards"));
+        // 외부 지식 대기열에는 새 결론 카드만 들어간다.
+        assertTrue(jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.job_id=?",Integer.class,job)>0);
+        assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.kind='analogy'",Integer.class));
+
+        // 목록: 두 카드가 답 대기로 나오고 주제는 최상위 주제다.
+        UUID first=UUID.fromString(cards.get(0).path("id").asString()),second=UUID.fromString(cards.get(1).path("id").asString());
+        Map<String,JsonNode> listed=new LinkedHashMap<>();
+        for(JsonNode item:json(call("GET","/api/recommendations",null).andExpect(status().isOk())).path("recommendations"))
+            if(item.path("kind").asString().equals("analogy")) listed.put(item.path("id").asString(),item);
+        assertEquals(Set.of(first.toString(),second.toString()),listed.keySet());
+        for(JsonNode item:listed.values()) {
+            assertEquals("pending",item.path("status").asString());
+            assertEquals(network.toString(),item.path("topicA").path("id").asString());assertEquals(os.toString(),item.path("topicB").path("id").asString());
+        }
+        // 답하기: 이해함은 그래프 v2의 연결이 되고, 이해가 안 됨은 답 대기로 남는다.
+        assertEquals(204,feedback(first,"understood"));assertEquals(204,feedback(second,"confused"));
+        assertEquals(409,feedback(first,"known"));
+        JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()));
+        JsonNode bridge=graph.path("bridges").valueStream().filter(x->x.path("id").asString().equals(first.toString())).findFirst().orElseThrow();
+        assertEquals("analogy",bridge.path("kind").asString());assertEquals("understood",bridge.path("status").asString());assertFalse(bridge.path("evidenceLost").asBoolean());
+        assertTrue(bridge.path("crossTopic").asBoolean());assertSpan(aBody,bridge.path("a").path("evidence"));
+        assertEquals("confused",graph.path("bridges").valueStream().filter(x->x.path("id").asString().equals(second.toString())).findFirst().orElseThrow().path("status").asString());
+        assertEquals(List.of(second.toString()),analogies(json(call("GET","/api/recommendations",null))).stream().map(x->x.path("id").asString()).toList());
+    }
+
+    @Test void 같은_노트를_다시_분석해도_카드_id가_유지되고_반대쪽_노트에서_찾아도_같은_카드다() throws Exception {
+        UUID a=pair("독점","상한"),b=other();
+        UUID first=submit(a);run(first);
+        Set<String> ids=ids(analogies(job(first)));assertEquals(2,ids.size());
+        server.paths.clear();
+        UUID second=submit(a);run(second);
+        assertEquals(ids,ids(analogies(job(second))));
+        assertEquals(0,count("/analogy/mappings"));
+        assertEquals(List.of("completed","0","0"),run(second,"status","attempts","cards"),"답 대기 카드가 살아 있고 글이 그대로인 쌍은 다시 쓰지 않는다");
+        assertEquals(2,analogyRows());
+        // B를 분석하면 같은 문단 쌍이라 같은 카드이고, A·B는 요청한 노트(B) 기준으로 돈다.
+        UUID third=submit(b);run(third);
+        List<JsonNode> flipped=analogies(job(third));
+        assertEquals(ids,ids(flipped));
+        for(JsonNode card:flipped) assertEquals(b.toString(),card.path("evidenceA").path("noteId").asString());
+        assertEquals(2,analogyRows());
+    }
+
+    @Test void 최종_답을_받은_쌍은_다시_쓰지_않고_빈자리도_차지하지_않으며_답_대기_카드는_그대로_남는다() throws Exception {
+        UUID a=pair("독점","상한","선점","경쟁");
+        UUID first=submit(a);run(first);
+        assertEquals(List.of("completed","3","3"),run(first,"status","attempts","cards"));
+        Map<String,UUID> byHeading=byHeading(analogies(job(first)));
+        assertEquals(Set.of("독점 절","상한 절","선점 절"),byHeading.keySet());
+        assertEquals(204,feedback(byHeading.get("독점 절"),"understood"));assertEquals(204,feedback(byHeading.get("상한 절"),"known"));
+        assertEquals(204,feedback(byHeading.get("선점 절"),"confused"));
+        server.paths.clear();
+        UUID second=submit(a);run(second);
+        // 남은 빈자리 둘(이해가 안 됨만 남긴 카드 하나가 답 대기)에 처음 보는 쌍 하나만 쓴다. 정리된 세 쌍은 대응을 부르지 않는다.
+        assertEquals(1,count("/analogy/mappings"));
+        assertEquals(List.of("completed","1","1"),run(second,"status","attempts","cards"));
+        Map<String,UUID> now=byHeading(analogies(job(second)));
+        assertEquals(Set.of("선점 절","경쟁 절"),now.keySet());assertEquals(byHeading.get("선점 절"),now.get("선점 절"));
+        assertEquals("confused",answer(now.get("선점 절")));
+        // 주장마다 결과 한 행: 중복이 생기지 않는다.
+        assertEquals(4,analogyRows());
+        assertEquals(4,jdbc.queryForObject("select count(distinct claim_id) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+    }
+
+    @Test void 근거가_바뀐_쌍은_다시_쓰고_글만_바뀐_답_대기_카드도_다시_쓰되_같은_카드다() throws Exception {
+        UUID a=pair("독점","상한"),b=other();
+        UUID first=submit(a);run(first);
+        Map<String,UUID> before=byHeading(analogies(job(first)));
+        // B의 독점 절 첫 줄(근거)을 고치고, 마지막 절(상한) 끝에 줄을 더한다(그 절의 근거는 그대로).
+        String original=body(b);
+        assertTrue(original.endsWith("규칙을 길게 풀어 쓴다.\n"));
+        String edited=original.replace("첫째 줄은 독점에 관한 시험 설명이다.","첫째 줄은 독점을 고쳐 쓴 시험 설명이다.")+"셋째 줄은 끝에 덧붙인 설명이다.\n";
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,b);
+        call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",edited,"version",version))).andExpect(status().isOk());
+        assertEquals(1,analogies(job(first)).size(),"근거를 잃은 카드는 보이지 않는다");
+        drainIdle();
+        server.paths.clear();
+        UUID second=submit(a);run(second);
+        assertEquals(2,count("/analogy/mappings"));
+        assertEquals(List.of("completed","2"),run(second,"status","cards"));
+        List<JsonNode> cards=analogies(job(second));
+        assertEquals(before,byHeading(cards),"같은 문단 위치라 카드 id가 유지된다");
+        String bBody=body(b);
+        for(JsonNode card:cards) {
+            assertSpan(bBody,card.path("evidenceB"));
+            for(JsonNode mapping:card.path("analogy").path("mappings")) assertSpan(bBody,mapping.path("evidenceB"));
+        }
+        JsonNode rewritten=cards.stream().filter(c->c.path("id").asString().equals(before.get("독점 절").toString())).findFirst().orElseThrow();
+        assertEquals(2,rewritten.path("revision").asInt(),"근거가 바뀌어 다시 쓴 카드는 revision이 오른다");
+        assertEquals(2,jdbc.queryForObject("select count(distinct claim_id) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
+    }
+
+    @Test void 새_분석이_흐름을_건너뛰거나_실패해도_앞_분석의_답_대기_카드는_계속_보인다() throws Exception {
+        UUID a=pair("A>B","독점","상한");
+        UUID first=submit(a);run(first);
+        Set<String> ids=ids(analogies(job(first)));assertEquals(2,ids.size());
+        List<UUID> conclusions=jdbc.queryForList("select id from analysis_result where job_id=? and kind<>'analogy'",UUID.class,first);
+        assertFalse(conclusions.isEmpty());
+        // AI가 이 기능의 profile을 준비하지 않아 건너뜀
+        server.analogyReady=false;
+        UUID skipped=submit(a);run(skipped);
+        assertEquals(List.of("skipped","AI_UNAVAILABLE"),run(skipped,"status","reason"));
+        assertEquals(ids,ids(analogies(job(skipped))));
+        // 새 결론 쪽의 기존 무효화는 그대로다: 앞 작업의 결과는 stale이 된다. 비슷한 개념 카드는 freshness와 상관없이 근거로 보인다.
+        for(UUID id:conclusions) assertEquals("stale",jdbc.queryForObject("select freshness from analysis_result where id=?",String.class,id));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='analogy' and freshness='current'",Integer.class,first));
+        server.analogyReady=true;
+        // 시간이 모자라 건너뜀
+        UUID late=submit(a);
+        jdbc.update("update analysis_job set deadline=clock_timestamp()+interval '170 seconds' where id=?",late);
+        run(late);
+        assertEquals(List.of("skipped","TIME_BUDGET"),run(late,"status","reason"));
+        assertEquals(ids,ids(analogies(job(late))));
+        // 다른 작업에 양보
+        UUID yielded=submit(a);
+        UUID waiting=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(Map.of("title","W","body","기다리는 노트")),otherBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID other=UUID.fromString(json(call("POST","/api/notes/"+waiting+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
+        run(yielded);
+        assertEquals(List.of("skipped","YIELDED"),run(yielded,"status","reason"));
+        assertEquals(ids,ids(analogies(job(yielded))));
+        assertTrue(worker.runOne());
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,other));
+        // 흐름이 실패함(요청 노트를 고쳐 다시 나눠야 하는데 분할 요청이 503). 근거 문장은 그대로라 카드는 남는다.
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,a);
+        call("PUT","/api/notes/"+a,mapper.writeValueAsString(Map.of("title","A","body",body(a).replace("A>B","A>B 고침"),"version",version))).andExpect(status().isOk());
+        server.analogy.failures.put("/analogy/paragraphs","503");
+        UUID failed=submit(a);run(failed);
+        assertEquals(List.of("failed","UNAVAILABLE"),run(failed,"status","reason"));
+        assertEquals(ids,ids(analogies(job(failed))));
+        assertEquals(2,analogies(json(call("GET","/api/recommendations",null))).size());
+        for(String id:ids) assertEquals(204,feedback(UUID.fromString(id),"confused"),"그 카드에 답할 수 있다");
+        assertFalse(configuration.quarantined());
+    }
+
+    @Test void 꺼진_계정의_응답은_흐름이_남긴_행이_없을_때와_글자_그대로_같다() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID a=note("A",network,AnalogyFlowIntegrationTest.body("A>B","독점","상한","선점")),b=note("B",os,AnalogyFlowIntegrationTest.body("B>C","독점","상한","선점"));
+        drainIdle();
+        UUID first=submit(a);run(first);
+        List<JsonNode> cards=analogies(job(first));assertEquals(3,cards.size());
+        assertEquals(204,feedback(UUID.fromString(cards.get(0).path("id").asString()),"understood"));
+        assertEquals(204,feedback(UUID.fromString(cards.get(1).path("id").asString()),"known"));
+        assertEquals(204,feedback(UUID.fromString(cards.get(2).path("id").asString()),"confused"));
+        UUID conclusion=json(call("GET","/api/recommendations",null)).path("recommendations").valueStream()
+                .filter(x->x.path("kind").asString().equals("conclusion")).map(x->UUID.fromString(x.path("id").asString())).findFirst().orElseThrow();
+        assertEquals(204,feedback(conclusion,"understood"));
+        UUID second=submit(b);run(second);
+        assertEquals(3,analogyRows());
+        UUID conclusionResult=jdbc.queryForObject("select id from analysis_result where claim_id=? and kind<>'analogy' order by created_at limit 1",UUID.class,conclusion);
+        List<UUID> jobs=List.of(first,second);List<UUID> notes=List.of(a,b);
+        // 켜진 계정은 비슷한 개념 카드를 본다(아래 비교가 헛돌지 않는다는 확인).
+        Map<String,String> on=snapshot(jobs,notes,conclusionResult);
+
+        Map<String,Map<String,String>> off=new LinkedHashMap<>();
+        for(boolean enabled:new boolean[] {false,true}) { flag(enabled,"developers");off.put("enabled="+enabled,snapshot(jobs,notes,conclusionResult)); }
+        // 같은 DB에서 이 기능이 남긴 행(카드·그 답·AI 단계 기록·실행 기록·색인·보관)을 모두 지운 상태가 기준이다.
+        jdbc.update("delete from recommendation_feedback f using analysis_result r where r.id=f.result_id and r.kind='analogy'");
+        jdbc.update("delete from analysis_result where kind='analogy'");
+        jdbc.update("delete from analysis_stage where stage_key like 'analogy:%'");
+        for(String table:new String[] {"analysis_analogy_run","analogy_memo","note_paragraph","note_paragraph_index"}) jdbc.update("delete from "+table);
+        flag(false,"developers");
+        Map<String,String> baseline=snapshot(jobs,notes,conclusionResult);
+        // 기준도 새 코드가 만든다. 꺼진 계정의 응답에는 이 기능의 필드가 값이 null로라도 들어 있으면 안 된다.
+        assertNoAnalogyFields(baseline);
+        for(var entry:off.entrySet()) assertSameBodies(baseline,entry.getValue(),entry.getKey());
+        assertNotEquals(baseline.get("list"),on.get("list"));assertNotEquals(baseline.get("job:"+first),on.get("job:"+first));assertNotEquals(baseline.get("graph"),on.get("graph"));
+    }
+
+    // ---- 보조
+
+    private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
+    private UUID submit(UUID note) throws Exception { return UUID.fromString(json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted())).path("id").asString()); }
+    private void run(UUID job) {
+        assertTrue(worker.runOne());
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job),
+                ()->jdbc.queryForObject("select coalesce(failure_code,lifecycle_state) from analysis_job where id=?",String.class,job));
+    }
+    private void drainIdle() { for(int i=0;i<100 && worker.runOne();i++) { } }
+    private long count(String path) { return server.paths.stream().filter(path::equals).count(); }
+    private String body(UUID note) { return jdbc.queryForObject("select body from note where id=?",String.class,note); }
+    private int analogyRows() { return jdbc.queryForObject("select count(*) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId); }
+    private List<String> run(UUID job,String... columns) {
+        var row=jdbc.queryForMap("select * from analysis_analogy_run where job_id=?",job);
+        var out=new ArrayList<String>();for(String column:columns) out.add(String.valueOf(row.get(column)));return out;
+    }
+    private JsonNode job(UUID job) throws Exception { return json(call("GET","/api/recommendation-jobs/"+job,null).andExpect(status().isOk())); }
+    private static List<JsonNode> analogies(JsonNode view) {
+        return view.path("recommendations").valueStream().filter(c->c.path("kind").asString().equals("analogy")).toList();
+    }
+    private static Set<String> ids(List<JsonNode> cards) { var out=new HashSet<String>();cards.forEach(c->out.add(c.path("id").asString()));return out; }
+    /** 카드마다 A쪽 문단의 가장 안쪽 제목 → 카드 id. */
+    private static Map<String,UUID> byHeading(List<JsonNode> cards) {
+        var out=new LinkedHashMap<String,UUID>();
+        for(JsonNode card:cards) { JsonNode path=card.path("analogy").path("headingPathA");out.put(path.get(path.size()-1).asString(),UUID.fromString(card.path("id").asString())); }
+        return out;
+    }
+    private String answer(UUID id) throws Exception {
+        return json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(x->x.path("id").asString().equals(id.toString())).findFirst().orElseThrow().path("status").asString();
+    }
+    private int feedback(UUID id,String action) throws Exception {
+        return call("POST","/api/recommendations/"+id+"/feedback","{\"action\":\""+action+"\"}").andReturn().getResponse().getStatus();
+    }
+    private static void assertSpan(String body,JsonNode evidence) {
+        assertEquals(evidence.path("quote").asString(),body.substring(evidence.path("startOffset").asInt(),evidence.path("endOffset").asInt()),evidence.toString());
+    }
+    private static List<String> fields(JsonNode node) { var out=new ArrayList<String>();node.propertyNames().forEach(out::add);return out; }
+    /** 두 주제에 같은 표지 단어의 절을 가진 노트 A·B를 만들고 색인을 채운 뒤 A를 준다. B는 {@link #other()}로 받는다. */
+    private UUID pair(String head,String... markers) throws Exception {
+        boolean linked=head.contains(">");String[] all=linked?markers:prepend(head,markers);
+        UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body(linked?head:"개요",all));
+        lastOther=note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body(linked?"B>C":"개요",all));
+        drainIdle();server.paths.clear();server.requests.clear();
+        return a;
+    }
+    private UUID lastOther;
+    private UUID other() { return lastOther; }
+    private static String[] prepend(String first,String[] rest) { var out=new String[rest.length+1];out[0]=first;System.arraycopy(rest,0,out,1,rest.length);return out; }
+
+    private Map<String,String> snapshot(List<UUID> jobs,List<UUID> notes,UUID conclusionResult) throws Exception {
+        var out=new LinkedHashMap<String,String>();
+        for(UUID job:jobs) {
+            out.put("job:"+job,text(call("GET","/api/recommendation-jobs/"+job,null)));
+            out.put("mcpJob:"+job,callTool("get_recommendations",Map.of("jobId",job.toString())).toString());
+        }
+        for(UUID note:notes) out.put("latest:"+note,text(call("GET","/api/notes/"+note+"/recommendation-jobs/latest",null)));
+        out.put("list",text(call("GET","/api/recommendations",null)));
+        out.put("graph",text(call("GET","/api/graph/bridges",null)));
+        out.put("history",text(call("GET","/api/candidates?view=history&limit=20",null)));
+        out.put("candidates",text(call("GET","/api/candidates",null)));
+        out.put("candidate",text(call("GET","/api/candidates/"+conclusionResult,null)));
+        out.put("reviews",text(call("GET","/api/reviews",null)));
+        out.put("features",text(call("GET","/api/features",null)));
+        return out;
+    }
+    private String text(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        var response=result.andReturn().getResponse();
+        return response.getStatus()+" "+response.getContentAsString(StandardCharsets.UTF_8);
+    }
+    private static void assertNoAnalogyFields(Map<String,String> bodies) {
+        for(var entry:bodies.entrySet()) for(String field:List.of("\"kind\"","\"analogy\"","\"analogyEnabled\""))
+            assertFalse(entry.getValue().contains(field),entry.getKey()+"에 "+field+"가 있다: "+entry.getValue());
+    }
+    private static void assertSameBodies(Map<String,String> expected,Map<String,String> actual,String label) {
+        assertEquals(expected.keySet(),actual.keySet());
+        for(String key:expected.keySet()) {
+            String x=expected.get(key),y=actual.get(key);
+            if(x.equals(y)) continue;
+            int at=0;while(at<x.length() && at<y.length() && x.charAt(at)==y.charAt(at)) at++;
+            fail(label+" "+key+" differs at "+at+": expected ..."+x.substring(Math.max(0,at-80),Math.min(x.length(),at+160))+" but was ..."+y.substring(Math.max(0,at-80),Math.min(y.length(),at+160)));
+        }
+    }
+}

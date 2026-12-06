@@ -41,7 +41,8 @@ class RecommendationChatGateTest {
         Mockito.when(repository.chatCard(Mockito.any(),Mockito.any())).thenReturn(mapper.readTree("{\"conclusion\":\"합성 결론\",\"keywords\":[\"A\",\"B\"],\"evidence\":[]}"));
         var env=new MockEnvironment();env.setActiveProfiles("test");
         var gate=new AiFeatureGate(flags,new AiRuntimeProperties(false,temporary.resolve("suspend").toString()),new AiPipelineProperties(null,null,null,false,Map.of()),env);
-        return new RecommendationChatService(repository,client,mapper,gate,configuration);
+        return new RecommendationChatService(repository,Mockito.mock(com.example.capstone.analysis.repository.AnalogyRecommendationRepository.class),
+                Mockito.mock(com.example.capstone.global.feature.service.FeatureFlagService.class),client,mapper,gate,configuration);
     }
     private AiHttpClient client(ScriptedAiServer server) {
         var env=new MockEnvironment();env.setActiveProfiles("test");

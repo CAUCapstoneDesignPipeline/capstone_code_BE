@@ -37,6 +37,11 @@ final class AiReferenceValidator {
             case LINKS -> links(request,response);
             case EMBEDDINGS -> ids(request.path("items"),"itemId");
             case EXTERNAL_KNOWLEDGE -> external(request,response);
+            case ANALOGY_PARAGRAPHS -> AiAnalogyReferences.paragraphs(request,response);
+            case ANALOGY_HYPOTHESES -> AiAnalogyReferences.hypotheses(request,response);
+            case ANALOGY_RANKINGS -> AiAnalogyReferences.rankings(request,response);
+            case ANALOGY_MAPPINGS -> AiAnalogyReferences.mapping(request,response);
+            case ANALOGY_VERIFICATIONS -> AiAnalogyReferences.verification(request,response);
         }
         // 생성과 검증의 모델·프롬프트가 모두 같은 경우 독립 검증으로 승격하지 않는다.
         for(var generation:request.path("generationProvenance")) require(!generation.path("model").equals(response.path("meta").path("model"))

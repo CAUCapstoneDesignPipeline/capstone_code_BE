@@ -29,6 +29,9 @@ public class DeveloperAnalysisResetRepository {
         int results=db.write("delete from analysis_result where user_id=:user",p);
         int graphItems=db.write("delete from analysis_graph_item where user_id=:user",p);
         db.write("delete from analysis_fact where user_id=:user",p);
+        // 비슷한 개념 추천: 카드(analysis_analogy·item)는 결과, 실행 기록은 작업을 지우면 함께 지워진다. 단계 결과 보관은 작업과 무관해 따로 지운다.
+        // 문단 색인(note_paragraph_index·note_paragraph)은 노트에서 다시 만들 수 있어 남긴다.
+        db.write("delete from analogy_memo where user_id=:user",p);
         db.write("delete from analysis_stage where user_id=:user",p);
         db.write("delete from analysis_snapshot where user_id=:user",p);
         int jobs=db.write("delete from analysis_job where user_id=:user",p);

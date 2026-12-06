@@ -31,7 +31,11 @@ public class RecommendationRepository {
          where e.result_id=r.id and e.user_id=r.user_id and (r.kind<>'derivation' or e.claim_ref='premise') and %s
          order by s.original_note_id,e.start_offset,e.end_offset,e.id limit 1)
         """;
-    private static final String ELIGIBLE="r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
+    /**
+     * 추천 카드의 자격 조건. 비슷한 개념 추천(kind=analogy)은 근거를 따로 저장하고 이 저장소의 조회가 읽지 않으므로 종류로 뺀다.
+     * 이 조건이 있어 기능이 꺼졌을 때(또는 새 결론 카드만 줄 때) 비슷한 개념 결과와 그 답이 어느 조회에도 섞이지 않는다.
+     */
+    private static final String ELIGIBLE="r.kind<>'analogy' and r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
     /**
      * 결과 r이 인용한 근거 문장이 모두 지금 노트 본문에 글자 그대로 있는지. 근거 노트가 지워졌으면 false다.
      * 저장된 freshness와 달리 매번 지금 본문과 대조하므로, 지운 문장을 되돌리면 다시 true가 된다.
@@ -117,11 +121,11 @@ public class RecommendationRepository {
     }
     /**
      * 추천 id(주장 id, 또는 예전 응답의 지문 id)가 가리키는 주장의 대표 결과 id. 구성원이 없는 주장(답한 뒤 지문이 다른 문장으로 바뀜)은
-     * 그 주장의 가장 새 결과다. :id를 받는다.
+     * 그 주장의 가장 새 결과다. :id를 받는다. 두 갈래 모두 비슷한 개념 결과(kind=analogy)를 가리키지 않는다(그 카드는 AnalogyRecommendationRepository가 읽는다).
      */
     private static final String TARGET="""
         coalesce((select m.claim_id from members m where m.claim_id=:id or m.recommendation_id=:id limit 1),
-          (select x.claim_id from analysis_result x where x.user_id=:user and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
+          (select x.claim_id from analysis_result x where x.user_id=:user and x.kind<>'analogy' and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
         """;
     private static final String REPRESENTATIVE="coalesce((select m.id from members m where m.claim_id=("+TARGET+") order by m.intact desc,m.created_at desc,m.id desc limit 1),"
             +"(select y.id from analysis_result y where y.user_id=:user and y.claim_id=("+TARGET+") and "+ELIGIBLE.replace("r.","y.")+" order by y.created_at desc,y.id desc limit 1))";

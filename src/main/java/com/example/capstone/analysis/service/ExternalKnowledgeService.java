@@ -38,7 +38,10 @@ public class ExternalKnowledgeService {
         this.properties=properties;this.repository=repository;this.recommendations=recommendations;this.client=client;
         this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
     }
-    /** 분석 완료 트랜잭션 안에서 부른다. DB에만 쓰고 AI는 부르지 않는다. 그 노트의 추천 작업이 보일 카드(가장 새 결과)만 부른다. */
+    /**
+     * 분석 완료 트랜잭션 안에서 부른다. DB에만 쓰고 AI는 부르지 않는다. 그 노트의 추천 작업이 보일 카드(가장 새 결과)만 부른다.
+     * 상위 {@value RecommendationRepository#CARD_LIMIT}장은 새 결론 카드만으로 센다: openFor는 비슷한 개념 카드(kind=analogy)를 주지 않으므로 외부 지식 대기열에 들어가지 않고 자리도 차지하지 않는다.
+     */
     public void enqueue(UUID user,UUID job,UUID note) {
         if(!properties.enabled()) return;
         for(JsonNode card:recommendations.openFor(user,note,RecommendationRepository.CARD_LIMIT)) repository.enqueue(user,UUID.fromString(card.path("resultId").asString()));

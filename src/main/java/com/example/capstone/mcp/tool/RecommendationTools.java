@@ -16,6 +16,7 @@ import com.example.capstone.candidate.service.RecommendationService;
 /**
  * 추천 요청·조회 도구(설계안 2.3 9·10번, M6). 추천 작업은 분석 작업을 공개용으로 투영한 것이라 id가 같다.
  * 요청은 작업을 접수하고 바로 돌아오며, 결과는 get_recommendations로 확인한다.
+ * 비슷한 개념 추천(kind=analogy)은 출력 스키마가 모르는 모양이라 켜진 계정에도 주지 않고, outcome도 새 결론 카드만으로 정한다.
  */
 @Component
 @ConditionalOnBooleanProperty("capstone.mcp.enabled")
@@ -82,7 +83,7 @@ public class RecommendationTools {
                 .build();
         return support.tool(tool, call -> {
             UUID noteId = call.arguments().requiredUuid("noteId");
-            return new JobResult(recommendations.request(call.userId(), noteId));
+            return new JobResult(recommendations.requestConclusions(call.userId(), noteId));
         });
     }
 
@@ -114,10 +115,10 @@ public class RecommendationTools {
                 throw McpArguments.invalid(byJob ? "noteId" : "jobId", byJob ? "conflict" : "required");
             }
             if (byJob) {
-                return new JobResult(recommendations.get(call.userId(), args.requiredUuid("jobId")));
+                return new JobResult(recommendations.getConclusions(call.userId(), args.requiredUuid("jobId")));
             }
             AnalysisJobResponse latest = analysis.get(call.userId(), args.requiredUuid("noteId")).job();
-            return new JobResult(latest == null ? null : recommendations.get(call.userId(), latest.id()));
+            return new JobResult(latest == null ? null : recommendations.getConclusions(call.userId(), latest.id()));
         });
     }
 
