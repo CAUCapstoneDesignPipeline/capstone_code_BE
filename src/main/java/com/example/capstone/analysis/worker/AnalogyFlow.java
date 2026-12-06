@@ -196,19 +196,18 @@ public class AnalogyFlow {
             // 후보가 너무 많으면 순위 계산이 worker를 오래 붙잡는다. 가상 대응을 부르기 전에 흐름만 멈춘다.
             if(total>properties.candidates()) { stopped("INPUT_LIMIT");return; }
             Map<UUID,Hypothesis> hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
-            // 가상 대응이 failed인 문단은 이번 질의에서 뺀다.
-            List<Para> queried=own.stream().filter(query->hypotheses.containsKey(query.id())).toList();
-            List<List<AnalogyRanking.Scored>> tops=rank(queried,hypotheses,notes);
+            // 가상 대응이 failed인 문단도 질의다. 가상 대응 글이 없으므로 기준 순위만 쓴다(계약 4단계).
+            List<List<AnalogyRanking.Scored>> tops=rank(own,hypotheses,notes);
             Map<Position,Para> found=candidates(tops,notes);
             var ranked=new ArrayList<Ranked>();
-            for(int q=0;q<queried.size();q++) {
+            for(int q=0;q<own.size();q++) {
                 var top=new ArrayList<Para>();var similarity=new HashMap<UUID,Double>();
                 for(var scored:tops.get(q)) {
                     Para candidate=found.get(position(notes,scored.key()));
                     if(candidate==null) continue;      // 순위를 센 뒤 지워진 노트
                     top.add(candidate);similarity.put(candidate.id(),scored.similarity());
                 }
-                ranked.add(new Ranked(queried.get(q),top,rankingKey(queried.get(q),topicName,top),similarity));
+                ranked.add(new Ranked(own.get(q),top,rankingKey(own.get(q),topicName,top),similarity));
             }
             Map<UUID,Para> chosen=rankings(ranked,topicName);
             var picks=new ArrayList<Pick>();
@@ -253,7 +252,8 @@ public class AnalogyFlow {
          * 한쪽 상위에만 든 후보의 다른 쪽 순위를 세야 하면 한 번 더 읽는다. 읽는 사이마다 흐름 마감과 양보를 확인한다.
          */
         private List<List<AnalogyRanking.Scored>> rank(List<Para> queried,Map<UUID,Hypothesis> hypotheses,List<CandidateNote> notes) {
-            var top=new AnalogyRanking.TopK(queried.stream().map(Para::vector).toList(),queried.stream().map(q->hypotheses.get(q.id()).generated()).toList(),TOP);
+            var top=new AnalogyRanking.TopK(queried.stream().map(Para::vector).toList(),
+                    queried.stream().map(q->hypotheses.containsKey(q.id())?hypotheses.get(q.id()).generated():List.<float[]>of()).toList(),TOP);
             scan(notes,top::add);
             if(top.secondPass()) scan(notes,top::recount);
             return top.result();
@@ -294,7 +294,7 @@ public class AnalogyFlow {
                     .limit(OTHER_TOPICS).map(Map.Entry::getKey).sorted().toList();
         }
 
-        /** 질의 문단마다 가상 대응과 그 글의 임베딩. 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다. */
+        /** 질의 문단마다 가상 대응과 그 글의 임베딩. 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다(기준 순위만 쓴다). */
         private Map<UUID,Hypothesis> hypotheses(List<Para> own,String topicName,List<String> otherTopics) {
             Map<UUID,Hypothesis> out=new ConcurrentHashMap<>();var misses=new ArrayList<Para>();
             for(Para query:own) {

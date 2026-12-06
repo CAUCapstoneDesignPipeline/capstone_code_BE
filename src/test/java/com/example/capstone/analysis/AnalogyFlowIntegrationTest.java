@@ -382,6 +382,18 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,plain));
     }
 
+    @Test void aParagraphWhoseHypothesisFailedStillQueriesWithTheParagraphRankingOnly() throws Exception {
+        UUID a=pair("독점","상한");
+        server.analogy.hypothesesFailed=true;
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies","/analogy/mappings","/verifications/analogies"),
+                server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList(),"가상 대응 글이 없으니 임베딩 없이 기준 순위로 고르기를 부른다");
+        assertEquals(2,server.requests.stream().filter(r->r.has("queries")).mapToInt(r->r.path("queries").size()).sum());
+        assertEquals(2,published(job).size());
+        for(AnalogyCard card:published(job)) assertTrue(card.similarity()>0.9,"검색 유사도는 두 문단 임베딩의 코사인이다: "+card.similarity());
+        assertEquals(List.of("completed","2","2"),run(job,"status","queries","cards"));
+    }
+
     @Test void tooManyCandidateParagraphsStopTheFlowWithInputLimitBeforeAnyLlmCall() throws Exception {
         // 이 시험의 후보 문단 안전 상한은 40개다.
         note("B",topic("운영체제"),body("B>C",java.util.stream.IntStream.range(0,41).mapToObj(i->"항목"+i).toArray(String[]::new)));
