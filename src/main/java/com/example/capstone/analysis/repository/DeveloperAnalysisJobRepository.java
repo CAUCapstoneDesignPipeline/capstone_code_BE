@@ -92,12 +92,15 @@ public class DeveloperAnalysisJobRepository {
             """.formatted(RECOMMENDABLE), Map.of("job", job));
     }
 
-    /** 비슷한 개념 추천 흐름의 실행 기록. 흐름을 따져 본 작업에만 행이 있어 없으면 null이다. 토큰은 알 수 없으면 null이다. */
+    /**
+     * 비슷한 개념 추천 흐름의 실행 기록. 실행을 만든 작업에만 행이 있어 없으면 null이다. 토큰은 알 수 없으면 null이다.
+     * 대기(queued)·실행 중(running)이면 끝난 시각이 아직 없어 durationMs는 0이다(skipped와 같다. 계약 DeveloperAnalogyRun).
+     */
     public JsonNode analogy(UUID job) {
         return db.one("""
             select jsonb_build_object('status',a.status,'reason',a.reason,'queries',a.queries,'candidates',a.candidates,
              'attempts',a.attempts,'cards',a.cards,
-             'durationMs',case when a.status='skipped' then 0 else (extract(epoch from a.finished_at-a.started_at)*1000)::bigint end,
+             'durationMs',case when a.status in ('skipped','queued','running') then 0 else (extract(epoch from a.finished_at-a.started_at)*1000)::bigint end,
              'inputTokens',a.input_tokens,'outputTokens',a.output_tokens,
              'feedback',(select jsonb_build_object('understood',count(*) filter(where f.action='understood'),
                'known',count(*) filter(where f.action='known'),'confused',count(*) filter(where f.action='confused'))
