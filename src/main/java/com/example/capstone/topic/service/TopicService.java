@@ -60,9 +60,10 @@ public class TopicService {
         String name=TextValidation.title(rawName,"name","주제 이름",50);
         TermChange change=TermChange.ofNullable(termYear,term);
         checkTerm(change);
-        if(change.sent() && parentId!=null) throw termNotRoot();
         lock(userId);
+        // 학기 오류의 순서는 형식 → 범위 → 부모 주제 소유(404) → 최상위 여부다
         if(parentId!=null) owned(userId,parentId);
+        if(change.sent() && parentId!=null) throw termNotRoot();
         Topic topic=new Topic(userId,parentId,name,topics.maxOrder(userId,parentId)+1,clock.instant());
         checkName(userId,parentId,name,topic.getId());
         // 최상위 주제는 빈 칸 가운데 가장 작은 번호를 받는다 (MCP로 만든 주제도 이 경로를 탄다)
@@ -208,7 +209,7 @@ public class TopicService {
         for(int slot=1;slot<=COLOR_SLOTS;slot++) if(!used.containsKey(slot)) free.add(slot);
         return free;
     }
-    /** 수강 학기 입력 검사. 값의 형식만 보며 최상위인지는 호출한 쪽이 본다. 보내지 않았으면 통과한다. */
+    /** 수강 학기 입력 검사. 형식(invalid)을 모두 본 뒤 범위(out_of_range)를 보며, 최상위인지는 호출한 쪽이 본다. 보내지 않았으면 통과한다. */
     private static void checkTerm(TermChange change) {
         if(!change.sent()) return;
         String incomplete="수강 학기는 연도와 학기를 함께 보내세요.";
@@ -217,11 +218,11 @@ public class TopicService {
         if(change.year()==null && change.term()==null) return;
         if(change.year()==null) throw TextValidation.invalid("termYear","invalid",incomplete);
         if(change.term()==null) throw TextValidation.invalid("term","invalid",incomplete);
-        if(change.year()<TERM_YEAR_MIN || change.year()>TERM_YEAR_MAX) {
-            throw TextValidation.invalid("termYear","out_of_range","연도는 2000년부터 2100년 사이로 입력하세요.");
-        }
         if(!TERMS.contains(change.term())) {
             throw TextValidation.invalid("term","invalid","학기는 1학기, 여름, 2학기, 겨울 가운데 고르세요.");
+        }
+        if(change.year()<TERM_YEAR_MIN || change.year()>TERM_YEAR_MAX) {
+            throw TextValidation.invalid("termYear","out_of_range","연도는 2000년부터 2100년 사이로 입력하세요.");
         }
     }
     private static ApiException termNotRoot() { return TextValidation.invalid("termYear","not_root","수강 학기는 최상위 주제에만 적을 수 있습니다."); }

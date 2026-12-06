@@ -90,6 +90,32 @@ class TopicTermIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void termErrorsFollowTheContractOrderFormatRangeOwnershipRoot() throws Exception {
+        UUID mine=topic("내 부모");
+        UUID others=UUID.fromString(json(call("POST","/api/topics","{\"name\":\"남의 부모\"}",otherBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID missing=UUID.randomUUID();
+        // 만들 때: 남의 주제나 없는 주제를 parentId로 주고 학기를 보내면 not_root가 아니라 404다
+        for(UUID parent:new UUID[]{others,missing}) {
+            create("{\"name\":\"A\",\"parentId\":\""+parent+"\",\"termYear\":2026,\"term\":\"first\"}").andExpect(status().isNotFound());
+            // 형식과 범위는 소유보다 먼저다
+            rejected(create("{\"name\":\"A\",\"parentId\":\""+parent+"\",\"termYear\":2026}"),"term","invalid");
+            rejected(create("{\"name\":\"A\",\"parentId\":\""+parent+"\",\"termYear\":1999,\"term\":\"first\"}"),"termYear","out_of_range");
+        }
+        rejected(create("{\"name\":\"A\",\"parentId\":\""+mine+"\",\"termYear\":2026,\"term\":\"first\"}"),"termYear","not_root");
+        // 형식(허용 밖 학기 값)은 범위보다 먼저다
+        rejected(create("{\"name\":\"A\",\"termYear\":1999,\"term\":\"spring\"}"),"term","invalid");
+        // 고칠 때: 형식 → 범위 → 주제 소유 → 최상위 여부
+        UUID sub=child("하위",mine);
+        rejected(patch(sub,"{\"termYear\":1999,\"term\":\"spring\"}"),"term","invalid");
+        rejected(patch(sub,"{\"termYear\":1999,\"term\":\"first\"}"),"termYear","out_of_range");
+        rejected(patch(missing,"{\"termYear\":1999,\"term\":\"first\"}"),"termYear","out_of_range");
+        patch(missing,"{\"termYear\":2026,\"term\":\"first\"}").andExpect(status().isNotFound());
+        call("PATCH","/api/topics/"+sub,"{\"termYear\":2026,\"term\":\"first\"}",otherBearer).andExpect(status().isNotFound());
+        rejected(patch(sub,"{\"termYear\":2026,\"term\":\"first\"}"),"termYear","not_root");
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id in (?,?) and name='A'",Long.class,userId,otherId)).isZero();
+    }
+
+    @Test
     void patchSetsChangesAndClearsTerm() throws Exception {
         UUID a=topic("A");
         patch(a,"{\"termYear\":2025,\"term\":\"second\"}").andExpect(status().isOk())
