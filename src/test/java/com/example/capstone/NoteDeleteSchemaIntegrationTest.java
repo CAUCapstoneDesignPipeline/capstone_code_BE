@@ -48,7 +48,7 @@ class NoteDeleteSchemaIntegrationTest {
         assertThat(query("select count(*) from pg_constraint where conrelid='analysis_job'::regclass and contype='f' and confrelid='note'::regclass"))
                 .containsExactly("2");
 
-        migrate(null);
+        migrate("24");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("24");
         assertThat(query("select to_jsonb(j)::text from analysis_job j order by id")).isEqualTo(jobsBefore);

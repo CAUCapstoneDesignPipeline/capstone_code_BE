@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
+import com.example.capstone.global.exception.ResponseAbortedException;
 import com.example.capstone.note.service.NoteExportService;
 
 @RestController
@@ -52,12 +53,19 @@ public class NoteExportController {
             @RequestParam(required = false) String includeLinked, HttpServletResponse response) throws IOException {
         boolean linked = includeLinked(includeLinked);
         UUID userId = UUID.fromString(jwt.getSubject());
+        // 경로는 헤더를 쓰기 전에 정한다. 여기서 난 오류는 보통 오류 응답이다.
+        List<NoteExportService.Planned> plan = export.plan(userId, linked);
         response.setStatus(200);
         response.setContentType("application/zip");
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                 .filename("capstone-notes-" + DAY.format(LocalDate.now(clock.withZone(ZoneOffset.UTC))) + ".zip").build().toString());
         response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
-        export.writeZip(userId, linked, response.getOutputStream());
+        try {
+            export.writeZip(userId, plan, response.getOutputStream());
+        } catch (IOException | RuntimeException failure) {
+            // 쓰는 도중의 실패는 잘린 zip을 성공 응답으로 끝내지 않고 연결을 끊는다(GlobalExceptionHandler).
+            throw new ResponseAbortedException(failure);
+        }
     }
 
     private static boolean includeLinked(String value) {

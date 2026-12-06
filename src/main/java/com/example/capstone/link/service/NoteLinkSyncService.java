@@ -38,6 +38,8 @@ import com.example.capstone.user.repository.AppUserRepository;
  *       같으면 그대로 둔다(unchanged). 바뀌었는지는 해시로만 가리며 수정 시각은 저장만 한다.</li>
  *   <li>요청 하나는 한 트랜잭션이다. 형식 오류(400)와 한도 초과(413)는 그 요청의 파일을 하나도 반영하지 않는다.</li>
  *   <li>연결한 폴더 바로 아래의 하위 폴더는 최상위 주제, 더 깊은 폴더는 하위 주제, 바로 아래 파일은 미분류다. 이미 들어온 노트는 주제를 옮기지 않는다.</li>
+ *   <li>한 요청이 새로 만드는 주제 수(maxNewTopicsPerRequest)와 계정의 주제 수(maxTopics), 계정의 연결된 노트 수(maxAccountNotes)를 넘게 되면
+ *       413이고 그 요청은 반영하지 않는다. 경로의 폴더 단계 수는 형식 검사(maxFolderDepth)에서 묶는다.</li>
  *   <li>제목은 확장자를 뺀 파일 이름이며 만들 때 한 번 정한다. 같은 주제에 같은 제목이 있으면 " (1)"부터 빈 번호를 붙이고(99까지), 없으면 넘긴다.</li>
  *   <li>분석 작업은 만들지 않는다. 앱이 동기화를 끝낸 뒤 일괄 접수를 보낸다.</li>
  * </ul>
@@ -75,16 +77,17 @@ public class NoteLinkSyncService {
         users.lockById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED, "로그인이 필요합니다."));
         NoteLink link = links.syncing(userId, rawLinkId, rawSyncId);
         if (tooLarge) throw SyncFiles.tooMuch();
-        List<SyncFile> files = SyncFiles.parse(read(body), properties.filesPerRequest());
+        List<SyncFile> files = SyncFiles.parse(read(body), properties.filesPerRequest(), properties.folderDepth());
 
         Map<String, LinkedNoteRepository.LinkedFile> existing = new HashMap<>();
         for (var file : linkedNotes.files(userId, link.getId(), files.stream().map(SyncFile::path).toList())) {
             existing.put(file.getExternalPath(), file);
         }
         long noteCount = linkedNotes.countLinked(userId, link.getId());
+        long accountNotes = linkedNotes.countFolder(userId);
         int seq = link.getSyncSeq();
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        Map<String, UUID> topicCache = new HashMap<>();
+        RequestTopics topicCache = new RequestTopics(userId);
         List<Result> results = new ArrayList<>(files.size());
         boolean changed = false;
         for (SyncFile file : files) {
@@ -138,10 +141,15 @@ public class NoteLinkSyncService {
             if (noteCount + 1 > properties.notes()) {
                 throw new ApiException(ErrorCode.UPLOAD_LIMIT_EXCEEDED, "연결 하나에 넣을 수 있는 노트 수를 넘었습니다.");
             }
-            UUID topicId = topic(userId, file, topicCache, true);
+            // 연결을 끊고 남긴 노트도 센다. 끊고 다시 연결해 연결당 한도를 비켜 가며 노트를 쌓지 못하게 한다.
+            if (accountNotes + 1 > properties.accountNotes()) {
+                throw new ApiException(ErrorCode.UPLOAD_LIMIT_EXCEEDED, "연결한 폴더에서 넣을 수 있는 노트 수를 넘었습니다.");
+            }
+            UUID topicId = topicCache.find(file, true);
             Note note = Note.linked(userId, topicId, title, file.body(), link.getId(), file.path(), file.sha256(), file.modifiedAt(), seq, now);
             notes.saveAndFlush(note);
             noteCount++;
+            accountNotes++;
             results.add(new Result(file.path(), NoteLinkSyncFileResultsResponse.CREATED, note.getId(), null, tooLong));
             changed = true;
         }
@@ -151,9 +159,9 @@ public class NoteLinkSyncService {
     }
 
     /** 새 노트의 제목. 같은 주제에 같은 제목이 있으면 " (1)"부터 " (99)"까지 빈 가장 작은 번호를 붙이고, 자리가 없거나 200자를 넘으면 null. */
-    private String freeTitle(UUID userId, SyncFile file, Map<String, UUID> topicCache) {
+    private String freeTitle(UUID userId, SyncFile file, RequestTopics topicCache) {
         String base = file.title();
-        UUID topicId = topic(userId, file, topicCache, false);
+        UUID topicId = topicCache.find(file, false);
         // 아직 없는 주제에는 노트가 없으므로 그대로 쓴다.
         if (topicId == null && !file.folders().isEmpty()) return base;
         if (!notes.titleExists(userId, topicId, base, new UUID(0, 0))) return base;
@@ -165,21 +173,49 @@ public class NoteLinkSyncService {
         return null;
     }
 
-    /** 파일이 놓일 주제. 바로 아래 파일은 미분류(null)다. create가 false면 아직 없는 주제에서 null이다. */
-    private UUID topic(UUID userId, SyncFile file, Map<String, UUID> cache, boolean create) {
-        UUID parent = null;
-        StringBuilder key = new StringBuilder();
-        for (String folder : file.folders()) {
-            key.append('/').append(folder);
-            UUID known = cache.get(key.toString());
-            if (known == null) {
-                known = topics.childForSync(userId, parent, folder, create);
-                if (known == null) return null;
-                cache.put(key.toString(), known);
+    /**
+     * 한 요청 안에서 파일이 놓일 주제를 찾고 만든다. 찾은 주제는 폴더 경로로 기억한다.
+     * 새로 만드는 주제는 요청 한도(maxNewTopicsPerRequest)와 계정 한도(maxTopics)로 묶고, 넘으면 413이다(트랜잭션이 되돌려 요청 전체 미반영).
+     */
+    private final class RequestTopics {
+        private final UUID userId;
+        private final Map<String, UUID> known = new HashMap<>();
+        private int created;
+        private long total = -1;
+
+        RequestTopics(UUID userId) { this.userId = userId; }
+
+        /** 파일이 놓일 주제. 바로 아래 파일은 미분류(null)다. create가 false면 아직 없는 주제에서 null이다. */
+        UUID find(SyncFile file, boolean create) {
+            UUID parent = null;
+            StringBuilder key = new StringBuilder();
+            for (String folder : file.folders()) {
+                key.append('/').append(folder);
+                UUID topicId = known.get(key.toString());
+                if (topicId == null) {
+                    topicId = topics.childForSync(userId, parent, folder, false);
+                    if (topicId == null) {
+                        if (!create) return null;
+                        reserve();
+                        topicId = topics.childForSync(userId, parent, folder, true);
+                    }
+                    known.put(key.toString(), topicId);
+                }
+                parent = topicId;
             }
-            parent = known;
+            return parent;
         }
-        return parent;
+
+        private void reserve() {
+            if (++created > properties.newTopicsPerRequest()) {
+                throw new ApiException(ErrorCode.UPLOAD_LIMIT_EXCEEDED, "한 번에 만들 수 있는 주제 수를 넘었습니다. 파일을 나눠 보내세요.");
+            }
+            if (total < 0) total = topics.count(userId);
+            if (total + 1 > properties.topics()) {
+                throw new ApiException(ErrorCode.UPLOAD_LIMIT_EXCEEDED, "계정에 만들 수 있는 주제 수를 넘었습니다.");
+            }
+            total++;
+        }
     }
 
     private JsonNode read(byte[] body) {

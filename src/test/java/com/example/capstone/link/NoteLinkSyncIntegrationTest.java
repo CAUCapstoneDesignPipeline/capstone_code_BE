@@ -26,10 +26,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 폴더 연결과 동기화 세 단계(#216, docs #63). 지어낸 파일 목록만 쓴다.
- * 한도는 작게 잡았다: 요청당 파일 6개, 요청 200,000바이트, 연결당 노트 8개.
+ * 한도는 작게 잡았다: 요청당 파일 6개, 요청 200,000바이트, 연결당 노트 8개, 폴더 3단계, 요청당 새 주제 4개, 계정의 주제 6개, 계정의 연결된 노트 12개.
  */
 @SpringBootTest(properties = {"capstone.developer.emails=dev@example.com", "capstone.note-link.max-files-per-request=6",
-        "capstone.note-link.max-request-bytes=200000", "capstone.note-link.max-notes=8"})
+        "capstone.note-link.max-request-bytes=200000", "capstone.note-link.max-notes=8", "capstone.note-link.max-folder-depth=3",
+        "capstone.note-link.max-new-topics-per-request=4", "capstone.note-link.max-topics=6", "capstone.note-link.max-account-notes=12"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -357,12 +358,103 @@ class NoteLinkSyncIntegrationTest extends ApiIntegrationSupport {
                 .andExpect(status().isCreated())).path("id").asString());
     }
 
+    @Test
+    void 폴더가_한도보다_깊거나_보이지_않는_글자가_든_경로는_400이고_주제를_만들지_않는다() throws Exception {
+        UUID link = link("학교 노트");
+        UUID sync = start(link);
+        // 한 글자 폴더를 잇댄 경로 하나가 주제를 수백 개 만들지 못하게 폴더 단계 수를 묶는다.
+        // 보이지 않거나 표시를 바꾸는 글자는 JSON 이스케이프로 싣는다: C1 제어 문자, 줄·문단 구분자, 방향 덮어쓰기, 폭 없는 공백, 방향 격리, 짝 없는 서로게이트.
+        List<String> bad = List.of("a/b/c/d/깊음.md", "a/".repeat(500) + "x.md",
+                "c1\\u0085.md", "줄\\u2028구분.md", "문단\\u2029.md", "뒤집기\\u202Egpj.md", "폭없음\\u200B.md", "방향\\u2066.md", "짝없음\\ud800.md");
+        for (String path : bad) {
+            String request = body(List.of(file("정상.md", "a", "본문"), file("PATH", "b", "본문"))).replace("PATH", path);
+            call("POST", files(link, sync), request).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                    .andExpect(jsonPath("$.error.details.fields[0].field").value("files[1].path"));
+        }
+        call("POST", files(link, sync), body(List.of(file("a/b/c/d/깊음.md", "b", "본문"))))
+                .andExpect(jsonPath("$.error.details.fields[0].reason").value("too_deep"));
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=?", Integer.class, userId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isZero();
+
+        // 한도 안의 깊이와 이모지 조합(ZWJ)·일부 문자에 쓰는 ZWNJ는 받는다.
+        JsonNode ok = send(link, sync, List.of(file("a/b/c/세 단계.md", "c", "본문"), file("가족\u200D이모지.md", "d", "본문"),
+                file("이음\u200C.md", "e", "본문")));
+        assertThat(statuses(ok)).containsExactly("created", "created", "created");
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(3);
+    }
+
+    @Test
+    void 한_요청이나_계정이_만들_수_있는_주제_수를_넘으면_413이고_반영하지_않는다() throws Exception {
+        UUID link = link("학교 노트");
+        UUID sync = start(link);
+        // 새 주제 3개 + 2개 = 5개라 요청 한도(4개)를 넘는다. 먼저 만든 노트와 주제도 되돌린다.
+        call("POST", files(link, sync), body(List.of(file("p/q/r/첫째.md", "a", "x"), file("s/t/둘째.md", "b", "y"))))
+                .andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.error.code").value("UPLOAD_LIMIT_EXCEEDED"));
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=?", Integer.class, userId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isZero();
+
+        // 나눠 보내면 된다. 이미 있는 주제를 쓰는 파일은 새 주제로 세지 않는다.
+        assertThat(statuses(send(link, sync, List.of(file("p/q/r/첫째.md", "a", "x"), file("p/q/r/셋째.md", "c", "z"))))).containsExactly("created", "created");
+        assertThat(statuses(send(link, sync, List.of(file("s/t/둘째.md", "b", "y"))))).containsExactly("created");
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(5);
+
+        // 계정의 주제는 6개까지다. 하나는 더 만들 수 있고 그다음은 413이다.
+        assertThat(statuses(send(link, sync, List.of(file("u/넷째.md", "d", "w"))))).containsExactly("created");
+        call("POST", files(link, sync), body(List.of(file("p/q/r/다섯째.md", "e", "v"), file("w/여섯째.md", "f", "u"))))
+                .andExpect(status().isPayloadTooLarge());
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(6);
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=?", Integer.class, userId)).isEqualTo(4);
+        // 한도에 닿아도 있는 주제에는 넣을 수 있다.
+        assertThat(statuses(send(link, sync, List.of(file("p/q/r/다섯째.md", "e", "v"))))).containsExactly("created");
+        // 직접 만드는 주제는 이 한도를 보지 않는다(기존 동작 그대로).
+        topic("직접 만든 주제");
+    }
+
+    @Test
+    void 연결을_끊고_남긴_노트도_계정의_연결된_노트_수에_들어_끊고_다시_연결해도_한도를_넘지_못한다() throws Exception {
+        UUID first = link("처음 연결");
+        UUID sync = start(first);
+        List<Map<String, Object>> six = new ArrayList<>();
+        for (int i = 0; i < 6; i++) six.add(file("a" + i + ".md", "a" + i, "본문 " + i));
+        send(first, sync, six);
+        send(first, sync, List.of(file("a6.md", "a6", "x"), file("a7.md", "a7", "x")));
+        call("POST", finish(first, sync), null).andExpect(status().isOk());
+        call("DELETE", "/api/note-links/" + first + "?notes=keep", null).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=? and source='folder' and link_id is null", Integer.class, userId)).isEqualTo(8);
+
+        // 계정의 연결된 노트는 12개까지다. 끊고 남긴 8개를 세므로 새 연결에는 4개만 더 들어간다.
+        UUID second = link("다시 연결");
+        UUID again = start(second);
+        List<Map<String, Object>> five = new ArrayList<>();
+        for (int i = 0; i < 5; i++) five.add(file("b" + i + ".md", "b" + i, "본문 " + i));
+        call("POST", files(second, again), body(five)).andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.error.code").value("UPLOAD_LIMIT_EXCEEDED"));
+        assertThat(statuses(send(second, again, five.subList(0, 4)))).containsOnly("created");
+        call("POST", files(second, again), body(List.of(file("b4.md", "b4", "x")))).andExpect(status().isPayloadTooLarge());
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=? and source='folder'", Integer.class, userId)).isEqualTo(12);
+    }
+
+    @Test
+    void 연결_만들기는_플래그를_본_뒤_작은_한도까지만_본문을_읽는다() throws Exception {
+        String huge = "{\"kind\":\"folder\",\"name\":\"" + "가".repeat(30_000) + "\"}";
+        call("POST", "/api/note-links", huge).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.details.fields[0].field").value("body"))
+                .andExpect(jsonPath("$.error.details.fields[0].reason").value("too_large"));
+        assertThat(json(call("GET", "/api/note-links", null)).path("links")).isEmpty();
+        jdbc.update("update feature_flag set enabled=false, audience='developers' where key='folder_link'");
+        call("POST", "/api/note-links", huge).andExpect(status().isNotFound());
+    }
+
     private UUID start(UUID link) throws Exception {
         JsonNode sync = json(call("POST", "/api/note-links/" + link + "/syncs", null).andExpect(status().isCreated()));
         assertThat(sync.path("linkId").asString()).isEqualTo(link.toString());
         assertThat(sync.path("limits").path("maxFilesPerRequest").asInt()).isEqualTo(6);
         assertThat(sync.path("limits").path("maxBodyChars").asInt()).isEqualTo(1_000_000);
         assertThat(sync.path("limits").path("maxAnalyzableChars").asInt()).isEqualTo(50_000);
+        assertThat(sync.path("limits").path("maxFolderDepth").asInt()).isEqualTo(3);
+        assertThat(sync.path("limits").path("maxNewTopicsPerRequest").asInt()).isEqualTo(4);
+        assertThat(sync.path("limits").path("maxTopics").asInt()).isEqualTo(6);
         return UUID.fromString(sync.path("id").asString());
     }
 

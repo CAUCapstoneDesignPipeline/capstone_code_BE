@@ -100,6 +100,9 @@ public class TopicService {
         for(Topic child:topics.children(userId,parentId)) if(child.getName().equals(name)) return child.getId();
         return create?create(userId,name,parentId).id():null;
     }
+    /** 계정의 주제 수(모든 깊이). 폴더 동기화가 새 주제를 만들기 전에 계정 한도를 본다. */
+    @Transactional(readOnly=true)
+    public long count(UUID userId) { return topics.countByUserId(userId); }
     /** 예시 노트를 지운 뒤 넣기가 만든 주제 가운데 노트와 하위 주제가 모두 없는 것만 지운다. 사용자가 다른 노트를 넣어 둔 주제는 남긴다. */
     @Transactional
     public void removeEmptyExampleTopics(UUID userId) {

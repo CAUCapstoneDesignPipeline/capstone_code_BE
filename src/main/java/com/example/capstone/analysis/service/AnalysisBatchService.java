@@ -14,6 +14,7 @@ import com.example.capstone.analysis.repository.AnalysisProgressRepository;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.feature.service.FeatureFlagService;
+import com.example.capstone.global.request.LimitedBody;
 import com.example.capstone.global.validation.TextValidation;
 import com.example.capstone.note.repository.NoteRepository;
 
@@ -36,10 +37,16 @@ public class AnalysisBatchService {
         this.work=work;this.activation=activation;this.progress=progress;this.features=features;this.notes=notes;this.mapper=mapper;
     }
 
-    /** 트랜잭션은 AnalysisWorkService가 연다(단건 요청과 같이 AI 꺼짐 확인을 트랜잭션 밖에서 마무리한다). */
-    public AnalysisBatchResponse request(UUID user,byte[] body) {
+    /** 본문을 읽기 전의 플래그 확인. 두 플래그가 모두 꺼진 계정은 본문을 읽지 않고 404다. */
+    public void checkEnabled(UUID user) {
         if(!features.connectionsHomeEnabled(user) && !features.folderLinkEnabled(user)) throw new ApiException(ErrorCode.NOT_FOUND,"사용할 수 없는 기능입니다.");
-        List<UUID> ids=noteIds(body);
+    }
+
+    /** 트랜잭션은 AnalysisWorkService가 연다(단건 요청과 같이 AI 꺼짐 확인을 트랜잭션 밖에서 마무리한다). 본문은 한도까지만 읽은 것이다. */
+    public AnalysisBatchResponse request(UUID user,LimitedBody body) {
+        checkEnabled(user);
+        if(body.tooLarge()) throw TextValidation.invalid("body","too_large","요청이 너무 큽니다.");
+        List<UUID> ids=noteIds(body.bytes());
         if(ids!=null && notes.countByUserIdAndIdIn(user,ids)!=ids.size()) throw new ApiException(ErrorCode.NOT_FOUND,"삭제된 노트입니다");
         activation.requireAvailable();
         int accepted;

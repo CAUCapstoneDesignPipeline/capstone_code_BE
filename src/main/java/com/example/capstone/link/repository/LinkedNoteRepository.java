@@ -30,6 +30,10 @@ public interface LinkedNoteRepository extends Repository<Note, UUID> {
     @Query("select count(n) from Note n where n.userId = :userId and n.linkId = :linkId")
     long countLinked(UUID userId, UUID linkId);
 
+    /** 계정의 연결된 노트 수. 연결을 끊고 남긴 노트(link_id가 빈 노트)도 센다. */
+    @Query("select count(n) from Note n where n.userId = :userId and n.source = 'folder'")
+    long countFolder(UUID userId);
+
     /** 연결마다 [linkId, 노트 수, 사라짐 표시 수]. */
     @Query("""
             select n.linkId, count(n), sum(case when n.externalMissing = true then 1 else 0 end) from Note n

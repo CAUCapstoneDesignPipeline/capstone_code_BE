@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
@@ -51,6 +52,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         // Keep MVC status and protocol headers (for example Allow on 405), but use our JSON contract.
         ErrorResponse response = body instanceof ErrorResponse error ? error : frameworkError(status);
         return super.createResponseEntity(response, headers, status, request);
+    }
+
+    /**
+     * 흘려 보내던 응답의 실패. 이미 보낸 응답(200과 헤더, 본문 일부) 뒤에 오류 JSON을 붙이지 않는다. 다시 던지면 MVC가 처리를 넘기고
+     * 서블릿 컨테이너가 연결을 바로 닫아 받는 쪽이 잘린 파일을 성공한 전송으로 오해하지 않는다. 아직 보내지 않았으면 헤더를 지우고 보통의 500이다.
+     */
+    @ExceptionHandler(ResponseAbortedException.class)
+    public ResponseEntity<ErrorResponse> handleResponseAborted(ResponseAbortedException exception, HttpServletResponse response) {
+        log.error("Streaming response aborted: {}", exception.getCause() == null ? "unknown" : exception.getCause().getClass().getName());
+        if (response.isCommitted()) throw exception;
+        response.reset();
+        return ResponseEntity.internalServerError()
+                .body(ErrorResponse.of(ErrorCode.INTERNAL, INTERNAL_ERROR, Map.of()));
     }
 
     @ExceptionHandler(Exception.class)

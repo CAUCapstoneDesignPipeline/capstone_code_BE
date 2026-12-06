@@ -21,7 +21,8 @@ import com.example.capstone.global.validation.TextValidation;
  * 동기화 파일 보내기 요청의 읽기와 경로 규칙(#216). 서버는 경로를 파일 시스템 경로로 쓰지 않고 이름으로만 저장·비교한다.
  * <ul>
  *   <li>형식 검사(400, 요청 전체 미반영): NFC로 맞춘 뒤 '/'로 시작·끝, 빈 조각, '.'·'..' 조각, 역슬래시, 제어 문자, 1,024자 초과, 255자 초과 조각,
- *       한 요청 안의 같은 경로.</li>
+ *       폴더 단계가 한도(maxFolderDepth)를 넘는 경로, 한 요청 안의 같은 경로. 제어 문자에는 C0·C1 제어 문자, 줄·문단 구분자, 짝 없는 서로게이트,
+ *       형식 문자(방향 덮어쓰기, 폭 없는 공백 등)가 든다. 형식 문자 가운데 이모지 조합과 일부 문자에 쓰는 ZWNJ(U+200C)·ZWJ(U+200D)만 받는다.</li>
  *   <li>파일만 넘기는 조건({@link #skipReason}): 점으로 시작하는 조각(hidden), 받는 확장자가 아님(unsupported_type),
  *       폴더 이름이 주제 이름 규칙(1~50자)에, 확장자를 뺀 파일 이름이 노트 제목 규칙(1~200자)에 맞지 않음(invalid_name).
  *       본문을 글로 저장할 수 없음({@link #storable}이 false, unsupported_type).</li>
@@ -62,7 +63,7 @@ public final class SyncFiles {
      * 요청 본문을 읽는다. JSON 형식이 틀리면 400이고, 파일 수가 maxFiles를 넘으면 413(형식 검사보다 먼저)이다.
      * 400의 field는 files[순번].path처럼 그 파일의 필드를 가리킨다.
      */
-    public static List<SyncFile> parse(JsonNode root, int maxFiles) {
+    public static List<SyncFile> parse(JsonNode root, int maxFiles, int maxFolderDepth) {
         if (root == null || !root.isObject()) throw TextValidation.invalid("files", "invalid", "파일 목록을 보내세요.");
         for (String name : root.propertyNames()) {
             if (!"files".equals(name)) throw TextValidation.invalid(name, "unknown", "알 수 없는 필드가 있습니다.");
@@ -82,7 +83,7 @@ public final class SyncFiles {
             JsonNode rawPath = file.get("path");
             if (rawPath == null || !rawPath.isString()) throw invalidPath(at, "invalid");
             String path = Normalizer.normalize(rawPath.asString(), Normalizer.Form.NFC);
-            String problem = pathProblem(path);
+            String problem = pathProblem(path, maxFolderDepth);
             if (problem != null) throw invalidPath(at, problem);
             if (!seen.add(path)) throw invalidPath(at, "duplicate");
             Instant modifiedAt = instant(file.get("modifiedAt"), at + ".modifiedAt");
@@ -98,22 +99,29 @@ public final class SyncFiles {
         return out;
     }
 
-    /** NFC로 맞춘 경로의 형식 오류 이유. 맞으면 null. */
-    static String pathProblem(String path) {
+    /** NFC로 맞춘 경로의 형식 오류 이유. 맞으면 null. maxFolderDepth는 파일 이름 앞 폴더 조각 수의 상한이다. */
+    static String pathProblem(String path, int maxFolderDepth) {
         if (path.isEmpty()) return "empty";
         if (path.codePointCount(0, path.length()) > MAX_PATH_CHARS) return "too_long";
         if (path.startsWith("/") || path.endsWith("/")) return "absolute";
         if (path.indexOf('\\') >= 0) return "backslash";
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
-            if (c <= 0x1F || c == 0x7F) return "control_character";
-        }
-        for (String segment : path.split("/", -1)) {
+        if (path.codePoints().anyMatch(SyncFiles::forbidden)) return "control_character";
+        String[] segments = path.split("/", -1);
+        for (String segment : segments) {
             if (segment.isEmpty()) return "empty_segment";
             if (segment.equals(".") || segment.equals("..")) return "dot_segment";
             if (segment.codePointCount(0, segment.length()) > MAX_SEGMENT_CHARS) return "segment_too_long";
         }
+        if (segments.length - 1 > maxFolderDepth) return "too_deep";
         return null;
+    }
+
+    /** 경로에 쓸 수 없는 글자. 서버는 경로를 노트 제목·주제 이름·내보내기 이름으로 보이므로 보이지 않거나 표시를 바꾸는 글자를 막는다. */
+    static boolean forbidden(int codePoint) {
+        if (Character.isISOControl(codePoint)) return true;
+        int type = Character.getType(codePoint);
+        if (type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR || type == Character.SURROGATE) return true;
+        return type == Character.FORMAT && codePoint != 0x200C && codePoint != 0x200D;
     }
 
     /** 노트로 받지 않고 넘길 이유(skipped). 받을 수 있으면 null. 본문 크기와 제목 충돌은 여기서 보지 않는다. */

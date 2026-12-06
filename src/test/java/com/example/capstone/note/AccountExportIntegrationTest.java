@@ -231,6 +231,23 @@ class AccountExportIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 주제가_아주_깊어도_항목_이름이_한도_안이고_노트가_빠지지_않는다() throws Exception {
+        // 4바이트 글자 50자(200바이트) 주제를 400단계 잇대면 경로만 80,000바이트로 zip 항목 이름 한도(65,535바이트)를 넘는다.
+        String name = "\uD835\uDD38".repeat(50);
+        UUID parent = topic(name);
+        for (int depth = 1; depth < 400; depth++) parent = subTopic(name, parent);
+        note("가장 깊은 노트", parent, "깊은 본문");
+        note("맨 위 노트", null, "위 본문");
+        Map<String, String> entries = unzip(export("", bearer));
+        assertThat(entries).hasSize(2);
+        assertThat(entries).containsEntry("맨 위 노트.md", "위 본문");
+        String deep = entries.keySet().stream().filter(path -> path.endsWith("가장 깊은 노트.md")).findFirst().orElseThrow();
+        assertThat(entries.get(deep)).isEqualTo("깊은 본문");
+        assertThat(deep.getBytes(StandardCharsets.UTF_8).length).isLessThan(4_000);
+        assertThat(deep).startsWith(name + "/" + name + "/");
+    }
+
+    @Test
     void 항목_수정_시각은_노트의_수정_시각이다() throws Exception {
         UUID id = note("노트", null, "본문");
         Instant updated = Instant.parse("2026-03-04T05:06:07Z");

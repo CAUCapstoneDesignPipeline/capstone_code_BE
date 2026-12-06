@@ -28,7 +28,8 @@ public class AnalysisWorkService {
     private final com.example.capstone.analysis.repository.AnalysisResultRepository results;
     private final ExternalKnowledgeService externalKnowledge;
     private final com.example.capstone.analysis.repository.AnalogyResultRepository analogies;
-    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyResultRepository analogies) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogies=analogies; }
+    private final com.example.capstone.analysis.config.AnalysisBatchProperties batch;
+    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyResultRepository analogies,com.example.capstone.analysis.config.AnalysisBatchProperties batch) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogies=analogies;this.batch=batch; }
     @Transactional
     public JsonNode submit(UUID user,UUID note) { return submit(user,note,null); }
     @Transactional
@@ -60,6 +61,7 @@ public class AnalysisWorkService {
      * 일괄 접수(docs #63 "일괄 분석 접수와 분석 순서"). 대상 노트마다 batch 작업을 만들고 만든 수를 준다. 노트는 호출자가 소유를 확인했다.
      * notes가 null이면 이 사용자의 노트 전부를 본다. 넘어가는 노트(빈 본문, 50,000자 초과, 이미 분석됨, 이미 대기·진행)는 오류가 아니다.
      * 비교할 노트 묶음과 실행 기한은 선점할 때 정하고, 접수 뒤 {@link #BATCH_QUEUE_LIMIT} 안에 시작하지 못하면 시간 초과로 끝난다.
+     * 이 계정의 기다리는 일괄 작업은 maxWaiting개까지다. 자리가 모자라면 최근에 고친 노트부터 접수하고 나머지는 넘긴다.
      */
     @Transactional
     public int submitBatch(UUID user,List<UUID> notes,String policyDigest) {
@@ -71,7 +73,7 @@ public class AnalysisWorkService {
         repository.retireUnresumableAll(user);
         repository.lockRuntime();
         if(!gate.stillAllowed())throw new ApiException(ErrorCode.AI_UNAVAILABLE,"AI 분석은 아직 사용할 수 없습니다.",java.util.Map.of("reason","MISCONFIGURED"));
-        return repository.createBatch(user,notes,Instant.now().plus(BATCH_QUEUE_LIMIT),extractor);
+        return repository.createBatch(user,notes,Instant.now().plus(BATCH_QUEUE_LIMIT),extractor,batch.waiting());
     }
     private JsonNode enqueue(UUID user,UUID note,String extractor,boolean explicit) {
         repository.retireUnresumable(user,note);

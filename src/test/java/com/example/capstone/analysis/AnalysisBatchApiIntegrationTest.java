@@ -61,4 +61,20 @@ class AnalysisBatchApiIntegrationTest extends ApiIntegrationSupport {
         }
         assertThat(jdbc.queryForObject("select count(*) from analysis_job", Integer.class)).isZero();
     }
+
+    @Test
+    void 본문은_플래그를_본_뒤_작은_한도까지만_읽고_넘으면_400이다() throws Exception {
+        StringBuilder ids = new StringBuilder("{\"noteIds\":[");
+        for (int i = 0; i < 2_000; i++) ids.append(i == 0 ? "" : ",").append('"').append(UUID.randomUUID()).append('"');
+        String huge = ids.append("]}").toString();
+        assertThat(huge.length()).isGreaterThan(65_536);
+        // 꺼진 계정은 본문을 읽지 않고 404다.
+        call("POST", "/api/analysis/batch", huge).andExpect(status().isNotFound());
+        jdbc.update("update feature_flag set enabled=true, audience='all' where key='folder_link'");
+        call("POST", "/api/analysis/batch", huge).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.error.details.fields[0].field").value("body"))
+                .andExpect(jsonPath("$.error.details.fields[0].reason").value("too_large"));
+        assertThat(jdbc.queryForObject("select count(*) from analysis_job", Integer.class)).isZero();
+    }
 }

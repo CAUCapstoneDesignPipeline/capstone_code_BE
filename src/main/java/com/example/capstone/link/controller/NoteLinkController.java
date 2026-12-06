@@ -1,7 +1,6 @@
 package com.example.capstone.link.controller;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.UUID;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -15,8 +14,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import com.example.capstone.global.request.LimitedBody;
 import com.example.capstone.link.config.NoteLinkProperties;
 import com.example.capstone.link.dto.response.NoteLinkListResponse;
 import com.example.capstone.link.dto.response.NoteLinkResponse;
@@ -26,7 +25,7 @@ import com.example.capstone.link.service.NoteLinkService;
 import com.example.capstone.link.service.NoteLinkSyncService;
 
 /**
- * 폴더 연결(#216, docs #63). 본문은 플래그를 확인한 뒤에 읽어야 하므로(꺼진 계정은 본문이 틀려도 404) 바이트로 받아 서비스가 해석한다.
+ * 폴더 연결(#216, docs #63). 본문은 플래그를 확인한 뒤에 읽어야 하므로(꺼진 계정은 본문이 틀려도 404) 확인을 마친 뒤 한도까지만 바이트로 읽어 서비스가 해석한다.
  */
 @RestController
 @Tag(name = "연결")
@@ -50,8 +49,11 @@ public class NoteLinkController {
             description = "폴더 연결 하나를 만듭니다. 노트는 이어서 동기화로 넣습니다. 계정당 10개를 넘으면 409 NOTE_LINK_LIMIT_EXCEEDED입니다. "
                     + "기능 플래그 folder_link가 이 계정에 꺼져 있으면 본문이 틀려도 404입니다.")
     @PostMapping("/api/note-links")
-    public ResponseEntity<NoteLinkResponse> create(@AuthenticationPrincipal Jwt jwt, @RequestBody(required = false) byte[] body) {
-        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(links.create(user(jwt), body));
+    public ResponseEntity<NoteLinkResponse> create(@AuthenticationPrincipal Jwt jwt, HttpServletRequest request) throws IOException {
+        UUID user = user(jwt);
+        links.checkEnabled(user);
+        LimitedBody body = LimitedBody.read(request, LimitedBody.SMALL_JSON_BYTES);
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(links.create(user, body));
     }
 
     @Operation(summary = "동기화 시작",
@@ -69,20 +71,11 @@ public class NoteLinkController {
     @PostMapping("/api/note-links/{linkId}/syncs/{syncId}/files")
     public ResponseEntity<NoteLinkSyncFileResultsResponse> files(@AuthenticationPrincipal Jwt jwt, @PathVariable String linkId,
             @PathVariable String syncId, HttpServletRequest request) throws IOException {
-        int limit = properties.requestBytes();
-        byte[] body;
-        boolean tooLarge;
-        if (request.getContentLengthLong() > limit) {
-            body = new byte[0];
-            tooLarge = true;
-        } else {
-            // 한도보다 1바이트 더 읽어 넘는지만 본다. 넘으면 나머지는 읽지 않는다.
-            try (InputStream in = request.getInputStream()) {
-                body = in.readNBytes(limit + 1);
-            }
-            tooLarge = body.length > limit;
-        }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(syncs.send(user(jwt), linkId, syncId, body, tooLarge));
+        UUID user = user(jwt);
+        // 플래그·연결 소유·동기화 id를 먼저 보고 본문을 읽는다. 본문을 받는 동안에는 잠금과 DB 연결을 잡지 않는다.
+        links.checkSyncing(user, linkId, syncId);
+        LimitedBody body = LimitedBody.read(request, properties.requestBytes());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(syncs.send(user, linkId, syncId, body.bytes(), body.tooLarge()));
     }
 
     @Operation(summary = "동기화 끝내기",

@@ -36,10 +36,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 일괄 접수가 만든 작업(batch)의 순서·마감·비교 묶음과, 노트 하나를 요청한 작업(single)의 순서·마감이 그대로인지(#216, docs #63).
- * 방식은 E1 실험 패치를 옮긴 것이다.
+ * 방식은 E1 실험 패치를 옮긴 것이다. 계정의 기다리는 일괄 작업은 5개로 작게 잡았다.
  */
 @SpringBootTest(properties = {"capstone.ai.enabled=true", "capstone.ai.pipeline.synthetic-stub=true", "capstone.ai.execution.worker-enabled=false",
-        "capstone.ai.execution.poll-ms=3600000"})
+        "capstone.ai.execution.poll-ms=3600000", "capstone.ai.batch.max-waiting=5"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -220,6 +220,75 @@ class AnalysisBatchQueueIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1, work.submitBatch(userId, List.of(fresh), null));
         assertNotNull(activeJob(fresh));
         assertFalse(jdbc.queryForObject("select analysis_rerequested from note where id=?", Boolean.class, fresh));
+    }
+
+    @Test void 계정의_기다리는_일괄_작업은_한도까지만_만들고_최근에_고친_노트부터_접수한다() throws Exception {
+        List<UUID> notes = new ArrayList<>();
+        for (int i = 0; i < 7; i++) notes.add(note("n" + i, null, "내용 " + i));
+        // noteIds를 생략하면 분석되지 않은 노트 전부가 대상이지만 기다리는 일괄 작업은 5개까지다.
+        assertEquals(5, work.submitBatch(userId, null, null));
+        assertNull(activeJob(notes.get(0)));
+        assertNull(activeJob(notes.get(1)));
+        for (UUID note : notes.subList(2, 7)) assertEquals("batch", queueClass(job(note)));
+        // 자리가 없으면 다시 보내도 0이다. 오류가 아니다.
+        assertEquals(0, work.submitBatch(userId, null, null));
+        assertEquals(0, work.submitBatch(userId, List.of(notes.get(0)), null));
+        // 하나가 끝나 자리가 나면 그만큼 더 받는다.
+        work.complete(work.claim(), EMPTY);
+        assertEquals(1, work.submitBatch(userId, null, null));
+        assertEquals(5, jdbc.queryForObject("select count(*) from analysis_job where user_id=? and queue_class='batch' and lifecycle_state in ('queued','running')", Integer.class, userId));
+        // 노트 하나를 요청하는 단건은 이 한도를 보지 않는다.
+        assertNotNull(work.submit(userId, notes.get(0)));
+        // 다른 계정의 자리는 따로 센다.
+        assertEquals(1, work.submitBatch(otherId, List.of(foreignNote("남의 노트")), null));
+    }
+
+    @Test void 일괄_작업은_계정마다_차례를_돌려_먼저_많이_접수한_계정이_다른_계정을_밀어내지_않는다() throws Exception {
+        List<UUID> mine = new ArrayList<>();
+        // 노트를 주제 하나에 하나씩 두어 순서 기준에서 늘 앞서게 한다.
+        for (int i = 0; i < 4; i++) mine.add(note("m" + i, topic("과목 " + i), "내용 " + i));
+        assertEquals(4, work.submitBatch(userId, mine, null));
+        List<UUID> theirs = List.of(foreignNote("o0"), foreignNote("o1"));
+        assertEquals(2, work.submitBatch(otherId, theirs, null));
+        List<UUID> owners = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            Work claimed = work.claim();
+            owners.add(claimed.userId());
+            work.complete(claimed, EMPTY);
+        }
+        // 먼저 기다린 계정부터, 그다음은 마지막으로 일괄 작업을 시작한 때가 오래된 계정 차례다.
+        assertEquals(List.of(userId, otherId, userId, otherId, userId, userId), owners);
+    }
+
+    @Test void 대기열과_노트가_많아도_일괄_작업_선점은_대기_작업마다_노트_전체를_다시_세지_않는다() throws Exception {
+        // 계정 하나에 노트 3,000개(반은 분석됨)와 기다리는 일괄 작업 1,500개를 직접 넣는다(접수 한도를 넘는 양을 흉내 낸다).
+        jdbc.update("""
+                insert into note(id,user_id,topic_id,title,body,version,input_revision,created_at,updated_at)
+                select gen_random_uuid(),?,null,'대량 '||g,'본문 '||g,0,0,now(),now()-g*interval '1 second' from generate_series(1,3000) g""", userId);
+        jdbc.update("""
+                insert into analysis_job(id,user_id,note_id,note_version,status,extractor,lifecycle_state,input_revision,finished_at,queue_class)
+                select gen_random_uuid(),user_id,id,0,'succeeded','fixture','succeeded',0,now(),'batch' from note
+                where user_id=? and title like '대량 %' and substring(title from 4)::int % 2 = 0""", userId);
+        jdbc.update("""
+                insert into analysis_job(id,user_id,note_id,note_version,status,extractor,lifecycle_state,input_revision,deadline,contract_revision,runtime_epoch,queue_class)
+                select gen_random_uuid(),user_id,id,0,'pending','ai-integration-2026-10-30-adopted.1','queued',0,now()+interval '1 day',
+                 'ai-integration-2026-10-30-adopted.1',(select epoch from analysis_runtime_fence where singleton),'batch' from note
+                where user_id=? and title like '대량 %' and substring(title from 4)::int % 2 = 1""", userId);
+        jdbc.execute("analyze");
+        long started = System.nanoTime();
+        Work claimed = work.claim();
+        long millis = (System.nanoTime() - started) / 1_000_000;
+        assertNotNull(claimed);
+        assertEquals(userId, claimed.userId());
+        // 대기 작업마다 노트 전체를 세면 대기 수 x 노트 수로 늘어 이 상한을 크게 넘는다. 넉넉한 상한으로 곱으로 늘지 않음만 본다.
+        assertTrue(millis < 2_000, "batch claim took " + millis + "ms");
+        // 모든 노트가 미분류라 순서 기준 1~3은 같고, 가장 최근에 고친 대기 노트(대량 1)를 먼저 고른다.
+        assertEquals("대량 1", jdbc.queryForObject("select title from note where id=?", String.class, claimed.noteId()));
+    }
+
+    private UUID foreignNote(String title) throws Exception {
+        return UUID.fromString(json(call("POST", "/api/notes", mapper.writeValueAsString(Map.of("title", title, "body", "본문 " + title)), otherBearer)
+                .andExpect(status().isCreated())).path("id").asString());
     }
 
     private void put(UUID note, String body, int version) throws Exception {

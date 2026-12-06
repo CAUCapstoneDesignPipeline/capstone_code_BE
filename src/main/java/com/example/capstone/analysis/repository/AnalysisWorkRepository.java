@@ -83,17 +83,21 @@ public class AnalysisWorkRepository {
      * 일괄 접수. 대상 노트마다 batch 작업을 바로 만들고 만든 수를 준다. 비교할 노트 묶음은 만들지 않는다(선점할 때 {@link #documentsAtStart}).
      * 넘어가는 노트: 본문이 비었거나(공백뿐 포함) 50,000자를 넘음, 지금 version이 이미 분석됨, 이미 대기·진행 중. ids가 null이면 이 사용자의 노트 전부를 본다.
      * deadline은 기다림의 상한이고 처음 선점할 때 실행 기한으로 다시 정한다.
+     * 이 사용자의 기다리는(대기·진행) batch 작업은 maxWaiting개까지다. 자리가 모자라면 최근에 고친 노트(연결된 노트는 바깥 파일의 수정 시각)부터 만든다.
+     * 호출자가 사용자 행을 잠가 같은 사용자의 접수가 겹치지 않는다.
      */
-    public int createBatch(UUID user,List<UUID> ids,Instant deadline,String extractor) {
+    public int createBatch(UUID user,List<UUID> ids,Instant deadline,String extractor,int maxWaiting) {
         var p=new LinkedHashMap<String,Object>();
         p.put("user",user);p.put("all",ids==null);p.put("ids",ids==null||ids.isEmpty()?List.of(new UUID(0,0)):ids);
-        p.put("deadline",deadline);p.put("extractor",extractor);
+        p.put("deadline",deadline);p.put("extractor",extractor);p.put("max",maxWaiting);
         return db.write("""
           with picked as (select n.id,n.version,n.input_revision from note n
             where n.user_id=:user and (:all=true or n.id in (:ids))
              and n.body !~ '^\\s*$' and char_length(n.body)<=50000
              and not exists(select 1 from analysis_job j where j.note_id=n.id and j.note_version=n.version and j.lifecycle_state='succeeded')
-             and not exists(select 1 from analysis_job j where j.note_id=n.id and j.status in ('pending','running'))),
+             and not exists(select 1 from analysis_job j where j.note_id=n.id and j.status in ('pending','running'))
+            order by coalesce(n.external_modified_at,n.updated_at) desc,n.id
+            limit greatest(0,:max-(select count(*) from analysis_job w where w.user_id=:user and w.queue_class='batch' and w.lifecycle_state in ('queued','running')))),
            created as (insert into analysis_job(id,user_id,note_id,note_version,status,extractor,lifecycle_state,input_revision,deadline,contract_revision,runtime_epoch,queue_class)
             select gen_random_uuid(),:user,p.id,p.version,'pending',:extractor,'queued',p.input_revision,:deadline,'ai-integration-2026-10-30-adopted.1',
              (select epoch from analysis_runtime_fence where singleton),'batch' from picked p returning note_id)
@@ -183,21 +187,34 @@ public class AnalysisWorkRepository {
         return single!=null?single:claimBatch(token,runSeconds);
     }
     /**
-     * batch 작업 하나를 선점한다. 하나를 시작할 때마다 다시 따진다: (1) 다른 주제에 분석된 노트가 있는 노트 (2) 같은 주제에 분석된 노트가 적은 노트
-     * (3) 마지막 분석이 오래전에 끝난 주제의 노트(분석된 적 없는 주제가 가장 앞) (4) 최근에 고친 노트(연결된 노트는 바깥 파일의 수정 시각).
-     * 미분류 노트끼리는 같은 주제로 본다. 처음 선점할 때 기한을 그때부터 runSeconds로 다시 정해 기다린 시간이 기한에 들어가지 않는다.
+     * batch 작업 하나를 선점한다. 계정마다 차례를 돌린다: 대기 중인 batch가 있는 계정 가운데 마지막으로 batch를 시작한 때가 가장 오래된 계정
+     * (시작한 적 없는 계정이 가장 앞, 같으면 먼저 기다린 계정)을 고르고, 그 계정의 작업 가운데서 하나를 시작할 때마다 다시 따진다:
+     * (1) 다른 주제에 분석된 노트가 있는 노트 (2) 같은 주제에 분석된 노트가 적은 노트 (3) 마지막 분석이 오래전에 끝난 주제의 노트(분석된 적 없는 주제가 가장 앞)
+     * (4) 최근에 고친 노트(연결된 노트는 바깥 파일의 수정 시각). 미분류 노트끼리는 같은 주제로 본다.
+     * 주제별 분석 수와 마지막 분석 시각은 고른 계정의 노트에서 한 번만 모아 대기 작업에 붙인다. 대기 작업마다 노트 전체를 다시 세지 않으므로
+     * 비용은 대기 작업 수와 그 계정의 노트 수의 합에 비례한다(곱이 아니다). 계정의 마지막 시작 시각은 색인(analysis_job_batch_started)으로 찾는다.
+     * 처음 선점할 때 기한을 그때부터 runSeconds로 다시 정해 기다린 시간이 기한에 들어가지 않는다.
      */
     private JsonNode claimBatch(UUID token,long runSeconds) {
         return db.one("""
-          with candidate as (select j.id from analysis_job j join note n on n.id=j.note_id
-           where j.user_id is not null and j.deadline>clock_timestamp() and j.attempt<3 and j.queue_class='batch'
-            and (j.lifecycle_state='queued' or (j.lifecycle_state='running' and j.lease_until<clock_timestamp()))
-           order by not exists(select 1 from note o where o.user_id=j.user_id and o.topic_id is distinct from n.topic_id
-             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')),
-            (select count(*) from note o where o.user_id=j.user_id and o.topic_id is not distinct from n.topic_id
-             and exists(select 1 from analysis_job d where d.note_id=o.id and d.lifecycle_state='succeeded')),
-            (select max(d.finished_at) from analysis_job d join note o on o.id=d.note_id where o.user_id=j.user_id
-             and o.topic_id is not distinct from n.topic_id and d.lifecycle_state='succeeded') nulls first,
+          with claimable as (select j.id,j.user_id,j.created_at from analysis_job j
+           where j.queue_class='batch' and j.user_id is not null and j.deadline>clock_timestamp() and j.attempt<3
+            and (j.lifecycle_state='queued' or (j.lifecycle_state='running' and j.lease_until<clock_timestamp()))),
+          turn as (select c.user_id from claimable c group by c.user_id
+           order by (select max(s.started_at) from analysis_job s where s.user_id=c.user_id and s.queue_class='batch' and s.started_at is not null) nulls first,
+            min(c.created_at),c.user_id
+           limit 1),
+          analyzed_note as (select coalesce(n.topic_id,'00000000-0000-0000-0000-000000000000'::uuid) topic_key,max(d.finished_at) finished_at
+           from note n join analysis_job d on d.note_id=n.id
+           where n.user_id=(select user_id from turn) and d.lifecycle_state='succeeded' group by n.id,n.topic_id),
+          analyzed_topic as (select topic_key,count(*) notes,max(finished_at) finished_at from analyzed_note group by topic_key),
+          analyzed_total as (select coalesce(sum(notes),0) notes from analyzed_topic),
+          candidate as (select j.id from analysis_job j join claimable c on c.id=j.id join note n on n.id=j.note_id
+            left join analyzed_topic a on a.topic_key=coalesce(n.topic_id,'00000000-0000-0000-0000-000000000000'::uuid)
+           where c.user_id=(select user_id from turn)
+           order by (select notes from analyzed_total)-coalesce(a.notes,0)>0 desc,
+            coalesce(a.notes,0),
+            a.finished_at nulls first,
             coalesce(n.external_modified_at,n.updated_at) desc,
             j.created_at,j.id
            for update of j skip locked limit 1),

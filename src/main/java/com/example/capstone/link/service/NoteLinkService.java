@@ -17,6 +17,7 @@ import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.feature.domain.FeatureFlag;
 import com.example.capstone.global.feature.service.FeatureFlagService;
+import com.example.capstone.global.request.LimitedBody;
 import com.example.capstone.global.validation.TextValidation;
 import com.example.capstone.link.config.NoteLinkProperties;
 import com.example.capstone.link.domain.NoteLink;
@@ -62,9 +63,10 @@ public class NoteLinkService {
 
     /** 연결 하나를 만든다. 노트는 아직 들어오지 않는다. 계정당 10개를 넘으면 409 NOTE_LINK_LIMIT_EXCEEDED다. */
     @Transactional
-    public NoteLinkResponse create(UUID userId, byte[] body) {
+    public NoteLinkResponse create(UUID userId, LimitedBody body) {
         features.requireFor(FeatureFlag.FOLDER_LINK, userId);
-        String name = createName(body);
+        if (body.tooLarge()) throw TextValidation.invalid("body", "too_large", "요청이 너무 큽니다.");
+        String name = createName(body.bytes());
         lock(userId);
         if (links.countByUserId(userId) >= NoteLinkProperties.MAX_LINKS) {
             throw new ApiException(ErrorCode.NOTE_LINK_LIMIT_EXCEEDED, "연결은 " + NoteLinkProperties.MAX_LINKS + "개까지 만들 수 있습니다.");
@@ -113,7 +115,23 @@ public class NoteLinkService {
 
     NoteLinkSyncResponse.Limits limits() {
         return new NoteLinkSyncResponse.Limits(properties.filesPerRequest(), properties.requestBytes(), properties.notes(),
-                NoteLinkProperties.MAX_BODY_CHARS, NoteLinkProperties.MAX_ANALYZABLE_CHARS);
+                NoteLinkProperties.MAX_BODY_CHARS, NoteLinkProperties.MAX_ANALYZABLE_CHARS,
+                properties.folderDepth(), properties.newTopicsPerRequest(), properties.topics());
+    }
+
+    /**
+     * 본문을 읽기 전의 확인(플래그 → 연결 소유 → 동기화 id). 잠그지 않으므로 본문을 받는 동안 사용자 행 잠금과 DB 연결을 잡지 않는다.
+     * 본문을 읽은 뒤 {@link NoteLinkSyncService#send}가 잠근 상태에서 같은 확인을 다시 한다.
+     */
+    @Transactional(readOnly = true)
+    public void checkSyncing(UUID userId, String rawLinkId, String rawSyncId) {
+        features.requireFor(FeatureFlag.FOLDER_LINK, userId);
+        syncing(userId, rawLinkId, rawSyncId);
+    }
+
+    /** 연결 만들기의 본문을 읽기 전의 플래그 확인. 꺼진 계정은 본문을 읽지 않고 404다. */
+    public void checkEnabled(UUID userId) {
+        features.requireFor(FeatureFlag.FOLDER_LINK, userId);
     }
 
     private NoteLink owned(UUID userId, String rawLinkId) {
