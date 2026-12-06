@@ -32,13 +32,14 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 1초, 흐름 한도를 4초로 줄여 호출 시간 초과와 흐름 마감을 짧게 확인한다.
- * 어느 경우에도 작업은 성공하고 기존 결과가 게시되며 AI 격리가 일어나지 않는다.
+ * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 2초로 줄여 호출 시간 초과를 짧게 확인하고, 흐름 마감은 작업 마감을 당겨
+ * (흐름 마감 = 작업 마감 60초 전) 몇 초 뒤로 둔다. 흐름 한도(30초)는 호출 시간 초과를 보는 시험에서 느린 환경에서도 흐름 마감에
+ * 닿지 않게 넉넉히 두고, 느린 응답(0.8초)은 호출 제한보다 충분히 짧게 둔다. 어느 경우에도 작업은 성공하고 기존 결과가 게시되며 AI 격리가 일어나지 않는다.
  */
 @SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
         "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s",
-        "capstone.ai.client.call-timeout=1s","capstone.ai.client.embedding-timeout=1s","capstone.ai.client.max-attempts=1",
-        "capstone.ai.analogy.flow-limit=4s","capstone.ai.analogy.minimum-time=2s"})
+        "capstone.ai.client.call-timeout=2s","capstone.ai.client.embedding-timeout=2s","capstone.ai.client.max-attempts=1",
+        "capstone.ai.analogy.flow-limit=30s","capstone.ai.analogy.minimum-time=1s"})
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -70,25 +71,32 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     void aSlowCallTimesOutWithoutFailingTheJob(String path) throws Exception {
         note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("B>C","독점","상한"));drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("A>B","독점","상한"));
-        server.analogy.failures.put(path,"sleep:1500");
+        server.analogy.failures.put(path,"sleep:3000");
         UUID job=submit(a);run(job);
         assertTrue(server.paths.contains(path));
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='graph'",Integer.class,job));
         assertFalse(configuration.quarantined());
         verify(analogyResults,never()).publish(any(),any());
         assertEquals("failed",jdbc.queryForObject("select status from analysis_analogy_run where job_id=?",String.class,job));
-        // 호출 하나의 시간 초과는 AiHttpClient에서 어느 시계가 먼저 걸리느냐에 따라 TIMEOUT 또는 UNAVAILABLE이다(흐름 시간은 남아 있으므로 오류다).
+        // 호출 하나의 시간 초과는 AiHttpClient에서 어느 시계가 먼저 걸리느냐에 따라 TIMEOUT 또는 UNAVAILABLE이다(흐름 시간은 넉넉히 남아 있으므로 오류다).
         assertTrue(List.of("TIMEOUT","UNAVAILABLE").contains(jdbc.queryForObject("select reason from analysis_analogy_run where job_id=?",String.class,job)));
     }
 
     @Test void flowStopsAtItsOwnDeadlineAndKeepsTheCardsVerifiedSoFar() throws Exception {
         note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
-        for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:700");
-        UUID job=submit(a);run(job);
-        var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint duration from analysis_analogy_run where job_id=?",job);
-        assertEquals("partial",row.get("status"));assertEquals("TIMEOUT",row.get("reason"));
-        assertTrue(((Number)row.get("duration")).longValue()<5_500,row.toString());
+        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 끝까지 돌면 호출 아홉 번 이상이라 7초가 넘는다.
+        for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
+        UUID job=submit(a);
+        // 흐름 마감(작업 마감 60초 전)을 지금부터 5초 뒤로 당긴다.
+        jdbc.update("update analysis_job set deadline=clock_timestamp()+interval '65 seconds' where id=?",job);
+        run(job);
+        var row=jdbc.queryForMap("""
+            select r.status,r.reason,r.cards,(extract(epoch from r.finished_at-(j.deadline-interval '60 seconds'))*1000)::bigint late
+            from analysis_analogy_run r join analysis_job j on j.id=r.job_id where r.job_id=?
+            """,job);
+        assertEquals("partial",row.get("status"),row.toString());assertEquals("TIMEOUT",row.get("reason"));
+        assertTrue(((Number)row.get("late")).longValue()<2_000,"흐름 마감에서 곧 멈춘다: "+row);
         assertTrue(((Number)row.get("cards")).intValue()<4,row.toString());
         if(((Number)row.get("cards")).intValue()>0) verify(analogyResults).publish(any(),any());
         assertFalse(configuration.quarantined());

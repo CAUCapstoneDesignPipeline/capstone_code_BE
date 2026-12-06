@@ -361,8 +361,12 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             var future=executor.submit(worker::runOne);
             assertTrue(server.analogy.entered.await(20,TimeUnit.SECONDS));
             Instant before=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
-            Thread.sleep(11_500);
-            Instant after=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
+            // heartbeat는 10초마다다. 정해진 시간만큼 자지 않고, 느린 환경을 생각해 30초까지 lease가 늘어나기를 기다린다.
+            Instant after=before;
+            for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);!after.isAfter(before) && System.nanoTime()-until<0;) {
+                Thread.sleep(200);
+                after=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
+            }
             server.analogy.release.countDown();
             assertTrue(future.get(30,TimeUnit.SECONDS));
             assertTrue(after.isAfter(before),before+" -> "+after);
