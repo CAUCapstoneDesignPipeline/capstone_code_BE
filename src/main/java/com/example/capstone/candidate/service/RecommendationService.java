@@ -3,6 +3,7 @@ package com.example.capstone.candidate.service;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -13,6 +14,7 @@ import com.example.capstone.analysis.repository.AnalysisReviewRepository;
 import com.example.capstone.analysis.repository.AnalysisWorkRepository;
 import com.example.capstone.analysis.repository.RecommendationRepository;
 import com.example.capstone.analysis.service.AnalysisService;
+import com.example.capstone.candidate.config.RecommendationProperties;
 import com.example.capstone.candidate.dto.request.RecommendationFeedbackRequest;
 import com.example.capstone.candidate.dto.request.ReviewEventRequest;
 import com.example.capstone.candidate.dto.response.RecommendationJobResponse;
@@ -32,8 +34,11 @@ import com.example.capstone.user.repository.AppUserRepository;
  * 비슷한 개념 추천(kind=analogy, {@link AnalogyRecommendationRepository})은 이 사용자에게 기능이 켜져 있을 때만 두 종류를 합쳐 준다.
  * 꺼져 있으면 기존 추천 조회만 쓰므로 응답 본문이 그 카드가 없을 때와 글자 그대로 같고(kind·analogy 필드도 없다), 그 카드의 id는 없는 추천과 같게 404다.
  * MCP 도구는 켜져 있어도 새 결론 카드만 준다({@link #getConclusions}).
+ * "찾은 연결"(connections_home)이 켜진 계정만 카드 장수를 설정값({@link RecommendationProperties})으로 줄이고 검사 결과 순으로 줄 세운다.
+ * 꺼진 계정과 MCP 도구는 지금처럼 가장 새 것부터 {@value #LIMIT}장이다.
  */
 @Service
+@EnableConfigurationProperties(RecommendationProperties.class)
 public class RecommendationService {
     /** 한 작업이 돌려주는 추천 수 상한. */
     public static final int LIMIT=RecommendationRepository.CARD_LIMIT;
@@ -50,9 +55,16 @@ public class RecommendationService {
     private final ObjectMapper mapper;
     private final AnalogyRecommendationRepository analogies;
     private final FeatureFlagService features;
+    private final RecommendationProperties properties;
+    /**
+     * 검사 결과 순(rules.md "노트별 카드 장수와 순서"): ① 조건 목록이 빈 결과 먼저 ② 검사 확신도가 높은 것 먼저 ③ 지금 순서.
+     * 정렬이 안정적이라 같은 값은 목록의 원래 순서(가장 새 결과, id)를 지킨다.
+     */
+    private static final java.util.Comparator<JsonNode> CHECK_ORDER=java.util.Comparator.<JsonNode,Boolean>comparing(row->!row.path("noConditions").asBoolean(true))
+            .thenComparing(java.util.Comparator.comparingDouble((JsonNode row)->row.path("checkConfidence").asDouble(1.0)).reversed());
     public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper,
-            AnalogyRecommendationRepository analogies,FeatureFlagService features) {
-        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;this.analogies=analogies;this.features=features;
+            AnalogyRecommendationRepository analogies,FeatureFlagService features,RecommendationProperties properties) {
+        this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;this.analogies=analogies;this.features=features;this.properties=properties;
     }
     /** 같은 노트에 끝나지 않은 작업이 있으면 그 작업을 준다. AI가 꺼져 있으면 분석 요청과 같은 503 AI_UNAVAILABLE이다. */
     public RecommendationJobResponse request(UUID user,UUID note) { return get(user,analysis.request(user,note).id()); }
@@ -60,14 +72,14 @@ public class RecommendationService {
     public RecommendationJobResponse requestConclusions(UUID user,UUID note) { return getConclusions(user,analysis.request(user,note).id()); }
     /**
      * 켜진 계정에는 새 결론 추천 최대 {@value #LIMIT}개 뒤에 비슷한 개념 추천 최대 {@value #ANALOGY_LIMIT}개를 가장 새 것부터 준다.
-     * outcome도 두 종류를 합쳐 정한다.
+     * outcome도 두 종류를 합쳐 정한다. "찾은 연결"이 켜진 계정은 새 결론 추천을 검사 결과 순으로 설정한 장수만큼만 준다.
      */
     @Transactional(readOnly=true)
-    public RecommendationJobResponse get(UUID user,UUID id) { return get(user,id,features.analogyEnabled(user)); }
+    public RecommendationJobResponse get(UUID user,UUID id) { return get(user,id,features.analogyEnabled(user),features.connectionsHomeEnabled(user)); }
     /** 켜져 있어도 새 결론 추천만 주고 outcome도 그 카드만으로 정한다. 비슷한 개념 카드만 있는 작업이 카드 0개에 RECOMMENDED가 되지 않게 한다. */
     @Transactional(readOnly=true)
-    public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false); }
-    private RecommendationJobResponse get(UUID user,UUID id,boolean analogy) {
+    public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false,false); }
+    private RecommendationJobResponse get(UUID user,UUID id,boolean analogy,boolean byCheckResult) {
         JsonNode job=repository.job(user,id);if(job==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천 작업을 찾을 수 없습니다.");
         UUID note=UUID.fromString(job.path("noteId").asString());JsonNode effective=job;
         if("superseded".equals(text(job,"lifecycleState"))) {
@@ -80,7 +92,8 @@ public class RecommendationService {
             case "queued","running" -> response(job,"pending",null,List.of(),null);
             case "succeeded" -> {
                 // 이 작업이 낸 결과가 아니라, 끝난 시점에 이 노트가 근거인 답할 수 있는 추천을 준다(재분석에서 다시 나오지 않아도 근거가 남아 있으면 남는다).
-                List<RecommendationResponse> cards=new java.util.ArrayList<>(forNote(user,note,analogy).stream().limit(LIMIT).map(RecommendationListResponse.Item::card).toList());
+                int limit=byCheckResult?properties.cardLimit():LIMIT;
+                List<RecommendationResponse> cards=new java.util.ArrayList<>(forNote(user,note,analogy,byCheckResult).stream().limit(limit).map(RecommendationListResponse.Item::card).toList());
                 if(analogy) analogies.openFor(user,note,ANALOGY_LIMIT).stream().map(row->item(row,null,ANALOGY).anchoredTo(note).card()).forEach(cards::add);
                 yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt"));
             }
@@ -101,7 +114,8 @@ public class RecommendationService {
             if((action.equals("understood") || action.equals("known")) && row.path("a").isObject() && row.path("b").isObject())
                 answered.merge(pair(row.path("a").path("noteId").asString(),row.path("b").path("noteId").asString()),1,Integer::sum);
         }
-        var items=new java.util.ArrayList<>(repository.open(user).stream().map(row->item(row,hierarchy,analogy?CONCLUSION:null))
+        List<JsonNode> open=repository.open(user);
+        var items=new java.util.ArrayList<>(open.stream().map(row->item(row,hierarchy,analogy?CONCLUSION:null))
                 .map(item->item.withAnsweredSameNotes(answered.getOrDefault(pair(item.evidenceA().noteId().toString(),item.evidenceB().noteId().toString()),0))).toList());
         if(analogy) {
             // 같은 종류끼리만 센다. 비슷한 개념 추천의 수가 새 결론 추천의 값에 들어가지 않는다.
@@ -117,12 +131,23 @@ public class RecommendationService {
             items.sort(java.util.Comparator.comparing(RecommendationListResponse.Item::createdAt).reversed().thenComparing(item->item.id().toString()));
             if(items.size()>RecommendationRepository.OPEN_LIMIT) items.subList(RecommendationRepository.OPEN_LIMIT,items.size()).clear();
         }
-        return new RecommendationListResponse(items);
+        if(!features.connectionsHomeEnabled(user)) return new RecommendationListResponse(items);
+        // 목록 자체의 순서는 그대로 두고, 새 결론 추천에만 검사 결과 순의 자리를 붙인다(0부터, 겹치지 않음).
+        var shown=new java.util.HashSet<UUID>();
+        for(var item:items) if(!ANALOGY.equals(item.kind())) shown.add(item.id());
+        var ranked=new java.util.ArrayList<>(open.stream().filter(row->shown.contains(UUID.fromString(row.path("id").asString()))).toList());
+        ranked.sort(CHECK_ORDER);
+        var ranks=new java.util.HashMap<UUID,Integer>();
+        for(int i=0;i<ranked.size();i++) ranks.put(UUID.fromString(ranked.get(i).path("id").asString()),i);
+        items.replaceAll(item->ranks.containsKey(item.id())?item.withCheckRank(ranks.get(item.id())):item);
+        return new RecommendationListResponse(items,properties.cardLimit());
     }
     private static String pair(String a,String b) { return a.compareTo(b)<=0?a+"|"+b:b+"|"+a; }
     /** 이 노트가 근거 a나 b인 답할 수 있는 추천. evidenceA가 이 노트가 되게 돌려 둔다. 주제는 채우지 않는다. */
-    private List<RecommendationListResponse.Item> forNote(UUID user,UUID note,boolean analogy) {
-        return repository.openFor(user,note,Integer.MAX_VALUE).stream().map(row->item(row,null,analogy?CONCLUSION:null)).map(item->item.anchoredTo(note)).toList();
+    private List<RecommendationListResponse.Item> forNote(UUID user,UUID note,boolean analogy,boolean byCheckResult) {
+        List<JsonNode> rows=new java.util.ArrayList<>(repository.openFor(user,note,Integer.MAX_VALUE));
+        if(byCheckResult) rows.sort(CHECK_ORDER);
+        return rows.stream().map(row->item(row,null,analogy?CONCLUSION:null)).map(item->item.anchoredTo(note)).toList();
     }
     /**
      * understood는 채택 검토(새로 이해함)로, known도 채택 검토(이미 알던 지식, learning=already_known)로 기록한다.
@@ -163,7 +188,7 @@ public class RecommendationService {
         return new RecommendationListResponse.Item(UUID.fromString(row.path("id").asString()),row.path("revision").asInt(),"current",evidence(row.path("a")),evidence(row.path("b")),knowledge,
                 row.path("conclusion").asString(),mapper.treeToValue(row.path("relatedKeywords"),mapper.getTypeFactory().constructCollectionType(List.class,String.class)),
                 row.path("status").asString(),hierarchy==null?null:hierarchy.top(row.path("aTopicId")),hierarchy==null?null:hierarchy.top(row.path("bTopicId")),instant(row,"createdAt"),0,
-                kind,ANALOGY.equals(kind)?mapper.treeToValue(row.path("analogy"),RecommendationResponse.Analogy.class):null);
+                kind,ANALOGY.equals(kind)?mapper.treeToValue(row.path("analogy"),RecommendationResponse.Analogy.class):null,null);
     }
     public static RecommendationResponse.Evidence evidence(JsonNode e) {
         return new RecommendationResponse.Evidence(UUID.fromString(e.path("noteId").asString()),e.path("noteTitle").asString(),e.path("noteVersion").asInt(),

@@ -41,6 +41,10 @@ public interface NoteRepository extends JpaRepository<Note,UUID> {
     @Query("update Note n set n.topicId = :target, n.updatedAt = :now where n.userId = :userId and n.topicId = :topicId")
     int reassignTopic(UUID userId,UUID topicId,UUID target,Instant now);
     long countByUserIdAndTopicId(UUID userId,UUID topicId);
+    /** 예시 노트(example_set이 있는 노트). 모두 토큰의 사용자 것만 고른다. */
+    boolean existsByUserIdAndExampleSetIsNotNull(UUID userId);
+    long countByUserIdAndExampleSetIsNotNull(UUID userId);
+    List<Note> findByUserIdAndExampleSetIsNotNullOrderByCreatedAtAscIdAsc(UUID userId);
     Optional<Note> findByIdAndUserId(UUID id,UUID userId);
     boolean existsByIdAndUserId(UUID id,UUID userId);
     @Query("""

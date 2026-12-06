@@ -46,6 +46,8 @@ public class Note {
         // Even a same-content save is a versioned operation.
         this.updatedAt=now.isAfter(updatedAt)?now:updatedAt.plusNanos(1000);
     }
+    /** 예시 노트 넣기로 들어온 노트에 묶음 이름을 붙인다. 노트를 고쳐도 지워지지 않는다. */
+    public void markExample(String set) { this.exampleSet=set; }
     public long getInputRevision() { return inputRevision; }
     public UUID getUserId() { return userId; }
     public UUID getId() { return id; }
