@@ -167,6 +167,24 @@ class TopicTermIntegrationTest extends ApiIntegrationSupport {
         assertTerm(listed(a),2026,"first");
     }
 
+    /** JSON 타입이 틀린 학기 값과 그 오류(field, reason). int에 들지 않는 정수는 범위 밖이다 */
+    private static final String[][] WRONG_TYPES={
+        {"\"termYear\":\"2026\",\"term\":\"first\"","termYear","invalid"},
+        {"\"termYear\":2026.5,\"term\":\"first\"","termYear","invalid"},
+        {"\"termYear\":2026.0,\"term\":\"first\"","termYear","invalid"},
+        {"\"termYear\":true,\"term\":\"first\"","termYear","invalid"},
+        {"\"termYear\":99999999999,\"term\":\"first\"","termYear","out_of_range"},
+        {"\"termYear\":-99999999999,\"term\":\"first\"","termYear","out_of_range"},
+        {"\"termYear\":2026,\"term\":5","term","invalid"},
+    };
+
+    @Test
+    void patchRejectsWrongJsonTypesOfTerm() throws Exception {
+        UUID a=root("A",2026,"first");
+        for(String[] wrong:WRONG_TYPES) rejected(patch(a,"{"+wrong[0]+"}"),wrong[1],wrong[2]);
+        assertTerm(listed(a),2026,"first");
+    }
+
     @Test
     void termOnlyBodyCountsAsSomethingToChange() throws Exception {
         UUID a=root("A",2026,"first");
