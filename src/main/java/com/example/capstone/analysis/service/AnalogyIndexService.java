@@ -119,12 +119,15 @@ public class AnalogyIndexService {
     }
     public JsonNode state(UUID user,UUID note) { return read(()->paragraphs.index(user,note)); }
 
-    /** 노트를 나눠 문단을 바꿔 쓴다. 글이 같은 예전 문단의 임베딩은 그대로 쓴다. note는 NoteSnapshot 모양이다(snapshotId·graphRevision이 있어도 된다). */
-    public void segment(AnalogyCaller caller,UUID user,JsonNode note) {
+    /**
+     * 노트를 나눠 문단을 바꿔 쓴다. 글이 같은 예전 문단의 임베딩은 그대로 쓴다. note는 NoteSnapshot 모양이다(snapshotId·graphRevision이 있어도 된다).
+     * 나누는 사이 노트가 고쳐져 note의 본문이 지금 본문과 다르면 옛 본문으로 색인을 덮지 않고 false다.
+     */
+    public boolean segment(AnalogyCaller caller,UUID user,JsonNode note) {
         String body=note.path("body").asString(),hash=AiResponseValidator.hash(body);UUID id=UUID.fromString(note.path("noteId").asString());
         ObjectNode request=mapper.createObjectNode();request.set("context",caller.context());request.put("profileVersion",properties.segmentProfile());request.set("note",snapshot(note));
         JsonNode response=caller.call("segment:"+id+":"+hash,AiOperation.ANALOGY_PARAGRAPHS,request,properties.segmentProfile());
-        write(()->{
+        return transaction.execute(status->{
             Map<String,String> previous=paragraphs.embeddings(user,id,embeddingProfile());
             ArrayNode rows=mapper.createArrayNode();
             for(var p:response.path("paragraphs")) {
@@ -135,7 +138,7 @@ public class AnalogyIndexService {
                 row.put("body",p.path("text").asString()).put("textSha256",textHash);
                 if(previous.containsKey(textHash)) row.put("embedding",previous.get(textHash).replace("\n",""));
             }
-            paragraphs.replace(user,id,note.path("noteVersion").asInt(),hash,properties.segmentProfile(),embeddingProfile(),rows);
+            return paragraphs.replace(user,id,note.path("noteVersion").asInt(),hash,properties.segmentProfile(),embeddingProfile(),rows);
         });
     }
 
@@ -165,10 +168,10 @@ public class AnalogyIndexService {
         for(var item:response.path("items")) out.put(item.path("itemId").asString(),unit(item.path("vector")));
         return out;
     }
-    /** 문단 임베딩을 저장한다. 모두 차면 색인 상태가 ready가 된다. */
-    public void store(UUID user,UUID note,Map<String,float[]> vectors) {
+    /** 문단 임베딩을 저장하고 저장한 문단 수를 준다. 모두 차면 색인 상태가 ready가 된다. 그 사이 노트를 다시 나눴으면 vectors보다 적다. */
+    public int store(UUID user,UUID note,Map<String,float[]> vectors) {
         ArrayNode rows=mapper.createArrayNode();vectors.forEach((id,vector)->rows.addObject().put("id",id).put("embedding",encode(vector)));
-        write(()->paragraphs.embed(user,note,rows));
+        return transaction.execute(status->paragraphs.embed(user,note,rows));
     }
 
     /**

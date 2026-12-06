@@ -2,6 +2,7 @@ package com.example.capstone.analysis.service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
@@ -28,9 +29,10 @@ import com.example.capstone.user.repository.AppUserRepository;
  * 실행은 이미 완료된 분석 작업 하나에 딸린다. AI 호출의 단계 기록(analysis_stage)과 멱등 키는 그 작업의 것을 그대로 쓰고,
  * 소유 확인은 작업의 lease 대신 실행의 lease(lease_token·lease_until)로 한다. 모든 조회·쓰기는 그 실행의 user_id 범위다.
  * <p>
- * 낡은 결과 버리기: 카드는 {@link #finish}의 한 트랜잭션에서 사용자 행을 잠그고(분석 작업의 게시도 같은 잠금을 먼저 잡는다) 실행 행을 잠근 뒤,
- * 그 노트의 더 새 작업이 성공했는지 보고 게시한다. 새 작업의 완료가 먼저 커밋됐으면 이 확인이 그것을 보고 카드를 버리고,
- * 카드 게시가 먼저 커밋됐으면 새 작업의 완료는 그 뒤에 일어난다. 그래서 낡은 카드가 새 분석의 완료 뒤에 붙지 않는다.
+ * 낡은 결과 버리기: 카드는 {@link #finish}의 한 트랜잭션에서 사용자 행을 잠그고(분석 작업의 게시와 노트 수정도 같은 잠금을 먼저 잡는다) 실행 행을 잠근 뒤,
+ * 그 노트의 더 새 작업이 성공했는지, 요청 노트가 그 작업을 분석한 뒤 고쳐졌는지 보고, 카드의 두 노트 본문이 흐름이 읽은 것과 같은지 다시 대조해 게시한다.
+ * 새 작업의 완료나 노트 수정이 먼저 커밋됐으면 이 확인이 그것을 보고 카드를 버리고, 카드 게시가 먼저 커밋됐으면 그것들은 그 뒤에 일어난다.
+ * 그래서 낡은 카드가 새 분석의 완료나 노트 수정 뒤에 붙지 않는다. AI 호출의 단계 기록도 사용자 행을 먼저 잠가 분석 초기화·탈퇴(사용자 → 단계 → 작업)와 순서가 같다.
  */
 @Service
 public class AnalogyRunService {
@@ -70,7 +72,8 @@ public class AnalogyRunService {
 
     /**
      * 가장 오래된 대기 실행을 선점한다(표시가 끊긴 실행 중 행의 복구를 먼저 한다). 선점할 것이 없으면 null이다.
-     * 그 노트의 더 새 작업이 이미 성공했거나 요청 노트가 지워졌으면 skipped·SUPERSEDED, 플래그가 노트 소유자에게 꺼졌으면 skipped·DISABLED로 바로 닫는다.
+     * 그 노트의 더 새 작업이 이미 성공했거나 요청 노트가 지워졌거나 그 작업을 분석한 뒤 고쳐졌으면 skipped·SUPERSEDED,
+     * 플래그가 노트 소유자에게 꺼졌으면 skipped·DISABLED로 바로 닫는다.
      */
     @Transactional
     public Claimed claim() {
@@ -80,27 +83,30 @@ public class AnalogyRunService {
         UUID job=UUID.fromString(row.path("jobId").asString()),user=UUID.fromString(row.path("userId").asString()),note=UUID.fromString(row.path("noteId").asString());
         Work claimed=new Work(job,user,note,token,row.path("graphRevision").asLong(),null,List.of(),row.path("extractor").asString());
         String skipped=null;
-        if(!row.path("noteExists").asBoolean() || runs.superseded(job,user)) skipped=AnalogyStop.SUPERSEDED;
+        if(runs.stale(job,user)) skipped=AnalogyStop.SUPERSEDED;
         else if(!features.analogyEnabled(user)) skipped="DISABLED";
         if(skipped!=null) { runs.skip(job,user,token,skipped);return new Claimed(claimed,token,skipped,new AtomicBoolean(true)); }
         claimed=new Work(job,user,note,token,claimed.graphRevision(),null,work.snapshots(user,job),claimed.inputPolicy());
         return new Claimed(claimed,token,null,new AtomicBoolean());
     }
     @Transactional public boolean heartbeat(Claimed run) { return runs.heartbeat(run.jobId(),run.userId(),run.token()); }
-    @Transactional(readOnly=true) public boolean superseded(Claimed run) { return runs.superseded(run.jobId(),run.userId()); }
+    /** 그 실행의 결과가 낡았는가(더 새 작업의 성공, 요청 노트의 삭제나 수정). */
+    @Transactional(readOnly=true) public boolean stale(Claimed run) { return runs.stale(run.jobId(),run.userId()); }
     @Transactional(readOnly=true) public boolean analysisRunning() { return runs.analysisRunning(); }
-    /** AI 사용이 꺼졌을 때 대기 중인 실행을 모두 skipped·AI_UNAVAILABLE로 닫는다. */
+    /** AI 사용이 꺼졌을 때 대기 중인 실행과 표시가 끊긴 실행 중 행을 모두 skipped·AI_UNAVAILABLE로 닫는다. */
     @Transactional public int skipQueued() { return runs.skipQueued("AI_UNAVAILABLE"); }
+    /** 종료할 때 놓은 실행을 대기로 되돌린다(되돌린 횟수는 올리지 않는다). */
+    @Transactional public boolean release(Claimed run) { return runs.requeue(run.jobId(),run.userId(),run.token()); }
 
     /** 같은 요청으로 이미 받은 단계 응답(그 작업의 analysis_stage). */
     @Transactional(readOnly=true) public JsonNode checkpoint(Claimed run,String key,String hash) { return work.checkpoint(run.jobId(),key,hash); }
     /**
-     * AI 요청을 보내기 직전(재전송 앞에서도)의 확인과 단계 기록. 실행의 표시를 잠그고, 그 노트의 더 새 작업이 성공했으면 SUPERSEDED로 멈추며,
-     * AI 사용이 꺼졌으면 UNAVAILABLE이다. 단계 기록은 분석 작업 안에서와 같은 행(job_id, stage_key)에 시도를 하나 올린다.
+     * AI 요청을 보내기 직전(재전송 앞에서도)의 확인과 단계 기록. 사용자 행과 실행의 표시를 잠그고, 결과가 낡았으면(더 새 작업의 성공, 요청 노트의 수정)
+     * SUPERSEDED로 멈추며, AI 사용이 꺼졌으면 UNAVAILABLE이다. 단계 기록은 분석 작업 안에서와 같은 행(job_id, stage_key)에 시도를 하나 올린다.
      */
     @Transactional public void reserveAttempt(Claimed run,String key,String operation,JsonNode request) {
-        if(!runs.lockLive(run.jobId(),run.userId(),run.token())) throw new LeaseLostException();
-        if(runs.superseded(run.jobId(),run.userId())) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
+        if(users.lockById(run.userId()).isEmpty() || !runs.lockLive(run.jobId(),run.userId(),run.token())) throw new LeaseLostException();
+        if(runs.stale(run.jobId(),run.userId())) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
         work.lockRuntime();
         if(!gate.stillAllowed()) throw new AiCallException(AiCallException.Reason.UNAVAILABLE);
         if(!work.reserve(UUID.fromString(request.path("context").path("stageExecutionId").asString()),run.userId(),run.jobId(),key,operation,AiResponseValidator.hash(request.toString())))
@@ -108,15 +114,18 @@ public class AnalogyRunService {
     }
     /** 받은 응답을 그 작업의 단계 기록에 남긴다. 표시를 잃었으면 남기지 않는다. */
     @Transactional public void checkpoint(Claimed run,String key,String operation,JsonNode request,AiHttpClient.CallResult result) {
-        if(!runs.lockLive(run.jobId(),run.userId(),run.token())) throw new LeaseLostException();
+        if(users.lockById(run.userId()).isEmpty() || !runs.lockLive(run.jobId(),run.userId(),run.token())) throw new LeaseLostException();
         work.checkpoint(UUID.fromString(request.path("context").path("stageExecutionId").asString()),run.userId(),run.jobId(),key,operation,
                 AiResponseValidator.hash(request.toString()),result.body(),result.attempts(),result.durationMs());
     }
 
-    /** 끝난 흐름의 모양. cards는 검사를 통과하고 게시 직전 대조를 지난 카드다. 토큰은 AI가 알려 주지 않았으면 null이다. */
+    /**
+     * 끝난 흐름의 모양. cards는 검사를 통과하고 흐름의 게시 직전 대조를 지난 카드다. read는 흐름이 읽은 노트 본문의 SHA-256(노트 id마다)이고
+     * 게시하는 트랜잭션이 이것으로 카드의 두 노트를 다시 대조한다. 토큰은 AI가 알려 주지 않았으면 null이다.
+     */
     public record Finished(String status,String reason,int queries,int candidates,int attempts,List<AnalogyCard> cards,Long inputTokens,Long outputTokens,
-            Instant started,Instant finished) {
-        public Finished { cards=List.copyOf(cards); }
+            Instant started,Instant finished,Map<UUID,String> read) {
+        public Finished { cards=List.copyOf(cards);read=Map.copyOf(read); }
     }
     /**
      * 카드를 게시하고 실행을 끝난 상태로 닫는다(작업의 일반 결과와 따로 커밋). 표시를 잃었으면 아무것도 쓰지 않고 LeaseLostException이다.
@@ -134,8 +143,14 @@ public class AnalogyRunService {
         if(users.lockById(run.userId()).isEmpty() || !runs.lockLive(run.jobId(),run.userId(),run.token())) throw new LeaseLostException();
         String status=outcome.status(),reason=outcome.reason();List<AnalogyCard> cards=outcome.cards();
         boolean skipped="skipped".equals(status);
-        if(!skipped && runs.superseded(run.jobId(),run.userId())) { status="partial";reason=AnalogyStop.SUPERSEDED;cards=List.of(); }
+        if(!skipped && runs.stale(run.jobId(),run.userId())) { status="partial";reason=AnalogyStop.SUPERSEDED;cards=List.of(); }
         else if(!skipped && !withCards) { status="failed";reason="INTERNAL";cards=List.of(); }
+        if(!cards.isEmpty()) {
+            // 흐름의 대조(recheck)와 이 트랜잭션 사이에 고쳐지거나 지워진 노트의 카드를 뺀다. 노트 수정도 사용자 행을 먼저 잠그므로 이 대조 뒤에는 바뀌지 않는다.
+            var ids=new java.util.HashSet<UUID>();cards.forEach(card->{ ids.add(card.a().noteId());ids.add(card.b().noteId()); });
+            Map<UUID,String> now=runs.bodies(run.userId(),ids),read=outcome.read();
+            cards=cards.stream().filter(card->same(now,read,card.a().noteId()) && same(now,read,card.b().noteId())).toList();
+        }
         if(!cards.isEmpty()) {
             // 분석 작업의 게시와 같이 비활성화 응답이 이 게시 뒤에 선형화되게 공유 잠금을 얻고 마지막으로 확인한다.
             work.lockRuntime();
@@ -146,4 +161,5 @@ public class AnalogyRunService {
         runs.close(run.jobId(),run.userId(),run.token(),status,reason,outcome.queries(),outcome.candidates(),outcome.attempts(),cards.size(),
                 outcome.inputTokens(),outcome.outputTokens(),outcome.started(),finished);
     }
+    private static boolean same(Map<UUID,String> now,Map<UUID,String> read,UUID note) { return now.containsKey(note) && now.get(note).equals(read.get(note)); }
 }

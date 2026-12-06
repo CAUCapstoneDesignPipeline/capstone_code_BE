@@ -102,7 +102,7 @@ public final class AiHttpClient {
     }
     /**
      * beforeWait가 있으면 429·503 뒤 Retry-After(또는 backoff)만큼 기다리기 전과 기다리는 동안 1초마다 부른다. 던지면 기다리지 않고 그 예외로 끝난다
-     * (비슷한 개념 추천이 다른 분석 작업에 양보하는 자리). 기다림이 deadline을 넘으면 기다리지 않고 TIMEOUT이다. null이면 지금까지와 같다.
+     * (비슷한 개념 추천이 흐름 마감과 실행의 lease를 보는 자리). 기다림이 deadline을 넘으면 기다리지 않고 TIMEOUT이다. null이면 지금까지와 같다.
      */
     public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait) {
         return call(operation,payload,deadline,reserveAttempt,beforeWait,false);

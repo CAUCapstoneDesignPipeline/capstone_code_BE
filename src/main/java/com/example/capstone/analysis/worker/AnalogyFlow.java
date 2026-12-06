@@ -60,7 +60,8 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
  * 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
  * 플래그는 실행을 선점할 때 본다(도는 중에 꺼져도 끝까지 돈다). 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
- * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 실행의 lease, 그 노트의 더 새 작업의 성공을 확인한다. 단계 기록(analysis_stage)은 그 작업의 job_id에
+ * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 실행의 lease, 결과가 낡았는지(그 노트의 더 새 작업의 성공, 분석한 뒤 요청 노트의 수정)를 확인한다.
+ * 요청 노트가 고쳐졌으면 옛 본문으로 색인을 덮지 않는다. 단계 기록(analysis_stage)은 그 작업의 job_id에
  * 지금까지와 같은 stage_key("analogy:" + key)·operation·멱등 키로 남는다. 흐름 마감(flowLimit)은 돌기 시작할 때부터 세고, 일반 분석이 도는 동안
  * 임베딩 차례를 기다린 시간만큼 늦춘다. AI 호출은 AiHttpClient의 뒤에서 도는 자리(전체-1)만 쓴다. 색인·단계 결과 보관·카드 게시는 따로 커밋한다.
  */
@@ -149,7 +150,12 @@ public class AnalogyFlow {
             note=job.documents().stream().filter(doc->doc.path("noteId").asString().equals(job.noteId().toString())).findFirst().orElse(null);
         }
         AnalogyRunService.Finished outcome() {
-            return new AnalogyRunService.Finished(status,reason,queries,candidates,attempts.get(),cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
+            // 게시하는 트랜잭션이 카드의 두 노트를 다시 대조할 값: 흐름이 읽은 본문의 해시.
+            var read=new HashMap<UUID,String>();
+            if(note!=null) read.put(job.noteId(),AiResponseValidator.hash(note.path("body").asString()));
+            others.forEach((id,doc)->{ if(doc!=null) read.put(id,AiResponseValidator.hash(doc.path("body").asString())); });
+            return new AnalogyRunService.Finished(status,reason,queries,candidates,attempts.get(),cards,measured.get()?input.get():null,measured.get()?output.get():null,
+                    started,finished,read);
         }
         void execute() {
             try {
@@ -204,7 +210,8 @@ public class AnalogyFlow {
 
         private void flow(int slots) {
             UUID user=job.userId(),id=job.noteId();
-            if(!index.segmented(index.state(user,id),note.path("bodySha256").asString())) index.segment(this,user,note);
+            // 요청 노트가 그 사이 고쳐졌으면 옛 본문(스냅숏)으로 색인을 덮지 않고 멈춘다(분할 요청 앞의 확인과, 쓰기 직전의 본문 대조).
+            if(!index.segmented(index.state(user,id),note.path("bodySha256").asString()) && !index.segment(this,user,note)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
             List<List<Text>> missing=index.missing(user,id);
             // 가상 대응 요청은 문단 글·주제 이름·다른 주제 목록만 쓰고 문단 임베딩은 쓰지 않는다(Para.vector는 rank에서만 쓴다). paragraphs()는 임베딩이 있는 문단만 주므로
             // 앞의 queryLimit개 문단 글은 outline으로 먼저 읽어, 가상 대응 작성을 문단 임베딩과 함께 시작한다. 흐름을 끝내는 조건(NO_CANDIDATES·INPUT_LIMIT)이 이미 정해지면
@@ -311,7 +318,16 @@ public class AnalogyFlow {
          * 동시에 보내면 뒤 요청이 AI의 시간 제한에 걸려 다시 보내진다). 가상 대응 글의 임베딩도 이것이 끝난 뒤에 하나씩 보내므로 둘이 겹치지 않는다.
          */
         private void embedMissing(List<List<Text>> batches) {
-            for(var batch:batches) index.store(job.userId(),job.noteId(),index.embed(this,batch));
+            // 저장한 문단이 보낸 것보다 적으면 그 사이 노트가 다시 나뉘어 문단 id가 바뀐 것이다. 임베딩이 없는 문단을 다시 읽어 맞춘다(몇 번까지만).
+            for(int round=0;round<3 && !batches.isEmpty();round++) {
+                boolean drifted=false;
+                for(var batch:batches) {
+                    var vectors=index.embed(this,batch);
+                    if(index.store(job.userId(),job.noteId(),vectors)<vectors.size()) { drifted=true;break; }
+                }
+                if(!drifted) return;
+                batches=index.missing(job.userId(),job.noteId());
+            }
         }
 
         /**
@@ -616,7 +632,7 @@ public class AnalogyFlow {
             String stage="analogy:"+key;
             ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((job.id()+":"+stage).getBytes(StandardCharsets.UTF_8)).toString());
             guard();
-            if(runs.superseded(claimed)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
+            if(runs.stale(claimed)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
             String hash=AiResponseValidator.hash(request.toString());
             JsonNode previous=runs.checkpoint(claimed,stage,hash);
             if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
@@ -625,7 +641,13 @@ public class AnalogyFlow {
             AiHttpClient.CallResult result;
             try {
                 // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·lease를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
-                result=client.call(operation,request,deadline,()->{ guard();runs.reserveAttempt(claimed,stage,operation.name(),request); },this::guard,true);
+                // 임베딩의 재전송 앞에서는 일반 분석이 도는지 다시 보고 기다린다(첫 전송은 awaitEmbeddingTurn이 방금 보았다).
+                AtomicBoolean sent=new AtomicBoolean();
+                result=client.call(operation,request,deadline,()->{
+                    guard();
+                    if(embedding && sent.getAndSet(true)) holdWhileAnalysisRuns();
+                    runs.reserveAttempt(claimed,stage,operation.name(),request);
+                },this::guard,true);
             } finally { if(embedding) index.releaseEmbeddingTurn(); }
             meta(profile,result.body());
             runs.checkpoint(claimed,stage,operation.name(),request,result);
@@ -645,11 +667,23 @@ public class AnalogyFlow {
                 try { running=runs.analysisRunning(); } catch(RuntimeException failure) { index.releaseEmbeddingTurn();throw failure; }
                 if(!running) return;
                 index.releaseEmbeddingTurn();
-                long from=System.nanoTime();
-                try { Thread.sleep(HOLD.toMillis()); }
-                catch(InterruptedException interrupted) { Thread.currentThread().interrupt();throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
-                deadline=deadline.plusNanos(System.nanoTime()-from);
+                pause();
             }
+        }
+        /** 임베딩 차례를 쥔 채로(재전송 앞) 일반 분석이 끝나기를 기다린다. 쉰 만큼 흐름 마감을 늦춘다. */
+        private void holdWhileAnalysisRuns() {
+            while(true) {
+                guard();
+                if(!runs.analysisRunning()) return;
+                pause();
+            }
+        }
+        /** HOLD만큼 쉬고 그만큼 흐름 마감을 늦춘다. */
+        private void pause() {
+            long from=System.nanoTime();
+            try { Thread.sleep(HOLD.toMillis()); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt();throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+            deadline=deadline.plusNanos(System.nanoTime()-from);
         }
         private void guard() {
             if(claimed.lost()) throw new AnalogyRunService.LeaseLostException();

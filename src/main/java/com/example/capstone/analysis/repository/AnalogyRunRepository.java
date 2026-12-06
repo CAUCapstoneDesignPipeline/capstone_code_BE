@@ -25,6 +25,15 @@ public class AnalogyRunRepository {
         exists(select 1 from analysis_job j join analysis_job newer on newer.user_id=j.user_id and newer.note_id=j.note_id
          where j.id=:job and j.user_id=:user and newer.lifecycle_state='succeeded' and (newer.created_at,newer.id)>(j.created_at,j.id))
         """;
+    /**
+     * 그 실행의 결과가 낡았는지: 노트의 더 새 작업이 성공했거나({@link #NEWER}), 요청 노트가 지워졌거나 지금 본문이 그 작업의 스냅숏과 다르다
+     * (분석이 끝난 뒤 다시 분석하지 않고 노트를 고쳤다). 낡은 실행은 카드를 버리고 SUPERSEDED로 닫는다.
+     */
+    private static final String STALE=NEWER+"""
+         or not exists(select 1 from analysis_job j join note n on n.id=j.note_id and n.user_id=j.user_id
+          join analysis_snapshot s on s.job_id=j.id and s.user_id=j.user_id and s.original_note_id=j.note_id
+          where j.id=:job and j.user_id=:user and n.body=s.body)
+        """;
     /** 살아 있다는 표시의 길이. 추천 worker가 10초마다 늘린다(분석 작업의 lease와 같다). */
     public static final int LEASE_SECONDS=60;
     private final AnalysisStore db;
@@ -55,12 +64,17 @@ public class AnalogyRunRepository {
            and newer.id=:job and newer.user_id=:user and (old.created_at,old.id)<(newer.created_at,newer.id)
           """,Map.of("user",user,"note",note,"job",job));
     }
-    /** AI 사용이 꺼져 대기 중인 실행을 모두 skipped·reason으로 닫는다(계정을 가리지 않는다). 닫은 수. */
+    /**
+     * AI 사용이 꺼져 대기 중인 실행과 살아 있다는 표시가 끊긴 실행 중 행을 모두 skipped·reason으로 닫는다(계정을 가리지 않는다). 닫은 수.
+     * 고를 때 잠긴 행(노트 삭제·선점 중)은 건너뛰어, 사용자 잠금을 먼저 잡는 노트 삭제와 잠금을 기다리며 엇갈리지 않는다. 남은 행은 다음 tick이 닫는다.
+     */
     public int skipQueued(String reason) {
         return db.write("""
-          update analysis_analogy_run set status='skipped',reason=:reason,started_at=coalesce(started_at,statement_timestamp()),
-           finished_at=coalesce(started_at,statement_timestamp()),lease_token=null,lease_until=null
-          where status='queued'
+          with picked as (select job_id from analysis_analogy_run
+           where status='queued' or (status='running' and lease_until<clock_timestamp()) for update skip locked)
+          update analysis_analogy_run r set status='skipped',reason=:reason,started_at=coalesce(r.started_at,statement_timestamp()),
+           finished_at=coalesce(r.started_at,statement_timestamp()),lease_token=null,lease_until=null
+          from picked p where r.job_id=p.job_id
           """,Map.of("reason",reason));
     }
 
@@ -85,10 +99,16 @@ public class AnalogyRunRepository {
           with candidate as (select job_id from analysis_analogy_run where status='queued' order by queued_at,job_id for update skip locked limit 1),
           claimed as (update analysis_analogy_run r set status='running',lease_token=:token,lease_until=clock_timestamp()+make_interval(secs=>:lease),started_at=clock_timestamp()
            from candidate c where r.job_id=c.job_id returning r.job_id,r.user_id)
-          select jsonb_build_object('jobId',c.job_id,'userId',c.user_id,'noteId',j.note_id,'graphRevision',coalesce(j.graph_revision,0),'extractor',j.extractor,
-           'noteExists',exists(select 1 from note n where n.id=j.note_id and n.user_id=c.user_id))::text
+          select jsonb_build_object('jobId',c.job_id,'userId',c.user_id,'noteId',j.note_id,'graphRevision',coalesce(j.graph_revision,0),'extractor',j.extractor)::text
           from claimed c join analysis_job j on j.id=c.job_id and j.user_id=c.user_id
           """,Map.of("token",token,"lease",LEASE_SECONDS));
+    }
+    /** 종료할 때 이 실행자가 놓은 실행을 바로 대기로 되돌린다(되돌린 횟수는 올리지 않는다). 그 사이 표시를 잃었으면 바꾸지 않는다. */
+    public boolean requeue(UUID job,UUID user,UUID token) {
+        return db.write("""
+          update analysis_analogy_run set status='queued',lease_token=null,lease_until=null
+          where job_id=:job and user_id=:user and status='running' and lease_token=:token
+          """,Map.of("job",job,"user",user,"token",token))==1;
     }
     /** 선점하자마자 돌리지 않고 닫는다(skipped, 시작하지 않았으므로 끝난 시각은 시작 시각과 같다). 그 사이 표시를 잃었으면 바꾸지 않는다. */
     public boolean skip(UUID job,UUID user,UUID token,String reason) {
@@ -111,9 +131,17 @@ public class AnalogyRunRepository {
           where job_id=:job and user_id=:user and status='running' and lease_token=:token and lease_until>clock_timestamp() for update
           """,Map.of("job",job,"user",user,"token",token))!=null;
     }
-    /** 그 작업의 노트에 더 새 분석 작업이 성공해 일반 결과를 게시했는가. */
-    public boolean superseded(UUID job,UUID user) {
-        return db.one("select to_jsonb("+NEWER+")::text",Map.of("job",job,"user",user)).asBoolean();
+    /** 그 실행의 결과가 낡았는가: 노트의 더 새 작업이 성공했거나, 요청 노트가 지워졌거나 그 작업을 분석한 뒤 본문이 바뀌었다. */
+    public boolean stale(UUID job,UUID user) {
+        return db.one("select to_jsonb("+STALE+")::text",Map.of("job",job,"user",user)).asBoolean();
+    }
+    /** 노트마다 지금 본문의 SHA-256(지워진 노트는 없다). 그 사용자의 노트만 본다. */
+    public Map<UUID,String> bodies(UUID user,java.util.Collection<UUID> notes) {
+        var out=new java.util.HashMap<UUID,String>();
+        if(notes.isEmpty()) return out;
+        for(JsonNode row:db.rows("select jsonb_build_object('id',n.id,'sha',encode(sha256(convert_to(n.body,'UTF8')),'hex'))::text from note n where n.user_id=:user and n.id in (:notes)",
+                Map.of("user",user,"notes",notes))) out.put(UUID.fromString(row.path("id").asString()),row.path("sha").asString());
+        return out;
     }
     /** 끝난 모양을 적는다. {@link #lockLive}로 잠근 트랜잭션에서 부른다. 토큰은 모르면 null이다. */
     public void close(UUID job,UUID user,UUID token,String status,String reason,int queries,int candidates,int attempts,int cards,Long inputTokens,Long outputTokens,
