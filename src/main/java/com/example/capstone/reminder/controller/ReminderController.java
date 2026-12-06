@@ -35,7 +35,8 @@ public class ReminderController {
             description = "이 노트의 키워드 가운데 최상위 주제가 다른 예전 노트가 이미 설명한 것을 최대 5개, 보여 줄 순서로 줍니다. "
                     + "저장된 분석 결과와 노트 본문에서 요청할 때마다 계산하며 AI 서버를 부르지 않습니다. 그만 보기로 고른 키워드는 오지 않습니다. "
                     + "확인 순서는 인증, 노트 소유, 플래그입니다. 없거나 다른 사용자의 노트는 플래그와 상관없이 노트 조회와 같은 404입니다. "
-                    + "기능 플래그 reminder가 이 계정에 꺼져 있거나 아직 분석된 적이 없는 노트는 200에 noteVersion null, items 빈 배열입니다.")
+                    + "기능 플래그 reminder가 이 계정에 꺼져 있거나 아직 분석된 적이 없는 노트는 200에 noteVersion null, items 빈 배열입니다. "
+                    + "본문 계산이 시간 상한을 넘으면 오류 대신 200에 noteVersion은 그대로, items 빈 배열입니다.")
     @GetMapping("/api/notes/{noteId}/reminders")
     public ResponseEntity<NoteRemindersResponse> list(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID noteId) {
         NoteRemindersResponse body = service.list(UUID.fromString(jwt.getSubject()), noteId);

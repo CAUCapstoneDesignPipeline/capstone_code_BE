@@ -407,6 +407,26 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void 정규식이_시간_상한을_넘으면_200에_빈_표시이고_로그에는_노트_id만_남긴다(org.springframework.boot.test.system.CapturedOutput output)
+            throws Exception {
+        // "캐시 메모리:" 뒤 공백은 정의 꼴 정규식을 공백 수의 제곱으로 느리게 해 시간 상한을 넘긴다(ReminderCriteriaTest). snapshot 본문은 5만 자까지다
+        String old = "캐시 메모리:" + " ".repeat(49_000) + "x\n충돌 처리가 필요하다.\n";
+        UUID o = note("정리", topic("자료구조"), old);
+        UUID now = note("인덱스", topic("데이터베이스"), "인덱스는 캐시 메모리로 만든다. 충돌 처리도 본다.\n");
+        analyze(userId, o, "캐시 메모리", "충돌 처리");
+        analyze(userId, now, "캐시 메모리", "충돌 처리");
+
+        assertEquals("{\"noteId\":\"" + now + "\",\"noteVersion\":0,\"items\":[]}", text(now));
+        List<String> warned = output.getAll().lines().filter(line -> line.contains("시간 상한을 넘어")).toList();
+        assertEquals(1, warned.size(), warned.toString());
+        assertTrue(warned.getFirst().contains("WARN"), warned.getFirst());
+        assertTrue(warned.getFirst().contains("note=" + now), warned.getFirst());
+        assertFalse(warned.getFirst().contains("캐시 메모리") || warned.getFirst().contains("충돌 처리") || warned.getFirst().contains(o.toString()),
+                warned.getFirst());
+    }
+
+    @Test
     void 예전_노트의_문장이_지금_본문에서_사라지면_다음_노트로_넘어간다() throws Exception {
         UUID ds = topic("자료구조");
         UUID os = topic("운영체제");

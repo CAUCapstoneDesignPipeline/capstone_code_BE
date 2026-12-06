@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,6 +34,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 /** 전에 배운 내용 알림의 조회, 그만 보기, 열람 기록. 플래그 reminder가 이 계정에 꺼져 있으면 읽거나 쓰지 않는다. */
 @Service
 public class ReminderService {
+    private static final Logger log = LoggerFactory.getLogger(ReminderService.class);
     /** 같은 key의 개념 항목을 합칠 때 남기는 언급 수(AI experiments/reminder/prepare.py의 to_record_concepts와 같다). */
     private static final int MERGED_MENTIONS = 20;
     private static final Comparator<ReminderCriteria.Mention> MENTION_ORDER =
@@ -59,6 +62,7 @@ public class ReminderService {
     /**
      * 노트의 표시. 확인 순서는 노트 소유(없거나 남의 노트면 노트 조회와 같은 404) → 플래그다. 꺼진 계정과 분석된 적이 없는 노트는 빈 응답이다.
      * 여러 조회가 한 시점의 DB를 보도록 REPEATABLE READ로 읽는다(세는 데 쓴 노트가 본문을 읽기 전에 지워지거나 다시 분석되어도 어긋나지 않는다).
+     * 기준의 정규식이 시간 상한을 넘으면 오류 대신 표시 없이(noteVersion은 그대로) 답한다. 표시를 못 그리는 편이 편집기에 오류를 내는 것보다 낫다.
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public NoteRemindersResponse list(UUID user, UUID noteId) {
@@ -89,7 +93,14 @@ public class ReminderService {
             details.put(summary.id(), new ReminderCriteria.Note(summary.id(), summary.topic(), summary.when(), row.path("snapshotTitle").asString(),
                     row.path("snapshotBody").asString(), concepts(row.path("concepts")), row.path("body").asString()));
         }
-        List<ReminderCriteria.Mark> marks = criteria.marks(details.get(current), corpus, details, dismissed);
+        List<ReminderCriteria.Mark> marks;
+        try {
+            marks = criteria.marks(details.get(current), corpus, details, dismissed);
+        } catch (ReminderCriteria.RegexTimeoutException timeout) {
+            // 노트 본문은 남기지 않는다
+            log.warn("전에 배운 내용 알림의 정규식이 시간 상한을 넘어 표시 없이 답했다. note={}", noteId);
+            marks = List.of();
+        }
         List<ReminderResponse> items = marks.stream().map(mark -> {
             SourceNote source = records.get(mark.source().noteId());
             return new ReminderResponse(mark.label(), mark.key(), mark.current().start(), mark.current().end(), mark.current().surface(), mark.timing(),
