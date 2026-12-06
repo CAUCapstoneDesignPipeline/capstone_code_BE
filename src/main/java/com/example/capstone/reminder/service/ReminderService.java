@@ -1,31 +1,161 @@
 package com.example.capstone.reminder.service;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.feature.service.FeatureFlagService;
+import com.example.capstone.note.service.NoteService;
+import com.example.capstone.reminder.domain.ReminderCriteria;
+import com.example.capstone.reminder.domain.ReminderKeyword;
 import com.example.capstone.reminder.dto.request.ReminderDismissalRequest;
 import com.example.capstone.reminder.dto.request.ReminderEventRequest;
+import com.example.capstone.reminder.dto.response.NoteRemindersResponse;
+import com.example.capstone.reminder.dto.response.ReminderResponse;
 import com.example.capstone.reminder.repository.ReminderDismissalRepository;
 import com.example.capstone.reminder.repository.ReminderEventRepository;
+import com.example.capstone.reminder.repository.ReminderSourceRepository;
 import com.example.capstone.user.repository.AppUserRepository;
 
-/** 전에 배운 내용 알림의 그만 보기와 열람 기록. 플래그 reminder가 이 계정에 꺼져 있으면 쓰지 않는다. */
+/** 전에 배운 내용 알림의 조회, 그만 보기, 열람 기록. 플래그 reminder가 이 계정에 꺼져 있으면 읽거나 쓰지 않는다. */
 @Service
 public class ReminderService {
+    /** 같은 key의 개념 항목을 합칠 때 남기는 언급 수(AI experiments/reminder/prepare.py의 to_record_concepts와 같다). */
+    private static final int MERGED_MENTIONS = 20;
+    private static final Comparator<ReminderCriteria.Mention> MENTION_ORDER =
+            Comparator.comparingInt(ReminderCriteria.Mention::start).thenComparingInt(ReminderCriteria.Mention::end);
+
     private final FeatureFlagService features;
     private final AppUserRepository users;
+    private final NoteService notes;
     private final ReminderDismissalRepository dismissals;
     private final ReminderEventRepository events;
+    private final ReminderSourceRepository sources;
+    private final ReminderCriteria criteria;
 
-    public ReminderService(FeatureFlagService features, AppUserRepository users, ReminderDismissalRepository dismissals,
-            ReminderEventRepository events) {
+    public ReminderService(FeatureFlagService features, AppUserRepository users, NoteService notes, ReminderDismissalRepository dismissals,
+            ReminderEventRepository events, ReminderSourceRepository sources, ReminderCriteria criteria) {
         this.features = features;
         this.users = users;
+        this.notes = notes;
         this.dismissals = dismissals;
         this.events = events;
+        this.sources = sources;
+        this.criteria = criteria;
+    }
+
+    /**
+     * 노트의 표시. 확인 순서는 노트 소유(없거나 남의 노트면 노트 조회와 같은 404) → 플래그다. 꺼진 계정과 분석된 적이 없는 노트는 빈 응답이다.
+     * 여러 조회가 한 시점의 DB를 보도록 REPEATABLE READ로 읽는다(세는 데 쓴 노트가 본문을 읽기 전에 지워지거나 다시 분석되어도 어긋나지 않는다).
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public NoteRemindersResponse list(UUID user, UUID noteId) {
+        notes.requireOwned(user, noteId);
+        if (!features.reminderEnabled(user)) {
+            return NoteRemindersResponse.empty(noteId);
+        }
+        List<ReminderCriteria.Keys> all = new ArrayList<>();
+        for (JsonNode row : sources.keywords(user)) {
+            List<String> keys = new ArrayList<>();
+            for (JsonNode label : row.path("labels")) {
+                String key = key(label.asString());
+                if (key != null) {
+                    keys.add(key);
+                }
+            }
+            all.add(new ReminderCriteria.Keys(row.path("noteId").asString(), text(row.path("topicId")), row.path("when").asLong(), keys));
+        }
+        ReminderCriteria.Corpus corpus = new ReminderCriteria.Corpus(all);
+        String current = noteId.toString();
+        if (!corpus.contains(current)) {
+            return NoteRemindersResponse.empty(noteId);   // 분석된 적이 없다
+        }
+        Set<String> dismissed = new HashSet<>(dismissals.keywordKeys(user));
+        Set<UUID> wanted = new HashSet<>();
+        wanted.add(noteId);
+        criteria.sources(current, corpus, dismissed).forEach(id -> wanted.add(UUID.fromString(id)));
+
+        Map<String, ReminderCriteria.Keys> summaries = new HashMap<>();
+        all.forEach(k -> summaries.put(k.id(), k));
+        Map<String, SourceNote> records = new LinkedHashMap<>();
+        Map<String, ReminderCriteria.Note> details = new LinkedHashMap<>();
+        for (JsonNode row : sources.notes(user, wanted)) {
+            ReminderCriteria.Keys summary = summaries.get(row.path("noteId").asString());
+            SourceNote record = new SourceNote(row.path("noteVersion").asInt(), row.path("title").asString(), text(row.path("topicId")),
+                    text(row.path("topicName")));
+            records.put(summary.id(), record);
+            details.put(summary.id(), new ReminderCriteria.Note(summary.id(), summary.topic(), summary.when(), row.path("snapshotTitle").asString(),
+                    row.path("snapshotBody").asString(), concepts(row.path("concepts")), row.path("body").asString()));
+        }
+        List<ReminderCriteria.Mark> marks = criteria.marks(details.get(current), corpus, details, dismissed);
+        List<ReminderResponse> items = marks.stream().map(mark -> {
+            SourceNote source = records.get(mark.source().noteId());
+            return new ReminderResponse(mark.label(), mark.key(), mark.current().start(), mark.current().end(), mark.current().surface(), mark.timing(),
+                    new ReminderResponse.Source(UUID.fromString(mark.source().noteId()), source.title(),
+                            source.topicId() == null ? null : UUID.fromString(source.topicId()), source.topicName(), source.noteVersion(),
+                            mark.source().start(), mark.source().end(), mark.source().text()));
+        }).toList();
+        return new NoteRemindersResponse(noteId, records.get(current).noteVersion(), items);
+    }
+
+    /** 응답에 쓰는 노트 값: 분석 snapshot의 version, 지금 제목, 최상위 주제. */
+    private record SourceNote(int noteVersion, String title, String topicId, String topicName) {
+    }
+
+    /** 분석 결과의 키워드 이름 → 키. 비었거나 정규화한 키가 200자를 넘으면 쓰지 않는다(null). */
+    private static String key(String label) {
+        String key = ReminderKeyword.normalize(label);
+        if (key.isEmpty() || key.codePointCount(0, key.length()) > ReminderKeyword.MAX_LENGTH) {
+            return null;
+        }
+        return key;
+    }
+
+    /**
+     * 개념 항목 → 기준의 개념. 키가 같은 항목은 하나로 합친다: 이름은 앞(항목 id 순)의 것, 언급은 위치 순으로 합쳐 앞의 20개
+     * (실험이 노트 기록을 만들 때와 같다).
+     */
+    private static List<ReminderCriteria.Concept> concepts(JsonNode items) {
+        Map<String, String> labels = new LinkedHashMap<>();
+        Map<String, List<ReminderCriteria.Mention>> mentions = new HashMap<>();
+        Map<String, Integer> counts = new HashMap<>();
+        for (JsonNode item : items) {
+            String label = item.path("label").asString();
+            String key = key(label);
+            if (key == null) {
+                continue;
+            }
+            labels.putIfAbsent(key, label);
+            counts.merge(key, 1, Integer::sum);
+            List<ReminderCriteria.Mention> list = mentions.computeIfAbsent(key, k -> new ArrayList<>());
+            for (JsonNode m : item.path("mentions")) {
+                list.add(new ReminderCriteria.Mention(m.path("startOffset").asInt(), m.path("endOffset").asInt(), m.path("surface").asString()));
+            }
+        }
+        List<ReminderCriteria.Concept> out = new ArrayList<>();
+        labels.forEach((key, label) -> {
+            List<ReminderCriteria.Mention> list = mentions.get(key);
+            if (counts.get(key) > 1) {
+                list = list.stream().sorted(MENTION_ORDER).limit(MERGED_MENTIONS).toList();
+            }
+            out.add(new ReminderCriteria.Concept(label, key, list));
+        });
+        return out;
+    }
+
+    private static String text(JsonNode value) {
+        return value == null || value.isNull() || value.isMissingNode() ? null : value.asString();
     }
 
     /** 꺼져 있으면 GET /graph/bridges가 꺼진 기능에 쓰는 응답과 같은 404다. 입력 검증보다 먼저 부른다. */
