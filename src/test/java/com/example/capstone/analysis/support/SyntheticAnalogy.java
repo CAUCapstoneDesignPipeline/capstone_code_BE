@@ -34,6 +34,8 @@ public final class SyntheticAnalogy {
     public volatile boolean hypothesesFailed;
     /** 가상 대응 글을 길게 만든다(요약 600자, 첫 다른 주제의 대응 개념 글 1,000자). 임베딩 묶음이 가상 대응마다 따로 나뉜다. */
     public volatile boolean longHypotheses;
+    /** 고르기가 한 요청 안의 i번째 질의마다 후보 순서를 i칸 돌려 답한다(글이 같은 질의들이 서로 다른 후보를 1위로 갖게 한다). */
+    public volatile boolean rotateRankings;
     /** 경로에 처음 들어올 때 부르는 훅(그 경로의 n번째 호출 전에). 값은 경로와 호출 순번이다. */
     public volatile java.util.function.BiConsumer<String,Integer> onCall;
     /** 요청 내용으로 실패·지연을 정한다(failures와 같은 값을 돌려주고, null이면 failures를 본다). 경로와 요청을 받는다. */
@@ -47,7 +49,7 @@ public final class SyntheticAnalogy {
     public volatile String blockPath;
     public volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
 
-    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;onCall=null;failureFor=null;mappingFor=null;verdictFor=null;counts.clear();synchronized(active) { active.clear();peak.clear(); }blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;rotateRankings=false;onCall=null;failureFor=null;mappingFor=null;verdictFor=null;counts.clear();synchronized(active) { active.clear();peak.clear(); }blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
 
     /** 요청 처리를 시작·끝낸다(끝은 응답을 다 쓴 뒤). */
     public void begin(String path) { synchronized(active) { peak.merge(path,active.merge(path,1,Integer::sum),Math::max); } }
@@ -115,10 +117,11 @@ public final class SyntheticAnalogy {
                 r.putObject("usage").put("inputTokens",100).put("outputTokens",20);
             }
             case "/analogy/rankings" -> {
-                ArrayNode out=r.putArray("rankings");
+                ArrayNode out=r.putArray("rankings");int at=0;
                 for(var query:q.path("queries")) {
                     List<String> own=markers(query.path("text").asString());var candidates=new ArrayList<JsonNode>();query.path("candidates").forEach(candidates::add);
                     candidates.sort(Comparator.comparingLong((JsonNode c)->-markers(c.path("text").asString()).stream().filter(own::contains).count()).thenComparing(c->c.path("candidateId").asString()));
+                    if(rotateRankings) java.util.Collections.rotate(candidates,-at);at++;
                     ArrayNode ranked=out.addObject().put("paragraphId",query.path("paragraphId").asString()).put("status","ranked").putArray("ranked");
                     candidates.stream().limit(10).forEach(c->ranked.add(c.path("candidateId").asString()));
                 }

@@ -290,10 +290,14 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void yieldingMidFlowPublishesTheCardsVerifiedSoFar() throws Exception {
         UUID a=pair("독점","상한");
         UUID waiting=note("W",null,"기다리는 노트");
-        // 순위 앞의 후보 둘이 한 묶음으로 함께 돌므로, 둘째 후보의 대응 작성 응답이 늦게 오는 동안 다른 작업이 기다리게 해 첫째 후보의 검사가 끝난 뒤 둘째 후보가 양보하게 한다.
+        // 순위 앞의 후보 둘이 한 묶음으로 함께 돈다. 첫 후보의 검사 요청이 서버에 닿은 것(그 뒤에는 양보를 보지 않는다)을 신호로 삼아, 그때까지 붙잡아 둔 둘째 후보의 대응 작성 응답을
+        // 풀면서 다른 작업이 기다리게 한다. 그러면 둘째 후보만 검사 앞에서 양보한다.
+        var firstVerifying=new CountDownLatch(1);
         server.analogy.failureFor=(path,request)->{
-            if(path.equals("/analogy/mappings") && request.path("a").path("quote").asString().contains("상한")) {
-                try { Thread.sleep(800); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+            String quote=request.path("a").path("quote").asString();
+            if(path.equals("/verifications/analogies") && quote.contains("독점")) firstVerifying.countDown();
+            if(path.equals("/analogy/mappings") && quote.contains("상한")) {
+                try { assertTrue(firstVerifying.await(30,TimeUnit.SECONDS)); } catch(InterruptedException e) { throw new IllegalStateException(e); }
                 jdbc.update("update note set analysis_rerequested=true where id=?",waiting);
             }
             return null;
@@ -651,11 +655,13 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void whenSeveralCandidatesFailTheYieldWinsOverAnOrdinaryFailure() throws Exception {
         UUID a=pair("독점","상한","선점");
         UUID waiting=note("W",null,"기다리는 노트");
-        // 순위 1은 계약 위반 응답이고, 순위 2는 응답이 늦게 오는 동안 다른 작업이 기다려 검사 앞에서 양보한다. 순위 0은 그 전에 통과한다.
+        // 순위 1은 계약 위반 응답이고, 순위 2는 순위 0의 검사 요청이 닿은 뒤에 응답이 오면서 다른 작업이 기다려 검사 앞에서 양보한다.
+        var firstVerifying=new CountDownLatch(1);
         server.analogy.failureFor=(path,request)->{
             if(path.equals("/analogy/mappings") && rank(request)==1) return "422";
+            if(path.equals("/verifications/analogies") && rank(request)==0) firstVerifying.countDown();
             if(path.equals("/analogy/mappings") && rank(request)==2) {
-                try { Thread.sleep(1000); } catch(InterruptedException e) { throw new IllegalStateException(e); }
+                try { assertTrue(firstVerifying.await(30,TimeUnit.SECONDS)); } catch(InterruptedException e) { throw new IllegalStateException(e); }
                 jdbc.update("update note set analysis_rerequested=true where id=?",waiting);
             }
             return null;
@@ -663,6 +669,43 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID job=submit(a);run(job);
         assertEquals(List.of("partial","YIELDED","1"),run(job,"status","reason","cards"),"실패가 여럿이면 대체 > 양보 > 그 밖의 순서로 하나를 고른다");
         assertEquals(List.of("독점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
+    }
+
+    @Test void aCandidateThatCannotBePreparedStopsTheBatchThereAndKeepsTheCardsAheadOfIt() throws Exception {
+        UUID a=pair("독점","상한","선점");
+        // 순위 2(선점)의 후보 문단 구간이 본문 밖을 가리키게 해 그 후보를 준비하다가 예외가 나게 한다(DB 읽기 실패를 흉내 내는 가장 가까운 방법이다).
+        UUID b=jdbc.queryForObject("select id from note where user_id=? and title='B'",UUID.class,userId);
+        assertEquals(1,jdbc.update("update note_paragraph set end_offset=end_offset+100000 where note_id=? and ordinal=2",b));
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("독점 절","상한 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList(),"준비에 실패한 후보 앞 순위의 카드는 남는다");
+        assertEquals(List.of("partial","INTERNAL","2"),run(job,"status","reason","cards"));
+        assertEquals(2,count("/analogy/mappings"));
+    }
+
+    @Test void candidatesWithTheSameMemoKeyAreNotRunTogetherAndTheLaterOneReusesTheEarlierResult() throws Exception {
+        // 두 질의 문단과 두 후보 문단의 글이 모두 같아 두 후보의 보관 키가 같다. 고르기는 서로 다른 후보를 1위로 준다.
+        UUID a=pair("독점","독점");
+        server.analogy.rotateRankings=true;
+        UUID job=submit(a);run(job);
+        assertEquals(2,published(job).size());
+        assertEquals(1,count("/analogy/mappings"),"같은 키는 한 묶음에서 함께 부르지 않고 앞의 결과를 보관한 뒤 다음 묶음에서 쓴다");
+        assertEquals(1,count("/verifications/analogies"));
+        assertEquals(List.of("completed","1","2"),run(job,"status","attempts","cards"));
+    }
+
+    @Test void aCandidateWithAMappedMemoOnlyVerifiesAndDoesNotUseAnAttempt() throws Exception {
+        UUID a=pair("독점","상한","선점");
+        // 첫 분석: 순위 1의 검사가 계약 위반 응답이라 그 후보는 대응 작성만 보관된다(mapped). 순위 0·2는 통과해 보관된다.
+        server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && rank(request)==1?"422":null;
+        UUID first=submit(a);run(first);
+        assertEquals(List.of("partial","INVALID_RESPONSE","1"),run(first,"status","reason","cards"));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='mapping' and value->>'status'='mapped'",Integer.class,userId));
+        server.analogy.failureFor=null;server.paths.clear();server.requests.clear();clearInvocations(analogyResults);
+        // 둘째 분석: 세 후보가 한 묶음에 든다(보관한 결과를 쓰는 둘과 검사 전 하나). 대응 작성은 부르지 않고 순위 1의 검사만 부르며 시도로 세지 않는다.
+        UUID second=submit(a);run(second);
+        assertEquals(0,count("/analogy/mappings"));assertEquals(1,count("/verifications/analogies"));
+        assertEquals(List.of("독점 절","상한 절","선점 절"),published(second).stream().map(AnalogyFlowIntegrationTest::section).toList());
+        assertEquals(List.of("completed","0","3"),run(second,"status","attempts","cards"));
     }
 
     // ---- helpers
