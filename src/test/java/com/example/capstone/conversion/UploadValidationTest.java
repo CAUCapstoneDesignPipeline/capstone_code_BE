@@ -26,8 +26,8 @@ class UploadValidationTest {
     private void rejected(byte[] bytes,String media,ErrorCode expected) { assertEquals(expected,assertThrows(ApiException.class,()->storage().put(new ByteArrayInputStream(bytes),media)).errorCode()); }
     @Test void rejectsDeclaredMismatchDamagedBytesLimitsAndActivePdf() throws Exception {
         rejected(png(),"application/pdf",ErrorCode.UNSUPPORTED_FILE_TYPE);byte[] damaged=png();damaged[damaged.length-1]^=1;rejected(damaged,"image/png",ErrorCode.UNSUPPORTED_FILE_TYPE);
-        rejected(new byte[10_485_761],"image/png",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
-        rejected(pdf(d->{for(int i=0;i<20;i++)d.addPage(new PDPage());}),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
+        rejected(new byte[31_457_281],"image/png",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
+        rejected(pdf(d->{for(int i=0;i<60;i++)d.addPage(new PDPage());}),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
         rejected(pdf(d->d.getPage(0).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(2000,2000))),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
         rejected(pdf(d->d.getPage(0).getCOSObject().setFloat(COSName.getPDFName("UserUnit"),100)),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
         rejected(pdf(d->d.getDocumentCatalog().getCOSObject().setString(COSName.getPDFName("JavaScript"),"forbidden")),"application/pdf",ErrorCode.UNSUPPORTED_FILE_TYPE);
@@ -46,14 +46,30 @@ class UploadValidationTest {
         }
     }
     @Test void exactBytePageAndPixelLimitsAndInheritedGeometry() throws Exception {
-        byte[] small=png();int padding=10_485_760-small.length-12;var padded=new ByteArrayOutputStream();padded.write(small,0,small.length-12);
-        var output=new DataOutputStream(padded);output.writeInt(padding);byte[] kind="npAD".getBytes(java.nio.charset.StandardCharsets.US_ASCII),data=new byte[padding];output.write(kind);output.write(data);var crc=new java.util.zip.CRC32();crc.update(kind);crc.update(data);output.writeInt((int)crc.getValue());padded.write(small,small.length-12,12);
-        var store=storage();assertEquals(10_485_760,store.put(new ByteArrayInputStream(padded.toByteArray()),"image/png").bytes());
+        // 파일 한도(31,457,280바이트) 그대로의 PNG. 청크 하나의 한도(10,485,760바이트)는 그대로라 덧붙이는 자리를 넷으로 나눈다.
+        byte[] small=png();int padding=31_457_280-small.length;var padded=new ByteArrayOutputStream();padded.write(small,0,small.length-12);
+        var output=new DataOutputStream(padded);byte[] kind="npAD".getBytes(java.nio.charset.StandardCharsets.US_ASCII);var crc=new java.util.zip.CRC32();
+        for(int chunk=0,left=padding-4*12;chunk<4;chunk++) { int n=chunk<3?left/4:left-3*(left/4);byte[] data=new byte[n];output.writeInt(n);output.write(kind);output.write(data);crc.reset();crc.update(kind);crc.update(data);output.writeInt((int)crc.getValue()); }
+        padded.write(small,small.length-12,12);assertEquals(31_457_280,padded.size());
+        var store=storage();assertEquals(31_457_280,store.put(new ByteArrayInputStream(padded.toByteArray()),"image/png").bytes());
         assertEquals(1,store.put(new ByteArrayInputStream(pdf(d->d.getPage(0).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(1200,1200)))),"application/pdf").pages());
-        assertEquals(20,store.put(new ByteArrayInputStream(pdf(d->{d.getPage(0).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(10,10));for(int i=1;i<20;i++)d.addPage(new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(10,10)));})),"application/pdf").pages());
+        assertEquals(60,store.put(new ByteArrayInputStream(pdf(d->{d.getPage(0).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(10,10));for(int i=1;i<60;i++)d.addPage(new PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(10,10)));})),"application/pdf").pages());
         byte[] giant=small.clone();java.nio.ByteBuffer.wrap(giant,16,8).putInt(5001).putInt(5000);crc.reset();crc.update(giant,12,17);java.nio.ByteBuffer.wrap(giant,29,4).putInt((int)crc.getValue());rejected(giant,"image/png",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
         rejected(pdf(d->d.getPage(0).getCOSObject().removeItem(COSName.MEDIA_BOX)),"application/pdf",ErrorCode.UNSUPPORTED_FILE_TYPE);
         rejected(pdf(d->{try{d.protect(new org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy("owner","user",new org.apache.pdfbox.pdmodel.encryption.AccessPermission()));}catch(Exception e){throw new IllegalStateException(e);}}),"application/pdf",ErrorCode.UNSUPPORTED_FILE_TYPE);
+    }
+    /**
+     * 쪽 크기 검사는 300DPI 기준이고 그려 보는 것은 72DPI다. 300DPI로 25MP 바로 아래(960×1440pt=4000×6000)인 큰 쪽 60장이
+     * 운영과 같은 -Xmx256m 자식에서 통과한다(300DPI로 그리던 때는 두 번째 쪽에서 힙이 모자랐다). 25MP를 넘는 쪽은 그대로 거부한다.
+     */
+    @Test void sixtyLargestAllowedPagesPassWithinHeapAndOversizedPagesStillFail() throws Exception {
+        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null));
+        var large=new org.apache.pdfbox.pdmodel.common.PDRectangle(960,1440);
+        assertEquals(60,store.put(new ByteArrayInputStream(pdf(d->{d.getPage(0).setMediaBox(large);for(int i=1;i<60;i++)d.addPage(new PDPage(large));})),"application/pdf").pages());
+        // 1000×1440pt는 300DPI로 4167×6000px라 25MP를 넘는다. 둘째 쪽의 MediaBox와 첫 쪽의 CropBox를 따로 본다.
+        var over=new org.apache.pdfbox.pdmodel.common.PDRectangle(1000,1440);
+        rejected(pdf(d->{d.getPage(0).setMediaBox(large);d.addPage(new PDPage(over));}),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
+        rejected(pdf(d->{d.getPage(0).setMediaBox(large);d.getPage(0).getCOSObject().setItem(COSName.CROP_BOX,over.getCOSArray());}),"application/pdf",ErrorCode.UPLOAD_LIMIT_EXCEEDED);
     }
     @Test void rejectsOversizedNestedFormInlineImageBeforeRendering() throws Exception {
         byte[] bytes=pdf(d->{try{

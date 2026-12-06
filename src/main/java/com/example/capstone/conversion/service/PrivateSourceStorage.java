@@ -13,7 +13,8 @@ import static com.example.capstone.conversion.service.ConversionErrors.*;
 
 @Component
 public class PrivateSourceStorage implements SourceStorage {
-    public static final int MAX_BYTES=10_485_760;
+    public static final int MAX_BYTES=31_457_280;
+    public static final int MAX_PAGES=60;
     private final ConversionProperties config;
     private final Semaphore validators=new Semaphore(1);
     public PrivateSourceStorage(ConversionProperties config) { this.config=config; }
@@ -61,7 +62,7 @@ public class PrivateSourceStorage implements SourceStorage {
             byte[] output=child.getInputStream().readNBytes(128);
             if(child.exitValue()==3)throw limit();if(child.exitValue()!=0 || output.length>=128)throw unsupported();
             String result=new String(output,java.nio.charset.StandardCharsets.US_ASCII);String prefix="OK "+type+" ";
-            if(!result.startsWith(prefix))throw unsupported();int pages=Integer.parseInt(result.substring(prefix.length()));if(pages<1 || pages>20)throw unsupported();return pages;
+            if(!result.startsWith(prefix))throw unsupported();int pages=Integer.parseInt(result.substring(prefix.length()));if(pages<1 || pages>MAX_PAGES)throw unsupported();return pages;
         } finally {
             if(child!=null) { if(child.isAlive())child.destroyForcibly();child.waitFor(5,TimeUnit.SECONDS);child.getInputStream().close();child.getErrorStream().close();child.getOutputStream().close(); }
             validators.release();
