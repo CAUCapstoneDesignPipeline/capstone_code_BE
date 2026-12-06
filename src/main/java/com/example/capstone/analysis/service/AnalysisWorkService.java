@@ -27,9 +27,10 @@ public class AnalysisWorkService {
     private final AnalysisInvalidationService invalidation;
     private final com.example.capstone.analysis.repository.AnalysisResultRepository results;
     private final ExternalKnowledgeService externalKnowledge;
-    private final com.example.capstone.analysis.repository.AnalogyResultRepository analogies;
+    private final com.example.capstone.analysis.repository.AnalogyRunRepository analogyRuns;
+    private final com.example.capstone.global.feature.service.FeatureFlagService features;
     private final com.example.capstone.analysis.config.AnalysisBatchProperties batch;
-    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyResultRepository analogies,com.example.capstone.analysis.config.AnalysisBatchProperties batch) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogies=analogies;this.batch=batch; }
+    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyRunRepository analogyRuns,com.example.capstone.global.feature.service.FeatureFlagService features,com.example.capstone.analysis.config.AnalysisBatchProperties batch) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogyRuns=analogyRuns;this.features=features;this.batch=batch; }
     @Transactional
     public JsonNode submit(UUID user,UUID note) { return submit(user,note,null); }
     @Transactional
@@ -157,25 +158,18 @@ public class AnalysisWorkService {
                 AiResponseValidator.hash(request.toString()),result.body(),result.attempts(),result.durationMs());
         if(!repository.lockValid(work.userId(),work.id(),work.leaseToken())) throw new LeaseLostException();
     }
-    @Transactional public void complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output) { publish(work,output,List.of()); }
     /**
-     * 비슷한 개념 카드(docs #55)를 기존 결과와 같은 트랜잭션에 게시한다. 작업을 게시했으면 true, 대체·취소돼 게시하지 않았으면 false다.
-     * 카드가 없으면 complete(work,output)과 같다. 카드 저장이 실패하면 AnalogyPublishException으로 이 트랜잭션 전체를 되돌린다.
-     * 호출자는 카드 없이 다시 게시한다. savepoint로 카드만 되돌리지 않는 이유: 실패한 native 쿼리는 Hibernate가 트랜잭션을
-     * rollback-only로 표시해 savepoint로 되돌려도 커밋이 실패하고 기존 결과까지 잃는다.
+     * 일반 결과(공유 키워드 경로, 새 결론 추천)를 게시하고 작업을 완료로 닫는다. 작업을 게시했으면 true, 대체·취소돼 게시하지 않았으면 false다.
+     * 같은 트랜잭션에서 그 노트의 더 오래된 작업의 대기 중인 추천 실행을 skipped·SUPERSEDED로 닫고, 비슷한 개념 추천이 노트 소유자에게 켜져 있으면
+     * 이 작업의 추천 실행을 대기로 만든다(docs #69 "추천 실행 줄"). 완료와 대기 행이 함께 커밋되므로 앱은 "완료인데 진행 상태 없음"을 보지 않는다.
+     * 비슷한 개념 카드는 추천 전용 worker가 따로 게시한다(AnalogyRunService.finish).
      */
-    @Transactional public boolean complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output,List<com.example.capstone.analysis.domain.AnalogyCard> cards) {
-        return publish(work,output,cards);
-    }
-    private boolean publish(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output,List<com.example.capstone.analysis.domain.AnalogyCard> cards) {
+    @Transactional public boolean complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output) {
         users.lockById(work.userId()).orElseThrow();
         if(!repository.lockValid(work.userId(),work.id(),work.leaseToken())) throw new LeaseLostException();
         if(!repository.inputsCurrent(work.userId(),work.id())) { repository.supersede(work.userId(),work.id(),work.leaseToken());return false; }
         if(!permitted(work)) { repository.cancelJob(work.id());return false; }
         results.publish(work,output);
-        if(!cards.isEmpty()) {
-            try { analogies.publish(work,cards); } catch(RuntimeException failure) { throw new AnalogyPublishException(failure); }
-        }
         if(!permitted(work) || !repository.inputsCurrent(work.userId(),work.id())) throw new LeaseLostException();
         if(!repository.lockRuntimeCurrent(work.id()) || !gate.stillAllowed())throw new LeaseLostException();
         if(!output.graphItems().isEmpty()) repository.advanceGraph(work.userId());
@@ -183,6 +177,8 @@ public class AnalysisWorkService {
         if(!repository.finish(work.id(),work.leaseToken(),"succeeded",null)) throw new LeaseLostException();
         repository.succeeded(work.userId(),work.noteId());
         externalKnowledge.enqueue(work.userId(),work.id(),work.noteId());
+        analogyRuns.supersedeQueued(work.userId(),work.noteId(),work.id());
+        if(features.analogyEnabled(work.userId())) analogyRuns.enqueue(work.id(),work.userId());
         return true;
     }
     @Transactional public void retireDisabled(Work work) {
@@ -196,6 +192,4 @@ public class AnalysisWorkService {
     }
     private boolean permitted(Work work) { return gate.allowed() && repository.runtimeCurrent(work.id()) && (!work.inputPolicy().startsWith("policy:") || configuration.configured()); }
     public static final class LeaseLostException extends RuntimeException { public LeaseLostException() { super("Analysis lease or input changed"); } }
-    /** 비슷한 개념 카드 저장 실패. 기존 결과와 함께 되돌렸으므로 카드 없이 다시 게시한다. */
-    public static final class AnalogyPublishException extends RuntimeException { public AnalogyPublishException(RuntimeException cause) { super("Analogy cards were not stored",cause); } }
 }

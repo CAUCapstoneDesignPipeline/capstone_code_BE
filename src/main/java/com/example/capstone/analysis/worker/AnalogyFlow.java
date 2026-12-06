@@ -37,21 +37,19 @@ import com.example.capstone.analysis.config.AnalogyProperties;
 import com.example.capstone.analysis.domain.AnalogyCard;
 import com.example.capstone.analysis.repository.AnalogyMemoRepository;
 import com.example.capstone.analysis.repository.AnalogyResultRepository;
-import com.example.capstone.analysis.repository.AnalogyRunRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository.CandidateNote;
 import com.example.capstone.analysis.repository.NoteParagraphRepository.Position;
 import com.example.capstone.analysis.service.AnalogyCaller;
 import com.example.capstone.analysis.service.AnalogyIndexService;
 import com.example.capstone.analysis.service.AnalogyIndexService.Text;
+import com.example.capstone.analysis.service.AnalogyRunService;
 import com.example.capstone.analysis.service.AnalogyStop;
-import com.example.capstone.analysis.service.AnalysisWorkService;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
-import com.example.capstone.global.feature.service.FeatureFlagService;
 
 /**
- * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). worker가 기존 두 흐름(공유 키워드 경로, R1·R2 도출)이 끝난 뒤
- * 같은 작업 안에서 부르고, 검사를 통과한 카드는 작업 게시와 함께 게시된다.
+ * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). 분석 작업이 기존 두 흐름(공유 키워드 경로, R1·R2 도출)의 결과를 게시하고
+ * 완료된 뒤, 추천 전용 worker(AnalogyWorker)가 그 작업의 추천 실행을 선점해 부른다(docs #69). 검사를 통과한 카드는 AnalogyRunService.finish가 따로 게시한다.
  * <ol>
  * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
  * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다. 가상 대응 작성은 문단 임베딩과 함께 시작하고,
@@ -61,8 +59,10 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 순위 앞에서부터 3개씩 묶어 동시에 돌리고 결과는 순위 순서로 받는다.
  * 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
- * 꺼진 계정은 플래그 조회 하나 뒤 아무것도 하지 않는다. 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
- * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 다른 분석 작업의 대기, 작업의 대체·lease를 확인한다. 색인·단계 결과 보관은 작업 게시와 따로 커밋한다.
+ * 플래그는 실행을 선점할 때 본다(도는 중에 꺼져도 끝까지 돈다). 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
+ * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 실행의 lease, 그 노트의 더 새 작업의 성공을 확인한다. 단계 기록(analysis_stage)은 그 작업의 job_id에
+ * 지금까지와 같은 stage_key("analogy:" + key)·operation·멱등 키로 남는다. 흐름 마감(flowLimit)은 돌기 시작할 때부터 세고, 일반 분석이 도는 동안
+ * 임베딩 차례를 기다린 시간만큼 늦춘다. AI 호출은 AiHttpClient의 뒤에서 도는 자리(전체-1)만 쓴다. 색인·단계 결과 보관·카드 게시는 따로 커밋한다.
  */
 @Component
 public class AnalogyFlow {
@@ -73,63 +73,36 @@ public class AnalogyFlow {
     static final int CONCURRENT_ATTEMPTS=3;
     /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
     static final int PAGE=512;
-    /** record의 published 값: 작업이 게시되지 않음, 카드 저장만 실패. */
-    public static final int NOT_PUBLISHED=-1,CARDS_FAILED=-2;
+    /** 일반 분석이 도는 동안 임베딩 차례를 다시 보는 간격. */
+    static final Duration HOLD=Duration.ofMillis(500);
     static final String UNASSIGNED="미분류";
-    private final FeatureFlagService features;
     private final AnalogyProperties properties;
     private final AnalogyIndexService index;
     private final NoteParagraphRepository paragraphs;
     private final AnalogyMemoRepository memos;
-    private final AnalogyRunRepository runs;
+    private final AnalogyRunService runs;
     private final AnalogyResultRepository results;
-    private final AnalysisWorkService work;
     private final AiHttpClient client;
     private final AiResponseValidator validator;
     private final AiPipelineConfiguration configuration;
     private final ObjectMapper mapper;
     private final TransactionTemplate transaction;
 
-    public AnalogyFlow(FeatureFlagService features,AnalogyProperties properties,AnalogyIndexService index,NoteParagraphRepository paragraphs,
-            AnalogyMemoRepository memos,AnalogyRunRepository runs,AnalogyResultRepository results,AnalysisWorkService work,AiHttpClient client,
+    public AnalogyFlow(AnalogyProperties properties,AnalogyIndexService index,NoteParagraphRepository paragraphs,
+            AnalogyMemoRepository memos,AnalogyRunService runs,AnalogyResultRepository results,AiHttpClient client,
             AiResponseValidator validator,AiPipelineConfiguration configuration,ObjectMapper mapper,TransactionTemplate transaction) {
-        this.features=features;this.properties=properties;this.index=index;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;
-        this.results=results;this.work=work;this.client=client;this.validator=validator;this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
-    }
-
-    /** 끝난 모양(DeveloperAnalogyRun). cards는 검사를 통과한 카드이고 게시는 작업 게시와 함께 한다. 토큰은 AI가 알려 주지 않았으면 null이다. */
-    public record Outcome(String status,String reason,int queries,int candidates,int attempts,List<AnalogyCard> cards,
-            Long inputTokens,Long outputTokens,Instant started,Instant finished) {
-        public Outcome { cards=List.copyOf(cards); }
-    }
-
-    /** 이 사용자에게 꺼져 있으면 null이다(플래그 조회 하나, AI 호출·쓰기 없음). 켜져 있으면 끝난 모양을 돌려주고 예외를 던지지 않는다. */
-    public Outcome run(Work job) {
-        try { if(!features.analogyEnabled(job.userId())) return null; }
-        catch(RuntimeException unknown) { log.warn("비슷한 개념 추천 플래그를 읽지 못해 흐름을 건너뛰었다: {} job={}",unknown.getClass().getName(),job.id());return null; }
-        var run=new Run(job);
-        run.execute();
-        return run.outcome();
+        this.properties=properties;this.index=index;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;
+        this.results=results;this.client=client;this.validator=validator;this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
     }
 
     /**
-     * 실행 기록을 작업당 한 행으로 남긴다(작업 게시와 따로 커밋). published는 게시한 카드 수, 작업이 게시되지 않았으면 NOT_PUBLISHED,
-     * 기존 결과만 게시되고 카드 저장이 실패했으면 CARDS_FAILED다. 기록이 실패해도 던지지 않는다.
+     * 선점한 실행 하나를 돌려 끝난 모양(DeveloperAnalogyRun)을 준다. cards는 검사를 통과하고 게시 직전 대조를 지난 카드다(게시는 부르는 쪽이 한다).
+     * 실패를 던지지 않는다. 실행의 lease를 잃었거나 서버가 내려가 실행을 놓았으면 null이고, 그때는 아무것도 적지 않는다(다음 선점이 대기로 되돌려 이어 돈다).
      */
-    public void record(Work job,Outcome outcome,int published) {
-        try {
-            String status=outcome.status(),reason=outcome.reason();int cards=outcome.cards().size();
-            if(published==NOT_PUBLISHED && !"skipped".equals(status)) { status="partial";reason=AnalogyStop.SUPERSEDED;cards=0; }
-            else if(published==CARDS_FAILED) { status="failed";reason="INTERNAL";cards=0; }
-            else if(published>=0) cards=published;
-            Instant finished="skipped".equals(status)?outcome.started():outcome.finished();
-            final String s=status,r=reason;final int c=cards;
-            transaction.executeWithoutResult(tx->runs.record(job.id(),job.userId(),s,r,outcome.queries(),outcome.candidates(),outcome.attempts(),c,
-                    outcome.inputTokens(),outcome.outputTokens(),outcome.started(),finished));
-        } catch(RuntimeException failure) {
-            // 기록 실패는 작업 결과와 무관하다. 내용은 남기지 않고 종류만 남긴다.
-            log.warn("비슷한 개념 추천 실행 기록을 남기지 못했다: {} job={}",failure.getClass().getName(),job.id());
-        }
+    public AnalogyRunService.Finished run(AnalogyRunService.Claimed claimed) {
+        var run=new Run(claimed);
+        run.execute();
+        return claimed.lost()?null:run.outcome();
     }
 
     private record Para(UUID id,UUID noteId,int ordinal,List<String> headingPath,String text,String textSha256,String positionKey,
@@ -153,10 +126,13 @@ public class AnalogyFlow {
     private record Scope(String topicName,List<CandidateNote> notes,int total) { }
     private interface Sink { void accept(long key,float[] vector); }
 
-    /** 작업 하나의 흐름. 이 작업의 AI 호출 경로(AnalogyCaller)이기도 하다. */
+    /** 추천 실행 하나의 흐름. 그 작업의 AI 호출 경로(AnalogyCaller)이기도 하다. */
     private final class Run implements AnalogyCaller {
+        private final AnalogyRunService.Claimed claimed;
         private final Work job;
-        private final Instant started=Instant.now(),deadline;
+        private final Instant started=Instant.now();
+        /** 흐름 마감. 돌기 시작할 때부터 flowLimit이고, 일반 분석 때문에 임베딩 차례를 기다린 만큼 늦춘다. */
+        private volatile Instant deadline;
         private final JsonNode note;
         private final List<AnalogyCard> cards=new ArrayList<>();
         private final AtomicLong input=new AtomicLong(),output=new AtomicLong();
@@ -167,26 +143,24 @@ public class AnalogyFlow {
         private int queries,candidates;
         private Instant finished;
 
-        Run(Work job) {
-            this.job=job;
-            Instant byJob=job.deadline().minus(properties.deadlineMargin()),byFlow=started.plus(properties.flowLimit());
-            deadline=byJob.isBefore(byFlow)?byJob:byFlow;
+        Run(AnalogyRunService.Claimed claimed) {
+            this.claimed=claimed;job=claimed.work();
+            deadline=started.plus(properties.flowLimit());
             note=job.documents().stream().filter(doc->doc.path("noteId").asString().equals(job.noteId().toString())).findFirst().orElse(null);
         }
-        Outcome outcome() {
-            return new Outcome(status,reason,queries,candidates,attempts.get(),cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
+        AnalogyRunService.Finished outcome() {
+            return new AnalogyRunService.Finished(status,reason,queries,candidates,attempts.get(),cards,measured.get()?input.get():null,measured.get()?output.get():null,started,finished);
         }
         void execute() {
             try {
-                if(read(()->runs.waiting(job.id(),job.noteId()))) { finish("skipped",AnalogyStop.YIELDED);return; }
-                if(Duration.between(Instant.now(),deadline).compareTo(properties.minimumTime())<0) { finish("skipped","TIME_BUDGET");return; }
                 if(note==null || !index.ready()) { finish("skipped","AI_UNAVAILABLE");return; }
                 int slots=CARDS-Math.max(0,results.openCardCount(job.userId(),job.noteId()));
                 if(slots<=0) { finish("skipped","CARD_LIMIT");return; }
                 flow(slots);
                 if(status==null) { recheck();finish("completed",null); }
             } catch(AnalogyStop stop) { stopped(stop.reason()); }
-            catch(AnalysisWorkService.LeaseLostException lost) { stopped(AnalogyStop.SUPERSEDED); }
+            // 실행의 lease를 잃었거나 서버가 내려간다. 이 실행자는 아무것도 적지 않는다.
+            catch(AnalogyRunService.LeaseLostException lost) { claimed.abandon(); }
             // 흐름 시간이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
             catch(AiCallException failure) { stopped(failure.retryable() && exhausted()?"TIMEOUT":failure.reason().name()); }
             catch(RuntimeException failure) {
@@ -196,13 +170,13 @@ public class AnalogyFlow {
             }
         }
         /**
-         * 흐름의 시간이 다 된 것·양보·대체는 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는 그때까지 카드가 있으면 partial,
-         * 없으면 failed다. 대체된 작업의 카드는 게시되지 않는다.
+         * 흐름의 시간이 다 된 것과 그 노트의 더 새 작업이 성공한 것(SUPERSEDED)은 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는
+         * 그때까지 카드가 있으면 partial, 없으면 failed다. SUPERSEDED면 카드를 모두 버린다.
          */
         private void stopped(String code) {
             if(AnalogyStop.SUPERSEDED.equals(code)) cards.clear();
             else recheck();
-            boolean partial=AnalogyStop.YIELDED.equals(code) || AnalogyStop.SUPERSEDED.equals(code) || "TIMEOUT".equals(code) && exhausted() || !cards.isEmpty();
+            boolean partial=AnalogyStop.SUPERSEDED.equals(code) || "TIMEOUT".equals(code) && exhausted() || !cards.isEmpty();
             finish(partial?"partial":"failed",code);
         }
         private boolean exhausted() { return !Instant.now().plusMillis(200).isBefore(deadline); }
@@ -304,7 +278,7 @@ public class AnalogyFlow {
                 for(int i=0;i<wave.size() && fresh<slots;i++) {
                     RuntimeException failure=made.get(i).failure();
                     if(failure!=null) {
-                        // 이 pick 앞의 카드는 남기고 뒤 순위의 결과는 넣지 않는다. 실패가 여럿이면 all()과 같이 대체 > 양보 > 그 밖(순위의 첫 실패) 순이다.
+                        // 이 pick 앞의 카드는 남기고 뒤 순위의 결과는 넣지 않는다. 실패가 여럿이면 all()과 같이 lease 잃음 > 대체 > 그 밖(순위의 첫 실패) 순이다.
                         for(Made later:made.subList(i,made.size())) if(later.failure()!=null && AnalogyFlow.rank(later.failure())>AnalogyFlow.rank(failure)) failure=later.failure();
                         throw failure;
                     }
@@ -342,7 +316,7 @@ public class AnalogyFlow {
 
         /**
          * 질의마다 최종 순위 앞의 TOP개(AnalogyRanking.order와 같다). 후보 임베딩을 노트 묶음 단위로 나눠 읽으며 질의마다 상위 몇 개만 남기고,
-         * 한쪽 상위에만 든 후보의 다른 쪽 순위를 세야 하면 한 번 더 읽는다. 읽는 사이마다 흐름 마감과 양보를 확인한다.
+         * 한쪽 상위에만 든 후보의 다른 쪽 순위를 세야 하면 한 번 더 읽는다. 읽는 사이마다 흐름 마감과 실행의 lease를 확인한다.
          */
         private List<List<AnalogyRanking.Scored>> rank(List<Para> queried,Map<UUID,Hypothesis> hypotheses,List<CandidateNote> notes) {
             var top=new AnalogyRanking.TopK(queried.stream().map(Para::vector).toList(),
@@ -419,7 +393,7 @@ public class AnalogyFlow {
         }
         /**
          * 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다. 묶음마다 하나씩 보내고(문단 임베딩이 끝난 뒤에 부른다), 묶음이 끝날 때마다
-         * 글이 다 찬 가상 대응부터 벡터를 보관해, 뒤의 묶음이 시간 초과·양보·흐름 마감으로 끊겨도 다음 분석이 끝난 묶음을 다시 보내지 않는다.
+         * 글이 다 찬 가상 대응부터 벡터를 보관해, 뒤의 묶음이 시간 초과·흐름 마감·재시작으로 끊겨도 다음 실행이 끝난 묶음을 다시 보내지 않는다.
          */
         private void embedHypotheses(Map<UUID,Hypothesis> out) {
             var texts=new ArrayList<Text>();var owners=new HashMap<String,Hypothesis>();var ids=new HashMap<Hypothesis,List<String>>();
@@ -633,28 +607,53 @@ public class AnalogyFlow {
             return context;
         }
         /**
-         * 이 작업의 단계 기록(stage_key "analogy:" + key)으로 멱등을 지키고, 보내기 전마다 흐름 마감·양보·작업의 대체를, 재전송 앞에서도
-         * 마감·양보와 reserveAttempt의 lease·입력·runtime을 확인한다. 재전송을 기다리기 전과 기다리는 동안에도 마감·양보를 본다. meta가 맞지 않거나 422 UNSUPPORTED_PROFILE이어도 격리하지 않고 이 응답만 버린다.
+         * 그 작업의 단계 기록(stage_key "analogy:" + key)으로 멱등을 지키고, 보내기 전마다 흐름 마감·실행의 lease·그 노트의 더 새 작업의 성공을, 재전송 앞에서도
+         * 마감과 reserveAttempt의 lease·더 새 작업·runtime을 확인한다. 재전송을 기다리기 전과 기다리는 동안에도 마감·lease를 본다.
+         * 임베딩은 일반 분석이 도는 동안 새로 보내지 않고 차례를 기다린다({@link #awaitEmbeddingTurn}). 이미 나간 요청은 끝까지 간다.
+         * meta가 맞지 않거나 422 UNSUPPORTED_PROFILE이어도 격리하지 않고 이 응답만 버린다.
          */
         @Override public JsonNode call(String key,AiOperation operation,ObjectNode request,String profile) {
             String stage="analogy:"+key;
             ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((job.id()+":"+stage).getBytes(StandardCharsets.UTF_8)).toString());
             guard();
-            if(!work.current(job)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
+            if(runs.superseded(claimed)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
             String hash=AiResponseValidator.hash(request.toString());
-            JsonNode previous=work.checkpoint(job,stage,hash);
+            JsonNode previous=runs.checkpoint(claimed,stage,hash);
             if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
-            // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·양보를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
-            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAttempt(job,stage,operation.name(),request); },this::guard);
+            boolean embedding=operation==AiOperation.EMBEDDINGS;
+            if(embedding) awaitEmbeddingTurn();
+            AiHttpClient.CallResult result;
+            try {
+                // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·lease를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
+                result=client.call(operation,request,deadline,()->{ guard();runs.reserveAttempt(claimed,stage,operation.name(),request); },this::guard,true);
+            } finally { if(embedding) index.releaseEmbeddingTurn(); }
             meta(profile,result.body());
-            work.checkpoint(job,stage,operation.name(),request,result);
+            runs.checkpoint(claimed,stage,operation.name(),request,result);
             JsonNode usage=result.body().path("usage");
             if(usage.isObject()) { input.addAndGet(usage.path("inputTokens").asLong());output.addAndGet(usage.path("outputTokens").asLong());measured.set(true); }
             return result.body();
         }
+        /**
+         * 임베딩 차례(이 서버의 추천용 임베딩 하나)를 얻는다. 일반 분석이 도는 동안(살아 있는 실행 중 분석 작업이 있는 동안)은 얻은 차례를 돌려주고 HOLD만큼 쉬며,
+         * 쉰 시간만큼 흐름 마감을 늦춘다(그 시간은 흐름의 300초에 넣지 않는다). 기다리는 동안에도 lease와 마감을 본다. LLM 단계는 이 기다림과 상관없이 계속 돈다.
+         */
+        private void awaitEmbeddingTurn() {
+            while(true) {
+                guard();
+                if(!index.embeddingTurn(HOLD.toMillis())) continue;
+                boolean running;
+                try { running=runs.analysisRunning(); } catch(RuntimeException failure) { index.releaseEmbeddingTurn();throw failure; }
+                if(!running) return;
+                index.releaseEmbeddingTurn();
+                long from=System.nanoTime();
+                try { Thread.sleep(HOLD.toMillis()); }
+                catch(InterruptedException interrupted) { Thread.currentThread().interrupt();throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
+                deadline=deadline.plusNanos(System.nanoTime()-from);
+            }
+        }
         private void guard() {
+            if(claimed.lost()) throw new AnalogyRunService.LeaseLostException();
             if(!Instant.now().isBefore(deadline)) throw new AiCallException(AiCallException.Reason.TIMEOUT);
-            if(read(()->runs.waiting(job.id(),job.noteId()))) throw new AnalogyStop(AnalogyStop.YIELDED);
         }
         private void meta(String profile,JsonNode body) {
             if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);
@@ -680,7 +679,7 @@ public class AnalogyFlow {
         }
         return out;
     }
-    /** 동시에 보내고 모두 끝날 때까지 기다린다. 실패가 여럿이면 대체 > 양보 > 그 밖(입력 순서의 첫 실패) 순으로 하나를 던진다. */
+    /** 동시에 보내고 모두 끝날 때까지 기다린다. 실패가 여럿이면 lease 잃음 > 대체 > 그 밖(입력 순서의 첫 실패) 순으로 하나를 던진다. */
     private static <T> List<T> all(List<Callable<T>> tasks) {
         var futures=tasks.stream().map(Concurrent::start).toList();var out=new ArrayList<T>(tasks.size());RuntimeException chosen=null;
         for(var future:futures) {
@@ -691,7 +690,8 @@ public class AnalogyFlow {
         return out;
     }
     private static int rank(RuntimeException failure) {
-        if(failure instanceof AnalysisWorkService.LeaseLostException || failure instanceof AnalogyStop stop && AnalogyStop.SUPERSEDED.equals(stop.reason())) return 2;
+        if(failure instanceof AnalogyRunService.LeaseLostException) return 3;
+        if(failure instanceof AnalogyStop stop && AnalogyStop.SUPERSEDED.equals(stop.reason())) return 2;
         return failure instanceof AnalogyStop?1:0;
     }
     private String key(Object... parts) {
