@@ -30,8 +30,8 @@ public class PdfTextConverter implements DocumentConverter {
     /** 공백을 뺀 글자 수의 쪽당 평균이 이보다 작으면 글자를 읽을 수 없는 파일로 본다. */
     static final int MIN_AVERAGE_CHARS = 80;
     static final int MAX_MARKDOWN_CHARS = 50_000;
-    static final int MAX_PAGES = 20;
-    static final int MAX_BYTES = 10_485_760;
+    static final int MAX_PAGES = 60;
+    static final int MAX_BYTES = 31_457_280;
     /** 한 쪽의 글자 위치 수 상한. 한도 안에 들어올 수 없는 쪽을 끝까지 읽지 않는다. */
     static final int MAX_GLYPHS_PER_PAGE = 100_000;
     private static final String SEPARATOR = "\n\n";

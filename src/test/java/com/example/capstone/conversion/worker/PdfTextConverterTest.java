@@ -28,7 +28,7 @@ class PdfTextConverterTest {
                 .put("attemptId", UUID.randomUUID().toString()).put("ownerId", UUID.randomUUID().toString()).put("conversionRevision", 1);
         request.putObject("source").put("fileId", UUID.randomUUID().toString()).put("contentSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
                 .put("mediaType", media).put("byteSize", bytes.length).put("pageCount", pages).put("objectRef", UUID.randomUUID().toString());
-        request.putObject("limits").put("maxBytes", 10_485_760).put("maxPages", 20).put("timeoutSeconds", 5).put("maxCostMicrounits", 1000);
+        request.putObject("limits").put("maxBytes", 31_457_280).put("maxPages", 60).put("timeoutSeconds", 5).put("maxCostMicrounits", 1000);
         return request;
     }
 
@@ -123,6 +123,16 @@ class PdfTextConverterTest {
             assertEquals("TEXT_LIMIT", result.path("pages").get(i).path("errorCode").asString());
         }
         assertEquals(2, result.path("mappings").size());
+    }
+
+    @Test void sixtyPagesAreReadAndSixtyOneFail() throws Exception {
+        var sixty = new java.util.ArrayList<String>();
+        for (int i = 0; i < 60; i++) sixty.add(lines(1, "page" + i));
+        var result = run(sixty);
+        assertEquals(60, result.path("pages").size());
+        assertEquals("converted", result.path("pages").get(59).path("status").asString());
+        sixty.add(lines(1, "extra"));
+        assertEquals("CONVERSION_FAILED", failure(converter, pdf(sixty), 61, "application/pdf"));
     }
 
     @Test void aSinglePageOverTheLimitFailsTheFile() throws Exception {

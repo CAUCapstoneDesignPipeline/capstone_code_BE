@@ -101,7 +101,8 @@ class CapstoneApplicationTest {
                         "analysis_dependency", "analysis_review_event", "analysis_graph_item", "analysis_runtime_fence", "source_file", "conversion_job", "conversion_confirmation", "conversion_submission", "recommendation_feedback", "recommendation_external_knowledge",
                         "mcp_oauth_client", "mcp_oauth_grant", "mcp_refresh_token", "feature_flag",
                         "note_paragraph_index", "note_paragraph", "analogy_memo", "analysis_analogy", "analysis_analogy_item",
-                        "analysis_analogy_run", "reminder_dismissal", "reminder_event", "note_link");
+                        "analysis_analogy_run", "reminder_dismissal", "reminder_event", "note_link",
+                        "conversion_page_usage", "conversion_spend");
         assertThat(query("SELECT count(*) FROM relation_type")).containsExactly("0");
         assertThat(query("SELECT count(*) FROM relation_type_rule")).containsExactly("0");
     }

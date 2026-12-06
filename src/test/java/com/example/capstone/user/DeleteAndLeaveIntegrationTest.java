@@ -271,7 +271,7 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
             checked.add(column.getKey());
         }
         assertThat(checked).contains("note.user_id","analysis_review_event.user_id","source_file.user_id","note_link.user_id",
-                "mcp_refresh_token.user_id","feature_flag.updated_by","analysis_job.user_id");
+                "mcp_refresh_token.user_id","feature_flag.updated_by","analysis_job.user_id","conversion_page_usage.user_id");
         assertThat(count("select count(*) from app_user where id=?",userId)).isZero();
         assertThat(jdbc.queryForObject("select updated_by is null from feature_flag where key='folder_link'",Boolean.class)).isTrue();
 
@@ -329,6 +329,7 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
         jdbc.update("insert into conversion_confirmation(job_id,user_id,file_id,idempotency_key,request_sha256,note_id,original_note_id,result_revision,note_version,mapping_status,source_sha256,markdown_sha256,mappings) values(?,?,?,?,?,?,?,1,0,'verified',?,?,'[]'::jsonb)",
                 conversion,user,file,"confirm-"+tag,hex("request"+key),n2,n2,hex("source"+key),hex("markdown"+key));
         jdbc.update("insert into conversion_submission(user_id,idempotency_key,file_id,job_id) values(?,?,?,?)",user,"submit-"+tag,file,conversion);
+        jdbc.update("insert into conversion_page_usage(user_id,period,used_pages,reserved_pages) values(?,'2026-12-01',3,0)",user);
         // 초기 그래프 표(사용자 열이 없는 표는 개념·후보를 거쳐 사용자에 닿는다)
         jdbc.update("insert into relation_type(code,label) values('fixture_relation','시험용') on conflict do nothing");
         UUID c1=concept(user,"A"+tag),c2=concept(user,"B"+tag),c3=concept(user,"C"+tag);
