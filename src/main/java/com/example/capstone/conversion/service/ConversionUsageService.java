@@ -47,9 +47,9 @@ public class ConversionUsageService {
 
     /**
      * 앱이 "손으로 쓴 내용이 있나요?"를 묻고 외부 전송 안내에 보일 회사. 질문을 보인 뒤 503을 받지 않도록 필기 변환을 받을 수 있는 설정
-     * (변환이 켜져 있고, 식별자·쪽당 비용·한 달 예산이 있음)일 때만 준다. 아니면 null이라 필드가 없다.
+     * (변환이 켜져 있고, AI 서버 호출 설정(주소·서비스 토큰)과 식별자·쪽당 비용·한 달 예산이 있음)일 때만 준다. 아니면 null이라 필드가 없다.
      */
-    public String externalProvider() { return config.handwritingBudgeted() && conversions.configured()?config.externalProvider():null; }
+    public String externalProvider() { return conversions.handwritingReady()?config.externalProvider():null; }
 
     /**
      * 새 필기 변환 작업이 파일의 쪽 수 전부를 이번 달에 잡아 둔다. 작업을 만드는 트랜잭션 안에서 불러야 한다(그래서 이미 열린 트랜잭션이 없으면 오류다).

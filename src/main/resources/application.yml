@@ -76,6 +76,14 @@ capstone:
     handwriting-provider: ${CAPSTONE_CONVERSION_HANDWRITING_PROVIDER:}
     handwriting-monthly-budget-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_MONTHLY_BUDGET_MICROUNITS:0}
     handwriting-page-cost-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_PAGE_COST_MICROUNITS:0}
+    # 필기 변환의 실행 자리. 쪽 동시 전송(1~8), 동시 작업(1~4), 실행 자리를 기다릴 수 있는 시간(60~86400초),
+    # 쪽 하나를 그리는 별도 프로세스의 시간 제한(1~120초)과 힙 상한(128~1024MiB).
+    handwriting:
+      page-concurrency: ${CAPSTONE_CONVERSION_HANDWRITING_PAGE_CONCURRENCY:1}
+      job-concurrency: ${CAPSTONE_CONVERSION_HANDWRITING_JOB_CONCURRENCY:1}
+      queue-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_QUEUE_SECONDS:1800}
+      render-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_SECONDS:30}
+      render-heap-mb: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_HEAP_MB:256}
   ai:
     enabled: ${CAPSTONE_AI_ENABLED:false}
     runtime:
