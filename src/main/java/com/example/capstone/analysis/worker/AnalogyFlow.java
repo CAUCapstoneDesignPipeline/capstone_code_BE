@@ -52,7 +52,8 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  * 같은 작업 안에서 부르고, 검사를 통과한 카드는 작업 게시와 함께 게시된다.
  * <ol>
  * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
- * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다.</li>
+ * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다. 가상 대응 작성은 문단 임베딩과 함께 시작하고,
+ * 임베딩 요청은 한 흐름에서 하나씩만 보낸다(문단 임베딩이 끝난 뒤 가상 대응 글 임베딩).</li>
  * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.
  * 후보 임베딩은 노트 묶음 단위로 나눠 읽고 질의마다 상위 몇 개만 남긴다(본문은 상위 후보만 읽는다). 후보 문단이 안전 상한을 넘으면 INPUT_LIMIT으로 멈춘다.</li>
  * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
@@ -136,6 +137,8 @@ public class AnalogyFlow {
     /** similarity는 후보 문단 id마다 검색 유사도다. */
     private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
     private record Pick(Para query,Para candidate,double similarity) { }
+    /** 노트의 주제 이름과 견줄 후보 노트들(total은 후보 문단 수). */
+    private record Scope(String topicName,List<CandidateNote> notes,int total) { }
     private interface Sink { void accept(long key,float[] vector); }
 
     /** 작업 하나의 흐름. 이 작업의 AI 호출 경로(AnalogyCaller)이기도 하다. */
@@ -214,19 +217,31 @@ public class AnalogyFlow {
 
         private void flow(int slots) {
             UUID user=job.userId(),id=job.noteId();
-            indexNote();
+            if(!index.segmented(index.state(user,id),note.path("bodySha256").asString())) index.segment(this,user,note);
+            List<List<Text>> missing=index.missing(user,id);
+            // 가상 대응 요청은 문단 글·주제 이름·다른 주제 목록만 쓰고 문단 임베딩은 쓰지 않는다(Para.vector는 rank에서만 쓴다). paragraphs()는 임베딩이 있는 문단만 주므로
+            // 앞의 queryLimit개 문단 글은 outline으로 먼저 읽어, 가상 대응 작성을 문단 임베딩과 함께 시작한다. 흐름을 끝내는 조건(NO_CANDIDATES·INPUT_LIMIT)이 이미 정해지면
+            // 가상 대응은 부르지 않고 문단 임베딩만 만든다(이 노트가 나중에 다른 노트의 후보가 된다).
+            List<Para> outline=read(()->paragraphs.outline(user,id,properties.queries())).stream().map(row->para(row,null,null,UNASSIGNED,"")).toList();
+            Scope early=outline.isEmpty()?null:scope(user,id);
+            Map<UUID,Hypothesis> hypotheses=null;
+            if(early!=null && early.total()>0 && early.total()<=properties.candidates()) {
+                // 문단 임베딩이 끝났을 때만 질의·후보 수를 남긴다(예전에는 임베딩이 끝난 뒤에 정했다).
+                List<Callable<Map<UUID,Hypothesis>>> both=List.of(
+                        ()->{ embedMissing(missing);queries=outline.size();candidates=early.total();return null; },
+                        ()->hypotheses(outline,early.topicName(),otherTopics(early.notes(),early.topicName())));
+                hypotheses=all(both).get(1);
+            } else embedMissing(missing);
             List<Para> own=read(()->paragraphs.paragraphs(user,id,properties.queries())).stream().map(row->para(row.fields(),row.vector(),null,UNASSIGNED,"")).toList();
             if(own.isEmpty()) { finish("skipped","NO_PARAGRAPHS");return; }
-            JsonNode root=read(()->paragraphs.root(user,id));
-            UUID rootId=root==null?null:UUID.fromString(root.path("id").asString());
-            String topicName=root==null?UNASSIGNED:AnalogyText.cut(root.path("name").asString(),TOPIC);
-            List<CandidateNote> notes=read(()->paragraphs.candidateNotes(user,id,rootId,properties.segmentProfile(),index.embeddingProfile()));
-            int total=notes.stream().mapToInt(CandidateNote::paragraphs).sum();
+            Scope scope=early!=null?early:scope(user,id);
+            List<CandidateNote> notes=scope.notes();String topicName=scope.topicName();int total=scope.total();
             if(total==0) { finish("skipped","NO_CANDIDATES");return; }
             queries=own.size();candidates=total;
             // 후보가 너무 많으면 순위 계산이 worker를 오래 붙잡는다. 가상 대응을 부르기 전에 흐름만 멈춘다.
             if(total>properties.candidates()) { stopped("INPUT_LIMIT");return; }
-            Map<UUID,Hypothesis> hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
+            if(hypotheses==null) hypotheses=hypotheses(own,topicName,otherTopics(notes,topicName));
+            embedHypotheses(hypotheses);
             // 가상 대응이 failed인 문단도 질의다. 가상 대응 글이 없으므로 기준 순위만 쓴다(계약 4단계).
             List<List<AnalogyRanking.Scored>> tops=rank(own,hypotheses,notes);
             Map<Position,Para> found=candidates(tops,notes);
@@ -264,6 +279,14 @@ public class AnalogyFlow {
                 if(cards.size()>before && state!=AnalogyResultRepository.Prior.OPEN) fresh++;
             }
         }
+        /** 노트의 최상위 주제 이름과 견줄 후보 노트. */
+        private Scope scope(UUID user,UUID id) {
+            JsonNode root=read(()->paragraphs.root(user,id));
+            UUID rootId=root==null?null:UUID.fromString(root.path("id").asString());
+            String topicName=root==null?UNASSIGNED:AnalogyText.cut(root.path("name").asString(),TOPIC);
+            List<CandidateNote> notes=read(()->paragraphs.candidateNotes(user,id,rootId,properties.segmentProfile(),index.embeddingProfile()));
+            return new Scope(topicName,notes,notes.stream().mapToInt(CandidateNote::paragraphs).sum());
+        }
         private AnalogyResultRepository.Pair pair(Pick pick) {
             return new AnalogyResultRepository.Pair(side(job.noteId(),pick.query()),side(pick.candidate().noteId(),pick.candidate()));
         }
@@ -271,11 +294,12 @@ public class AnalogyFlow {
             return new AnalogyCard.Side(noteId,0,paragraph.headingPath(),paragraph.positionKey(),paragraph.textSha256());
         }
 
-        /** 요청 노트를 이 작업의 본문으로 색인한다. */
-        private void indexNote() {
-            UUID user=job.userId(),id=job.noteId();
-            if(!index.segmented(index.state(user,id),note.path("bodySha256").asString())) index.segment(this,user,note);
-            all(index.missing(user,id).stream().map(batch->(Callable<Void>)()->{ index.store(user,id,index.embed(this,batch));return null; }).toList());
+        /**
+         * 임베딩이 없는 문단을 묶음마다 하나씩 임베딩해 바로 저장한다. 추천용 임베딩 요청은 한 흐름에서 하나씩만 보낸다(AI 서버는 임베딩을 잠금 하나로 하나씩 계산해
+         * 동시에 보내면 뒤 요청이 AI의 시간 제한에 걸려 다시 보내진다). 가상 대응 글의 임베딩도 이것이 끝난 뒤에 하나씩 보내므로 둘이 겹치지 않는다.
+         */
+        private void embedMissing(List<List<Text>> batches) {
+            for(var batch:batches) index.store(job.userId(),job.noteId(),index.embed(this,batch));
         }
 
         /**
@@ -325,7 +349,7 @@ public class AnalogyFlow {
                     .limit(OTHER_TOPICS).map(Map.Entry::getKey).sorted().toList();
         }
 
-        /** 질의 문단마다 가상 대응과 그 글의 임베딩. 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다(기준 순위만 쓴다). */
+        /** 질의 문단마다 가상 대응(글의 임베딩은 embedHypotheses가 붙인다). 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다(기준 순위만 쓴다). */
         private Map<UUID,Hypothesis> hypotheses(List<Para> own,String topicName,List<String> otherTopics) {
             Map<UUID,Hypothesis> out=new ConcurrentHashMap<>();var misses=new ArrayList<Para>();
             for(Para query:own) {
@@ -353,8 +377,13 @@ public class AnalogyFlow {
                 }
                 return null;
             }).toList());
-            // 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다. 묶음이 끝날 때마다 글이 다 찬 가상 대응부터 벡터를 보관해,
-            // 뒤의 묶음이 시간 초과·양보·흐름 마감으로 끊겨도 다음 분석이 끝난 묶음을 다시 보내지 않는다.
+            return out;
+        }
+        /**
+         * 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다. 묶음마다 하나씩 보내고(문단 임베딩이 끝난 뒤에 부른다), 묶음이 끝날 때마다
+         * 글이 다 찬 가상 대응부터 벡터를 보관해, 뒤의 묶음이 시간 초과·양보·흐름 마감으로 끊겨도 다음 분석이 끝난 묶음을 다시 보내지 않는다.
+         */
+        private void embedHypotheses(Map<UUID,Hypothesis> out) {
             var texts=new ArrayList<Text>();var owners=new HashMap<String,Hypothesis>();var ids=new HashMap<Hypothesis,List<String>>();
             for(var hypothesis:out.values()) {
                 if(hypothesis.vectors!=null || hypothesis.texts.isEmpty()) continue;
@@ -362,24 +391,20 @@ public class AnalogyFlow {
                 for(String text:hypothesis.texts) { String id="g"+texts.size();texts.add(new Text(id,text));owners.put(id,hypothesis);mine.add(id); }
                 ids.put(hypothesis,mine);
             }
-            var embedded=new ConcurrentHashMap<String,float[]>();
-            all(index.batches(texts).stream().map(batch->(Callable<Void>)()->{
+            var embedded=new HashMap<String,float[]>();
+            for(var batch:index.batches(texts)) {
                 embedded.putAll(index.embed(this,batch));
                 var touched=new java.util.LinkedHashSet<Hypothesis>();for(Text text:batch) touched.add(owners.get(text.id()));
                 for(Hypothesis hypothesis:touched) keep(hypothesis,ids.get(hypothesis),embedded);
-                return null;
-            }).toList());
-            return out;
-        }
-        /** 가상 대응 글이 모두 임베딩됐으면 벡터를 붙이고 보관한다. 묶음 여럿이 동시에 끝나도 한 번만 보관한다. */
-        private void keep(Hypothesis hypothesis,List<String> ids,Map<String,float[]> embedded) {
-            synchronized(hypothesis) {
-                if(hypothesis.vectors!=null) return;
-                var vectors=new ArrayList<float[]>();
-                for(String id:ids) { float[] vector=embedded.get(id);if(vector==null) return;vectors.add(vector); }
-                write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",hypothesis.key,hypothesis.value,AnalogyIndexService.encode(vectors)));
-                hypothesis.vectors=List.copyOf(vectors);
             }
+        }
+        /** 가상 대응 글이 모두 임베딩됐으면 벡터를 붙이고 보관한다. 글이 여러 묶음에 걸치면 마지막 묶음이 끝날 때 한 번 보관한다. */
+        private void keep(Hypothesis hypothesis,List<String> ids,Map<String,float[]> embedded) {
+            if(hypothesis.vectors!=null) return;
+            var vectors=new ArrayList<float[]>();
+            for(String id:ids) { float[] vector=embedded.get(id);if(vector==null) return;vectors.add(vector); }
+            write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",hypothesis.key,hypothesis.value,AnalogyIndexService.encode(vectors)));
+            hypothesis.vectors=List.copyOf(vectors);
         }
         private ObjectNode hypothesesRequest(List<Para> batch,String topicName,List<String> otherTopics) {
             ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",properties.hypothesesProfile());

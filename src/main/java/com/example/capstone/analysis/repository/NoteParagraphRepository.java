@@ -173,6 +173,11 @@ public class NoteParagraphRepository {
                 +" where p.user_id=:user and p.note_id=:note and p.embedding is not null order by p.ordinal limit :limit",Map.of("user",user,"note",note,"limit",limit))
                 .stream().map(row->new Paragraph(db.tree(row[0]),vector((byte[])row[1]))).toList();
     }
+    /** 분석한 노트의 문단 앞의 limit개(임베딩이 있든 없든, 문서 순서)의 정보. 임베딩은 읽지 않는다. */
+    public List<JsonNode> outline(UUID user,UUID note,int limit) {
+        return db.rows("select jsonb_build_object("+FIELDS+")::text from note_paragraph p where p.user_id=:user and p.note_id=:note order by p.ordinal limit :limit",
+                Map.of("user",user,"note",note,"limit",limit));
+    }
     /**
      * 견줄 후보 노트: 같은 사용자의 다른 노트 가운데 최상위 주제가 다른 노트(노트 id 순). 색인이 지금 본문·profile과 맞고 임베딩이 다 된 노트만 쓴다.
      * root가 null(미분류 노트)이면 주제가 있는 노트만, 아니면 최상위 주제가 다르거나 미분류인 노트다. 미분류끼리는 견주지 않는다.

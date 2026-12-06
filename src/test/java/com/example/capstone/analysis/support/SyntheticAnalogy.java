@@ -36,11 +36,22 @@ public final class SyntheticAnalogy {
     public volatile boolean longHypotheses;
     /** 경로에 처음 들어올 때 부르는 훅(그 경로의 n번째 호출 전에). 값은 경로와 호출 순번이다. */
     public volatile java.util.function.BiConsumer<String,Integer> onCall;
+    /** 요청 내용으로 실패·지연을 정한다(failures와 같은 값을 돌려주고, null이면 failures를 본다). 경로와 요청을 받는다. */
+    public volatile java.util.function.BiFunction<String,JsonNode,String> failureFor;
+    /** 대응 작성의 상태(card·none)·검사 결과(pass·idea-fail·item-fail)를 요청 내용으로 정한다(null이면 mapping·verdict). */
+    public volatile java.util.function.Function<JsonNode,String> mappingFor,verdictFor;
+    /** 경로마다 동시에 처리 중인 요청 수의 최댓값(reset 뒤). 임베딩 요청이 겹쳤는지 본다. */
+    public final Map<String,Integer> peak=new ConcurrentHashMap<>();
+    private final Map<String,Integer> active=new java.util.HashMap<>();
     private final Map<String,Integer> counts=new ConcurrentHashMap<>();
     public volatile String blockPath;
     public volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
 
-    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;onCall=null;counts.clear();blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;onCall=null;failureFor=null;mappingFor=null;verdictFor=null;counts.clear();synchronized(active) { active.clear();peak.clear(); }blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+
+    /** 요청 처리를 시작·끝낸다(끝은 응답을 다 쓴 뒤). */
+    public void begin(String path) { synchronized(active) { peak.merge(path,active.merge(path,1,Integer::sum),Math::max); } }
+    public void end(String path) { synchronized(active) { active.merge(path,-1,Integer::sum); } }
 
     public static boolean handles(String path) { return path.startsWith("/analogy/") || path.equals("/verifications/analogies"); }
 
@@ -58,7 +69,9 @@ public final class SyntheticAnalogy {
         int count=counts.merge(path,1,Integer::sum);
         var hook=onCall;if(hook!=null) hook.accept(path,count);
         if(path.equals(blockPath)) { entered.countDown();release.await(30,TimeUnit.SECONDS); }
-        String failure=failures.getOrDefault(path+"#"+count,failures.get(path));if(failure==null) return null;
+        var by=failureFor;String failure=by==null?null:by.apply(path,request);
+        if(failure==null) failure=failures.getOrDefault(path+"#"+count,failures.get(path));
+        if(failure==null) return null;
         if(failure.startsWith("sleep:")) { Thread.sleep(Long.parseLong(failure.substring(6)));return null; }
         return switch(failure) {
             case "503" -> new Reply(503,"{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}");
@@ -112,8 +125,8 @@ public final class SyntheticAnalogy {
                 r.putObject("usage").put("inputTokens",300).put("outputTokens",10);
             }
             case "/analogy/mappings" -> {
-                var items=items(q);
-                if(!"card".equals(mapping) || items.size()<2) { r.put("status","none").putNull("card");r.put("noneReason",items.size()<2?"too_few_items":"declined").put("droppedItems",0); }
+                var items=items(q);var by=mappingFor;String state=by==null?mapping:by.apply(q);
+                if(!"card".equals(state) || items.size()<2) { r.put("status","none").putNull("card");r.put("noneReason",items.size()<2?"too_few_items":"declined").put("droppedItems",0); }
                 else {
                     ObjectNode card=r.put("status","card").putObject("card").put("idea","먼저 잡은 쪽이 계속 쓰지 못하게 한 번에 쓰는 양을 묶는다.");
                     card.set("items",items);card.put("difference","한쪽은 다음 차례를 정해 두고 다른 쪽은 다시 경쟁한다.");
@@ -122,13 +135,13 @@ public final class SyntheticAnalogy {
                 r.putObject("usage").put("inputTokens",500).put("outputTokens",80);
             }
             case "/verifications/analogies" -> {
-                var outcomes=new ArrayList<String>();
+                var outcomes=new ArrayList<String>();var by=verdictFor;String kind=by==null?verdict:by.apply(q);
                 ArrayNode verdicts=r.putArray("itemVerdicts");int index=0;
                 for(var item:q.path("card").path("items")) {
-                    String outcome="item-fail".equals(verdict) && index++==0?"fail":"pass";outcomes.add(outcome);
+                    String outcome="item-fail".equals(kind) && index++==0?"fail":"pass";outcomes.add(outcome);
                     verdicts.addObject().put("itemRef",item.path("itemRef").asString()).put("outcome",outcome).put("reason","합성 판정");
                 }
-                String idea="idea-fail".equals(verdict)?"fail":"pass";outcomes.add(idea);outcomes.add("pass");
+                String idea="idea-fail".equals(kind)?"fail":"pass";outcomes.add(idea);outcomes.add("pass");
                 r.putObject("ideaVerdict").put("outcome",idea).put("reason","합성 판정");
                 r.putObject("differenceVerdict").put("outcome","pass").put("reason","합성 판정");
                 r.put("overall",outcomes.stream().allMatch("pass"::equals)?"pass":outcomes.contains("fail")?"fail":"uncertain");

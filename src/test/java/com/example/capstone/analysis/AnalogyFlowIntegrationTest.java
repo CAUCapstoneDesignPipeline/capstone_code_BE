@@ -518,6 +518,66 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("skipped","NO_CANDIDATES"),run(job,"status","reason"));
     }
 
+    // ---- 임베딩은 하나씩, 가상 대응은 문단 임베딩과 겹쳐서, 대응 작성은 묶음으로 동시에
+
+    @Test void analogyEmbeddingRequestsOfAFlowAreSentOneAtATime() throws Exception {
+        note("B",topic("운영체제"),body("개요","항목0","항목1"));drainIdle();server.paths.clear();server.requests.clear();
+        // A는 색인되지 않았고 문단이 많아 문단 임베딩이 묶음 둘 이상이다. 가상 대응 글이 길어 가상 대응 글 임베딩도 묶음이 여럿이다.
+        UUID a=note("A",topic("네트워크"),body("개요",java.util.stream.IntStream.range(0,16).mapToObj(i->"항목"+i).toArray(String[]::new)));
+        server.analogy.longHypotheses=true;
+        server.analogy.failureFor=(path,request)->path.equals("/embeddings")?"sleep:80":null;
+        UUID job=submit(a);run(job);
+        assertTrue(embeddings()>=4,"묶음이 여럿이어야 겹침을 볼 수 있다");
+        assertEquals(1,server.analogy.peak.get("/embeddings"),"추천용 임베딩 요청은 어느 순간에도 하나만 나가 있다");
+        assertEquals(16,jdbc.queryForObject("select count(*) from note_paragraph where note_id=? and embedding is not null",Integer.class,a),"문단 임베딩은 모두 저장된다");
+        assertEquals("completed",run(job,"status").getFirst());
+    }
+
+    @Test void hypothesesStartWhileTheParagraphEmbeddingIsStillInFlight() throws Exception {
+        note("B",topic("운영체제"),body("개요","독점","상한"));drainIdle();server.paths.clear();server.requests.clear();
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));
+        server.analogy.blockPath="/embeddings";server.analogy.entered=new CountDownLatch(1);server.analogy.release=new CountDownLatch(1);
+        UUID job=submit(a);
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var future=executor.submit(worker::runOne);
+            assertTrue(server.analogy.entered.await(20,TimeUnit.SECONDS),"문단 임베딩 요청이 막혀 있다");
+            for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);count("/analogy/hypotheses")==0 && System.nanoTime()-until<0;) Thread.sleep(50);
+            assertEquals(1,count("/analogy/hypotheses"),"문단 임베딩이 끝나기 전에 가상 대응 요청이 나간다: "+server.paths);
+            assertEquals(1,embeddings(),"가상 대응 글 임베딩은 문단 임베딩이 끝난 뒤에 나간다");
+            server.analogy.release.countDown();
+            assertTrue(future.get(30,TimeUnit.SECONDS));
+        } finally { server.analogy.release.countDown(); }
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
+        assertEquals(2,embeddings());assertEquals(1,server.analogy.peak.get("/embeddings"));
+        assertEquals(List.of("completed","2","2"),run(job,"status","queries","cards"));
+    }
+
+    @Test void flowEndingConditionsStillIndexTheNoteButNeverCallTheHypothesisModel() throws Exception {
+        // NO_CANDIDATES: 견줄 노트가 없다. 문단 임베딩은 만들어 저장하고(이 노트가 나중에 다른 노트의 후보가 된다) 가상 대응은 부르지 않는다.
+        UUID lonely=note("L",topic("운영체제"),body("개요","독점","상한"));
+        UUID job=submit(lonely);run(job);
+        assertEquals(List.of("skipped","NO_CANDIDATES"),run(job,"status","reason"));
+        assertEquals(0,count("/analogy/hypotheses"));assertEquals(1,embeddings());
+        assertEquals(List.of("2","ready"),List.of(String.valueOf(jdbc.queryForObject("select count(*) from note_paragraph where note_id=? and embedding is not null",Integer.class,lonely)),
+                jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,lonely)));
+        // INPUT_LIMIT: 후보 문단이 안전 상한(40개)을 넘는다. 이때도 문단 임베딩은 만들어 저장한다.
+        note("B",topic("네트워크"),body("B>C",java.util.stream.IntStream.range(0,41).mapToObj(i->"항목"+i).toArray(String[]::new)));drainIdle();
+        UUID a=note("A",topic("데이터베이스"),body("A>B","독점","상한"));
+        server.paths.clear();server.requests.clear();
+        job=submit(a);run(job);
+        assertEquals(List.of("failed","INPUT_LIMIT","43","0"),run(job,"status","reason","candidates","cards"));
+        assertTrue(server.paths.stream().noneMatch(p->p.equals("/analogy/hypotheses") || p.equals("/analogy/rankings")),server.paths.toString());
+        assertEquals(1,embeddings());
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,a));
+        assertEquals(2,jdbc.queryForObject("select count(*) from note_paragraph where note_id=? and embedding is not null",Integer.class,a));
+        // NO_PARAGRAPHS: 임베딩할 문단이 없다.
+        UUID tiny=note("S",topic("보안"),"짧은 노트");
+        server.paths.clear();server.requests.clear();
+        job=submit(tiny);run(job);
+        assertEquals(List.of("skipped","NO_PARAGRAPHS"),run(job,"status","reason"));
+        assertEquals(0,count("/analogy/hypotheses"));assertEquals(0,embeddings());
+    }
+
     // ---- helpers
 
     private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
@@ -529,6 +589,8 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
     private void drainIdle() { for(int i=0;i<100 && worker.runOne();i++) { } }
     private int count(String table,UUID user) { return jdbc.queryForObject("select count(*) from "+table+" where user_id=?",Integer.class,user); }
+    /** 추천용 임베딩 요청 수(기존 그래프 흐름의 한 글자 개념 이름 임베딩은 세지 않는다). */
+    private long embeddings() { return server.requests.stream().filter(r->r.has("expectedDimensions") && r.path("items").valueStream().anyMatch(i->i.path("text").asString().length()>1)).count(); }
     private long count(String path) { return server.paths.stream().filter(path::equals).count(); }
     private String body(UUID note) { return jdbc.queryForObject("select body from note where id=?",String.class,note); }
     private List<String> run(UUID job,String... columns) {
