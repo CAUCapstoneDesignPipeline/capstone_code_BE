@@ -2,6 +2,7 @@ package com.example.capstone.analysis;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -271,6 +272,17 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1,count("/analogy/rankings"),"503 뒤 재전송 전에 양보한다");
         assertEquals(List.of("partial","YIELDED","0"),run(job,"status","reason","cards"));
         assertEquals(1,jdbc.queryForObject("select attempts from analysis_stage where job_id=? and operation='ANALOGY_RANKINGS'",Integer.class,job));
+    }
+    @Test void yieldsBeforeWaitingOutARetryAfter() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID waiting=note("W",null,"기다리는 노트");
+        server.analogy.failures.put("/analogy/rankings","503:30");
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/rankings")) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
+        long started=System.nanoTime();
+        UUID job=submit(a);run(job);
+        assertTrue(Duration.ofNanos(System.nanoTime()-started).compareTo(Duration.ofSeconds(15))<0,"Retry-After 30초를 기다리지 않고 양보한다");
+        assertEquals(1,count("/analogy/rankings"));
+        assertEquals(List.of("partial","YIELDED","0"),run(job,"status","reason","cards"));
     }
     @Test void yieldingMidFlowPublishesTheCardsVerifiedSoFar() throws Exception {
         UUID a=pair("독점","상한");

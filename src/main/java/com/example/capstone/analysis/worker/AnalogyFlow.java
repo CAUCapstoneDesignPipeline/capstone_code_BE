@@ -554,7 +554,7 @@ public class AnalogyFlow {
         }
         /**
          * 이 작업의 단계 기록(stage_key "analogy:" + key)으로 멱등을 지키고, 보내기 전마다 흐름 마감·양보·작업의 대체를, 재전송 앞에서도
-         * 마감·양보와 reserveAttempt의 lease·입력·runtime을 확인한다. meta가 맞지 않거나 422 UNSUPPORTED_PROFILE이어도 격리하지 않고 이 응답만 버린다.
+         * 마감·양보와 reserveAttempt의 lease·입력·runtime을 확인한다. 재전송을 기다리기 전과 기다리는 동안에도 마감·양보를 본다. meta가 맞지 않거나 422 UNSUPPORTED_PROFILE이어도 격리하지 않고 이 응답만 버린다.
          */
         @Override public JsonNode call(String key,AiOperation operation,ObjectNode request,String profile) {
             String stage="analogy:"+key;
@@ -564,7 +564,8 @@ public class AnalogyFlow {
             String hash=AiResponseValidator.hash(request.toString());
             JsonNode previous=work.checkpoint(job,stage,hash);
             if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
-            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAttempt(job,stage,operation.name(),request); });
+            // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·양보를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
+            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAttempt(job,stage,operation.name(),request); },this::guard);
             meta(profile,result.body());
             work.checkpoint(job,stage,operation.name(),request,result);
             JsonNode usage=result.body().path("usage");

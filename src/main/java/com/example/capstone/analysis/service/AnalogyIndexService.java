@@ -240,7 +240,7 @@ public class AnalogyIndexService {
             ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((run+":"+key).getBytes(StandardCharsets.UTF_8)).toString());
             Runnable yieldToAnalysis=()->{ if(read(runs::waiting)) throw new AnalogyStop(AnalogyStop.YIELDED); };
             yieldToAnalysis.run();
-            JsonNode body=client.call(operation,request,Instant.now().plus(CALL_LIMIT),yieldToAnalysis).body();
+            JsonNode body=client.call(operation,request,Instant.now().plus(CALL_LIMIT),yieldToAnalysis,yieldToAnalysis).body();
             if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);
             return body;
         }

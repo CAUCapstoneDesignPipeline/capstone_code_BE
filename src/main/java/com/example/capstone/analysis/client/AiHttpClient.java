@@ -86,7 +86,7 @@ public final class AiHttpClient {
     public boolean configured() { return http != null; }
     /** readiness는 분석 호출의 동시 실행 자리를 쓰지 않는다. 호출 빈도는 AiActivationService의 짧은 캐시가 줄인다. */
     public void ready(Set<String> requiredProfiles) {
-        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), Instant.now().plusSeconds(3), () -> { }, false);
+        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), Instant.now().plusSeconds(3), () -> { }, null, false);
         schemas.validate("Readiness", response.body());
         Set<String> actual = new HashSet<>(); response.body().path("profileVersions").forEach(n -> actual.add(n.asString()));
         if (!actual.containsAll(requiredProfiles)) throw new AiCallException(AiCallException.Reason.PROFILE);
@@ -95,6 +95,13 @@ public final class AiHttpClient {
         return call(operation,payload,deadline,()->{ });
     }
     public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt) {
+        return call(operation,payload,deadline,reserveAttempt,null);
+    }
+    /**
+     * beforeWait가 있으면 429·503 뒤 Retry-After(또는 backoff)만큼 기다리기 전과 기다리는 동안 1초마다 부른다. 던지면 기다리지 않고 그 예외로 끝난다
+     * (비슷한 개념 추천이 다른 분석 작업에 양보하는 자리). 기다림이 deadline을 넘으면 기다리지 않고 TIMEOUT이다. null이면 지금까지와 같다.
+     */
+    public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait) {
         schemas.validate(operation.requestSchema(), payload);
         validator.validateRequest(payload);
         byte[] body = mapper.writeValueAsBytes(payload);
@@ -106,11 +113,11 @@ public final class AiHttpClient {
         Duration callLimit=operation == AiOperation.EMBEDDINGS ? config.embeddingTimeout() : config.callTimeout();
         Duration readCeiling=Duration.ofSeconds(operation == AiOperation.EMBEDDINGS ? 35 : 125);
         var result = exchange(operation.path(), body, requestId,
-                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,true);
+                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,beforeWait,true);
         validator.validate(operation, payload, result.body());
         return result;
     }
-    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,boolean limited) {
+    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited) {
         if (!configured()) throw configuration();
         // 한 작업이 여러 호출을 동시에 보내므로 자리가 빌 때까지 마감 안에서 기다린다. 마감까지 자리가 없으면 UNAVAILABLE이다.
         if (limited) {
@@ -171,8 +178,15 @@ public final class AiHttpClient {
                 }
                 if (attempt == config.maxAttempts()) throw last;
                 delay += delay == 0 ? 0 : ThreadLocalRandom.current().nextLong(Math.min(250, delay) + 1);
+                if (beforeWait != null) beforeWait.run();
                 if (!Instant.now().plusMillis(delay).isBefore(deadline)) throw new AiCallException(AiCallException.Reason.TIMEOUT);
-                try { Thread.sleep(delay); } catch (InterruptedException interrupted) {
+                try {
+                    if (beforeWait == null) Thread.sleep(delay);
+                    else for (long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay), left; (left = end - System.nanoTime()) > 0; ) {
+                        Thread.sleep(Math.max(1, Math.min(1000, TimeUnit.NANOSECONDS.toMillis(left))));
+                        if (end - System.nanoTime() > 0) beforeWait.run();
+                    }
+                } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt(); throw new AiCallException(AiCallException.Reason.UNAVAILABLE);
                 }
             }
