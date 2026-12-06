@@ -55,5 +55,10 @@ class ConversionUsagePeriodTest {
         assertThrows(IllegalArgumentException.class, () -> props(0, "x".repeat(81), 0, 0));
         assertThrows(IllegalArgumentException.class, () -> props(0, "", -1, 0));
         assertThrows(IllegalArgumentException.class, () -> props(0, "", 0, -1));
+        assertDoesNotThrow(() -> props(0, "", ConversionProperties.MAX_MICROUNITS, ConversionProperties.MAX_MICROUNITS));
+        assertThrows(IllegalArgumentException.class, () -> props(0, "", ConversionProperties.MAX_MICROUNITS + 1, 1));
+        assertThrows(IllegalArgumentException.class, () -> props(0, "", 1, ConversionProperties.MAX_MICROUNITS + 1));
+        // 한 달 예산 이하로만 오르는 지출에 쪽당 비용을 더해도 bigint를 넘지 않는다
+        assertTrue(ConversionProperties.MAX_MICROUNITS + ConversionProperties.MAX_MICROUNITS < Long.MAX_VALUE);
     }
 }

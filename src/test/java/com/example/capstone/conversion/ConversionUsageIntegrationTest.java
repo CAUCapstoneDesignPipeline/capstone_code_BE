@@ -511,4 +511,118 @@ class ConversionUsageIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0, jdbc.queryForObject("select count(*) from conversion_page_usage where user_id=?", Integer.class, userId));
         assertNull(jdbc.queryForObject("select counted_pages from conversion_job where id=?", Integer.class, late));
     }
+
+    // ---- 보강 ----
+
+    @Test void 꺼낼_때의_일괄_TIMEOUT은_시도_두_번을_다_쓴_작업의_만료된_임대도_정산한다() {
+        UUID user = newUser();
+        Job spent = job(user, 4, "running", LATER);
+        jdbc.update("update conversion_job set attempt=2, lease_until=clock_timestamp()-interval '1 second' where id=?", spent.id);
+        Job leased = job(user, 3, "running", LATER);
+        jdbc.update("update conversion_job set attempt=2 where id=?", leased.id);
+        assertEquals("0:7", row(user, dec()));
+        service.claim(UUID.randomUUID());
+        assertEquals("failed:0:0", state(spent.id));
+        assertEquals("TIMEOUT", jdbc.queryForObject("select error_code from conversion_job where id=?", String.class, spent.id));
+        assertEquals("running:3:-", state(leased.id), "임대가 남은 작업은 건드리지 않는다");
+        assertEquals("0:3", row(user, dec()));
+    }
+
+    @Test void 결과_반영과_취소가_겹쳐도_한_번만_정산한다() throws Exception {
+        for (int round = 0; round < 10; round++) {
+            UUID user = newUser();
+            Job j = job(user, 5, "running", LATER);
+            var barrier = new CyclicBarrier(2);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var finish = pool.submit(() -> { barrier.await(10, TimeUnit.SECONDS); tx.executeWithoutResult(s -> repository.finish(j.id, j.lease, finishResponse(3, 2), null, 3)); return null; });
+                var cancel = pool.submit(() -> { barrier.await(10, TimeUnit.SECONDS); tx.executeWithoutResult(s -> repository.cancel(user, j.id)); return null; });
+                finish.get(30, TimeUnit.SECONDS);
+                cancel.get(30, TimeUnit.SECONDS);
+            } finally { pool.shutdownNow(); }
+            int counted = jdbc.queryForObject("select coalesce(counted_pages,-1) from conversion_job where id=?", Integer.class, j.id);
+            assertTrue(counted == 3 || counted == 0, "센 쪽은 3(결과가 먼저)이거나 0(취소가 먼저)이다: " + counted);
+            assertEquals(counted + ":0", row(user, j.period));
+            assertTrue(state(j.id).startsWith("cancelled:0:") || state(j.id).startsWith("succeeded:0:"));
+        }
+    }
+
+    @Test void 서비스의_결과_반영과_취소가_겹쳐도_한_번만_정산한다() throws Exception {
+        for (int round = 0; round < 5; round++) {
+            UUID user = newUser();
+            Job j = job(user, 5, "running", LATER);
+            var barrier = new CyclicBarrier(2);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var finish = pool.submit(() -> { barrier.await(10, TimeUnit.SECONDS); service.finish(user, j.id, j.lease, attemptOf(j), finishResponse(3, 2), null); return null; });
+                var cancel = pool.submit(() -> { barrier.await(10, TimeUnit.SECONDS); service.cancel(user, j.id); return null; });
+                finish.get(30, TimeUnit.SECONDS);
+                cancel.get(30, TimeUnit.SECONDS);
+            } finally { pool.shutdownNow(); }
+            int counted = jdbc.queryForObject("select coalesce(counted_pages,-1) from conversion_job where id=?", Integer.class, j.id);
+            assertEquals(counted + ":0", row(user, j.period));
+            assertTrue(counted == 3 || counted == 0);
+        }
+    }
+
+    // ---- 정산이 어긋났을 때의 경고 로그 ----
+
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> capture() {
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        ((ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ConversionRepository.class)).addAppender(appender);
+        return appender;
+    }
+    void release(ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender) {
+        ((ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ConversionRepository.class)).detachAppender(appender);
+    }
+
+    @Test void 사용량_줄이_없으면_경고를_남기고_작업은_끝낸다() {
+        UUID user = newUser();
+        Job j = job(user, 4, "queued", LATER);
+        jdbc.update("delete from conversion_page_usage where user_id=?", user);
+        var appender = capture();
+        try {
+            service.cancel(user, j.id);
+            assertEquals("cancelled:0:0", state(j.id));
+            var warnings = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).map(e -> e.getFormattedMessage()).toList();
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.getFirst().contains(j.id.toString()) && warnings.getFirst().contains("released=4"), warnings.getFirst());
+            assertFalse(warnings.getFirst().contains(user.toString()), "사용자 id는 적지 않는다");
+        } finally { release(appender); }
+    }
+
+    @Test void 잡아_둔_쪽이_돌려줄_쪽보다_적으면_0으로_맞추고_경고를_남긴다() {
+        UUID user = newUser();
+        Job j = job(user, 4, "queued", LATER);
+        jdbc.update("update conversion_page_usage set reserved_pages=1 where user_id=?", user);
+        var appender = capture();
+        try {
+            service.cancel(user, j.id);
+            assertEquals("0:0", row(user, j.period));
+            var warnings = appender.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).map(e -> e.getFormattedMessage()).toList();
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.getFirst().contains(j.id.toString()) && warnings.getFirst().contains("released=4"), warnings.getFirst());
+        } finally { release(appender); }
+    }
+
+    @Test void 정상_정산은_경고를_남기지_않는다() {
+        UUID user = newUser();
+        Job j = job(user, 4, "queued", LATER);
+        var appender = capture();
+        try {
+            service.cancel(user, j.id);
+            service.get(user, j.id);
+            assertTrue(appender.list.stream().noneMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN));
+        } finally { release(appender); }
+    }
+
+    @Test void 쪽_수가_1보다_작으면_잡아_두지_않는다() {
+        UUID user = newUser();
+        for (int pages : new int[] {0, -1}) {
+            var failure = assertThrows(RuntimeException.class, () -> reserveRaw(user, pages, 10));
+            assertTrue(failure instanceof IllegalArgumentException || failure.getCause() instanceof IllegalArgumentException, failure.toString());
+        }
+        assertEquals("-", row(user, dec()));
+    }
 }

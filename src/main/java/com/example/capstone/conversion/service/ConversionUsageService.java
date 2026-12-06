@@ -25,8 +25,8 @@ import com.example.capstone.user.repository.AppUserRepository;
 @Service
 public class ConversionUsageService {
     public static final ZoneId ZONE = ZoneId.of("Asia/Seoul");
-    private final ConversionRepository db;private final ConversionProperties config;private final Clock clock;private final AppUserRepository users;private final FeatureFlagService features;
-    public ConversionUsageService(ConversionRepository db,ConversionProperties config,Clock clock,AppUserRepository users,FeatureFlagService features) { this.db=db;this.config=config;this.clock=clock;this.users=users;this.features=features; }
+    private final ConversionRepository db;private final ConversionProperties config;private final Clock clock;private final AppUserRepository users;private final FeatureFlagService features;private final ConversionService conversions;
+    public ConversionUsageService(ConversionRepository db,ConversionProperties config,Clock clock,AppUserRepository users,FeatureFlagService features,ConversionService conversions) { this.db=db;this.config=config;this.clock=clock;this.users=users;this.features=features;this.conversions=conversions; }
 
     /** 그 시각이 속한 달의 1일(Asia/Seoul). conversion_page_usage·conversion_spend의 period다. */
     public static LocalDate periodOf(Instant at) { return at.atZone(ZONE).toLocalDate().withDayOfMonth(1); }
@@ -42,8 +42,14 @@ public class ConversionUsageService {
         features.requireFor(FeatureFlag.CONVERT_HANDWRITING,user);
         users.lockById(user).orElseThrow(ConversionErrors::missing);db.expireJobs(user);
         LocalDate period=currentPeriod();var row=db.usage(user,period);
-        return new ConversionUsageResponse(row==null?0:row.path("used_pages").asInt(),row==null?0:row.path("reserved_pages").asInt(),config.monthlyPageLimit(),resetAt(period),config.externalProvider());
+        return new ConversionUsageResponse(row==null?0:row.path("used_pages").asInt(),row==null?0:row.path("reserved_pages").asInt(),config.monthlyPageLimit(),resetAt(period),externalProvider());
     }
+
+    /**
+     * 앱이 "손으로 쓴 내용이 있나요?"를 묻고 외부 전송 안내에 보일 회사. 질문을 보인 뒤 503을 받지 않도록 필기 변환을 받을 수 있는 설정
+     * (변환이 켜져 있고, 식별자·쪽당 비용·한 달 예산이 있음)일 때만 준다. 아니면 null이라 필드가 없다.
+     */
+    public String externalProvider() { return config.handwritingBudgeted() && conversions.configured()?config.externalProvider():null; }
 
     /**
      * 새 필기 변환 작업이 파일의 쪽 수 전부를 이번 달에 잡아 둔다. 작업을 만드는 트랜잭션 안에서 불러야 한다(그래서 이미 열린 트랜잭션이 없으면 오류다).

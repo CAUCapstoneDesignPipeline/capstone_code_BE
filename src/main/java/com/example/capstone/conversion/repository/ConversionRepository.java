@@ -3,12 +3,15 @@ package com.example.capstone.conversion.repository;
 import java.time.LocalDate;
 import java.util.*;
 import jakarta.persistence.EntityManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.*;
 import com.example.capstone.conversion.service.SourceStorage.Stored;
 
 @Repository
 public class ConversionRepository {
+    private static final Logger log=LoggerFactory.getLogger(ConversionRepository.class);
     private final EntityManager em;private final ObjectMapper mapper;
     public ConversionRepository(EntityManager em,ObjectMapper mapper) { this.em=em;this.mapper=mapper; }
     private jakarta.persistence.Query query(String sql,Map<String,?> args) { var q=em.createNativeQuery(sql);args.forEach(q::setParameter);return q; }
@@ -75,19 +78,26 @@ public class ConversionRepository {
     private static final String CANCELLED="status='cancelled',conversion_revision=conversion_revision+1,error_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp(),result=null,result_revision=null";
     /**
      * 작업을 끝난 상태로 바꾸는 문장의 공통 틀이다. 바꾸는 것과 정산(잡아 둔 쪽을 돌려주고 센 쪽을 더하기)이 한 문장이라 따로 빠질 수 없다.
-     * PostgreSQL 16의 RETURNING은 고치기 전의 값을 주지 않으므로 대상(잠금)을 먼저 읽고, 작업의 reserved_pages를 0으로 되돌린다.
+     * PostgreSQL 16의 RETURNING은 고치기 전의 값을 주지 않으므로 대상(잠금)을 먼저 읽고, 작업의 reserved_pages를 0으로 되돌린다. 대상은 예전 단순 UPDATE와 같은 세기(FOR NO KEY UPDATE)로 잠가 conversion_submission·conversion_confirmation의 INSERT가 기다리지 않는다.
      * reserved_pages가 0인 작업(글자 층 작업, 이미 정산한 작업)은 사용량 표를 건드리지 않고 counted_pages도 그대로 둔다. 그래서 같은 작업을 두 번 정산해도 두 번 세지지 않는다.
      * counted는 잡아 둔 쪽이 있는 작업에서 센 쪽 수를 내는 식이다(t.reserved_pages는 고치기 전 값).
      */
     private void end(String set,String where,String counted,Map<String,?> args) {
-        write("""
-          with target as (select id,user_id,usage_period,reserved_pages from conversion_job where %1$s order by id for update),
+        var summary=one("""
+          with target as (select id,user_id,usage_period,reserved_pages from conversion_job where %1$s order by id for no key update),
           ended as (update conversion_job j set %2$s,counted_pages=case when t.reserved_pages>0 then %3$s else j.counted_pages end,reserved_pages=0
-           from target t where j.id=t.id returning t.user_id,t.usage_period,t.reserved_pages as released,(case when t.reserved_pages>0 then %3$s else 0 end) as counted),
-          settled as (select user_id,usage_period,sum(released) as released,sum(counted) as counted from ended where released>0 group by user_id,usage_period)
-          update conversion_page_usage u set reserved_pages=greatest(u.reserved_pages-s.released,0),used_pages=u.used_pages+s.counted,updated_at=now()
-           from settled s where u.user_id=s.user_id and u.period=s.usage_period
+           from target t where j.id=t.id returning t.id,t.user_id,t.usage_period,t.reserved_pages as released,(case when t.reserved_pages>0 then %3$s else 0 end) as counted),
+          settled as (select e.user_id,e.usage_period,sum(e.released) as released,sum(e.counted) as counted,min(o.reserved_pages) as before
+           from ended e left join conversion_page_usage o on o.user_id=e.user_id and o.period=e.usage_period where e.released>0 group by e.user_id,e.usage_period),
+          applied as (update conversion_page_usage u set reserved_pages=greatest(u.reserved_pages-s.released,0),used_pages=u.used_pages+s.counted,updated_at=now()
+           from settled s where u.user_id=s.user_id and u.period=s.usage_period returning (s.before<s.released) as clamped)
+          select to_jsonb(r)::text from (select (select count(*) from settled) as groups,(select count(*) from applied) as applied,(select count(*) from applied where clamped) as clamped,
+           (select coalesce(sum(released),0) from ended) as released,(select coalesce(sum(counted),0) from ended) as counted,
+           (select coalesce(jsonb_agg(id),'[]'::jsonb) from (select id from ended where released>0 order by id limit 20) j) as jobs) r
           """.formatted(where,set,counted),args);
+        // 정산이 어긋난 흔적만 남긴다. 작업 id와 쪽 수만 적고 쪽 내용이나 사용자 정보는 적지 않는다.
+        if(summary!=null && summary.path("applied").asInt()<summary.path("groups").asInt())log.warn("필기 변환 정산: 사용량 줄이 없어 잡아 둔 쪽을 돌려주지 못했다. jobs={} released={} counted={}",summary.path("jobs"),summary.path("released").asInt(),summary.path("counted").asInt());
+        if(summary!=null && summary.path("clamped").asInt()>0)log.warn("필기 변환 정산: 사용량 줄의 잡아 둔 쪽이 돌려줄 쪽보다 적어 0으로 맞췄다. jobs={} released={} counted={}",summary.path("jobs"),summary.path("released").asInt(),summary.path("counted").asInt());
     }
     /** 이 계정의 그 달 사용량 줄(used_pages, reserved_pages). 줄이 없으면 null이다. */
     public JsonNode usage(UUID user,LocalDate period) { return one("select to_jsonb(u)::text from conversion_page_usage u where user_id=:user and period=:period",Map.of("user",user,"period",period)); }
@@ -97,6 +107,7 @@ public class ConversionRepository {
      * 고쳐지거나 들어간 줄이 없으면(한도 초과) false다. 한도 0은 막지 않고 세기만 한다.
      */
     public boolean reservePages(UUID user,LocalDate period,int pages,int limit) {
+        if(pages<1)throw new IllegalArgumentException("pages must be positive");
         return write("""
           insert into conversion_page_usage(user_id,period,reserved_pages,updated_at)
           select cast(:user as uuid),cast(:period as date),cast(:pages as integer),now() where cast(:limit as integer)=0 or cast(:pages as integer)<=cast(:limit as integer)
@@ -109,6 +120,7 @@ public class ConversionRepository {
      * 보낸 호출은 성공이든 실패든 모두 센다.
      */
     public boolean spend(LocalDate period,long cost,long budget) {
+        if(cost<1)throw new IllegalArgumentException("cost must be positive");
         return write("""
           insert into conversion_spend(period,page_calls,cost_microunits,updated_at)
           select cast(:period as date),1,cast(:cost as bigint),now() where cast(:cost as bigint)<=cast(:budget as bigint)
