@@ -89,7 +89,8 @@ public final class AiHttpClient {
     public boolean configured() { return http != null; }
     /** readiness는 분석 호출의 동시 실행 자리를 쓰지 않는다. 호출 빈도는 AiActivationService의 짧은 캐시가 줄인다. */
     public void ready(Set<String> requiredProfiles) {
-        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), Instant.now().plusSeconds(3), () -> { }, null, false, false);
+        Instant until = Instant.now().plusSeconds(3);
+        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), () -> until, () -> { }, null, false, false);
         schemas.validate("Readiness", response.body());
         Set<String> actual = new HashSet<>(); response.body().path("profileVersions").forEach(n -> actual.add(n.asString()));
         if (!actual.containsAll(requiredProfiles)) throw new AiCallException(AiCallException.Reason.PROFILE);
@@ -105,13 +106,14 @@ public final class AiHttpClient {
      * (비슷한 개념 추천이 흐름 마감과 실행의 lease를 보는 자리). 기다림이 deadline을 넘으면 기다리지 않고 TIMEOUT이다. null이면 지금까지와 같다.
      */
     public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait) {
-        return call(operation,payload,deadline,reserveAttempt,beforeWait,false);
+        return call(operation,payload,()->deadline,reserveAttempt,beforeWait,false);
     }
     /**
      * background가 true면 뒤에서 도는 비슷한 개념 추천의 호출이다. 전체 자리(maxConcurrent)를 쓰기 전에 그 흐름 몫의 자리(maxConcurrent-1, 최소 1)를 먼저 얻으므로
      * 추천이 아무리 많이 보내도 일반 분석이 쓸 자리가 하나 남는다. 두 자리 모두 마감 안에서 기다리고, 얻지 못하면 UNAVAILABLE이다.
+     * deadline은 볼 때마다 다시 읽는다(추천은 재전송 앞에서 일반 분석을 기다린 만큼 마감을 늦춘다).
      */
-    public CallResult call(AiOperation operation, JsonNode payload, Instant deadline, Runnable reserveAttempt, Runnable beforeWait, boolean background) {
+    public CallResult call(AiOperation operation, JsonNode payload, java.util.function.Supplier<Instant> deadline, Runnable reserveAttempt, Runnable beforeWait, boolean background) {
         schemas.validate(operation.requestSchema(), payload);
         validator.validateRequest(payload);
         byte[] body = mapper.writeValueAsBytes(payload);
@@ -127,19 +129,19 @@ public final class AiHttpClient {
         validator.validate(operation, payload, result.body());
         return result;
     }
-    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, Instant deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited,boolean behind) {
+    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, java.util.function.Supplier<Instant> deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited,boolean behind) {
         if (!configured()) throw configuration();
         // 한 작업이 여러 호출을 동시에 보내므로 자리가 빌 때까지 마감 안에서 기다린다. 마감까지 자리가 없으면 UNAVAILABLE이다.
         // 뒤에서 도는 추천은 자기 몫의 자리를 먼저 얻고 전체 자리를 얻는다(얻는 순서가 늘 같아 서로 막히지 않는다).
-        if (limited && behind) acquire(background, deadline);
+        if (limited && behind) acquire(background, deadline.get());
         if (limited) {
-            try { acquire(permits, deadline); } catch (AiCallException unavailable) { if (behind) background.release(); throw unavailable; }
+            try { acquire(permits, deadline.get()); } catch (AiCallException unavailable) { if (behind) background.release(); throw unavailable; }
         }
         long started = System.nanoTime();
         try {
             AiCallException last = new AiCallException(AiCallException.Reason.UNAVAILABLE);
             for (int attempt = 1; attempt <= config.maxAttempts(); attempt++) {
-                Duration remaining = Duration.between(Instant.now(), deadline);
+                Duration remaining = Duration.between(Instant.now(), deadline.get());
                 if (remaining.isNegative() || remaining.isZero()) throw new AiCallException(AiCallException.Reason.TIMEOUT);
                 Duration limit = remaining.compareTo(timeout) < 0 ? remaining : timeout;
                 var request = HttpRequest.newBuilder(base.resolve(path)).timeout(limit)
@@ -190,7 +192,7 @@ public final class AiHttpClient {
                 if (attempt == config.maxAttempts()) throw last;
                 delay += delay == 0 ? 0 : ThreadLocalRandom.current().nextLong(Math.min(250, delay) + 1);
                 if (beforeWait != null) beforeWait.run();
-                if (!Instant.now().plusMillis(delay).isBefore(deadline)) throw new AiCallException(AiCallException.Reason.TIMEOUT);
+                if (!Instant.now().plusMillis(delay).isBefore(deadline.get())) throw new AiCallException(AiCallException.Reason.TIMEOUT);
                 try {
                     if (beforeWait == null) Thread.sleep(delay);
                     else for (long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay), left; (left = end - System.nanoTime()) > 0; ) {

@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * idleRest는 한가할 때 채우기가 색인할 노트를 찾지 못했을 때 다음 조회까지 쉬는 시간이다(노트를 저장하면 깬다).
  * memoRetention이 지나도록 쓰지 않은 단계 결과 보관(analogy_memo) 행은 그때 조금씩 지운다.
  * requeueLimit는 살아 있다는 표시가 끊긴 추천 실행을 대기로 되돌리는 횟수의 상한이다. 넘으면 그 실행을 failed·INTERNAL로 닫는다.
+ * heartbeat는 실행 중인 추천 실행의 살아 있다는 표시를 늘리는 간격이다(표시의 길이 60초보다 충분히 짧아야 한다).
  */
 @ConfigurationProperties("capstone.ai.analogy")
 public record AnalogyProperties(
@@ -31,11 +32,17 @@ public record AnalogyProperties(
         @DefaultValue("20000") int candidateLimit,
         @DefaultValue("30s") Duration idleRest,
         @DefaultValue("30d") Duration memoRetention,
-        @DefaultValue("3") int requeueLimit) {
+        @DefaultValue("3") int requeueLimit,
+        @DefaultValue("10s") Duration heartbeat) {
     public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
     public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
     public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }
     public int attempts() { return Math.max(1, Math.min(indexAttempts, 10)); }
     public int candidates() { return Math.max(1, candidateLimit); }
+    /** 표시를 늘리는 간격. 1초에서 20초 사이로 둔다. */
+    public Duration heartbeatInterval() {
+        if(heartbeat==null || heartbeat.compareTo(Duration.ofSeconds(1))<0) return Duration.ofSeconds(1);
+        return heartbeat.compareTo(Duration.ofSeconds(20))>0?Duration.ofSeconds(20):heartbeat;
+    }
     public int requeues() { return Math.max(0, Math.min(requeueLimit, 20)); }
 }

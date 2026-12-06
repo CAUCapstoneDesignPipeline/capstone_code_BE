@@ -158,6 +158,7 @@ class AiHttpClientTest {
             assertEquals(f.path("response"), second.get(5, java.util.concurrent.TimeUnit.SECONDS).body());
         }
     }
+    private static java.util.function.Supplier<Instant> until(Instant deadline) { return () -> deadline; }
     @Test void backgroundCallsLeaveOneSlotForTheAnalysis() throws Exception {
         var f = fixture();
         try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT);
@@ -166,11 +167,11 @@ class AiHttpClientTest {
             var two = new AiHttpClient(new AiClientProperties(server.baseUri().toString(), TOKEN, null,
                     Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(5), 1, 2, Duration.ZERO), mapper, schemas, validator, env);
             var held = ScriptedAiServer.Reply.gated(200, f.path("response").toString()); server.enqueue(held);
-            var background = executor.submit(() -> two.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5), () -> { }, null, true));
+            var background = executor.submit(() -> two.call(AiOperation.FACTS, f.path("request"), until(Instant.now().plusSeconds(5)), () -> { }, null, true));
             server.takeRequest(Duration.ofSeconds(2));
             // 뒤에서 도는 추천의 몫(2-1=1자리)이 찼다. 추천의 다음 호출은 마감까지 자리를 얻지 못하고 보내지 않는다.
             assertEquals(AiCallException.Reason.UNAVAILABLE, assertThrows(AiCallException.class,
-                    () -> two.call(AiOperation.FACTS, f.path("request"), Instant.now().plusMillis(300), () -> { }, null, true)).reason());
+                    () -> two.call(AiOperation.FACTS, f.path("request"), until(Instant.now().plusMillis(300)), () -> { }, null, true)).reason());
             // 일반 분석의 호출은 남은 한 자리로 바로 나간다.
             server.enqueue(new ScriptedAiServer.Reply(200, f.path("response").toString(), Map.of()));
             assertEquals(f.path("response"), two.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)).body());
@@ -179,7 +180,7 @@ class AiHttpClientTest {
             var single = new AiHttpClient(new AiClientProperties(server.baseUri().toString(), TOKEN, null,
                     Duration.ofSeconds(1), Duration.ofSeconds(5), Duration.ofSeconds(5), 1, 1, Duration.ZERO), mapper, schemas, validator, env);
             server.enqueue(new ScriptedAiServer.Reply(200, f.path("response").toString(), Map.of()));
-            assertEquals(f.path("response"), single.call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5), () -> { }, null, true).body());
+            assertEquals(f.path("response"), single.call(AiOperation.FACTS, f.path("request"), until(Instant.now().plusSeconds(5)), () -> { }, null, true).body());
         }
     }
     @Test void deadlineCoversResponseBodyAndMalformedSuccessNeverRetries() throws Exception {
