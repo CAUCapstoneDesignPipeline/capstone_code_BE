@@ -1,6 +1,8 @@
 package com.example.capstone.reminder;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,7 +16,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.testcontainers.junit.jupiter.Container;
@@ -24,6 +28,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.reminder.repository.ReminderSourceRepository;
 import com.example.capstone.support.ApiIntegrationSupport;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -303,6 +308,46 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
         JsonNode latest = reminders(now);
         assertEquals(1, latest.path("noteVersion").asInt());
         assertEquals(("앞줄.\n" + NOW).indexOf("해시 테이블"), latest.path("items").get(0).path("startOffset").asInt());
+    }
+
+    @Test
+    void 분석_결과를_고르는_조회는_개념_항목을_작업과_snapshot의_색인으로_읽는다() throws Exception {
+        // 두 사용자의 노트 30개씩, 노트마다 개념·관계·근거 항목 90개. 표가 작아 계획기가 표 전체 읽기를 고르므로 그것만 끄고 본다
+        for (int i = 0; i < 30; i++) {
+            analyze(userId, note("노트 " + i, null, "본문 " + i));
+            analyze(otherId, otherNote("남의 노트 " + i, null, "본문 " + i));
+        }
+        jdbc.update("""
+                insert into analysis_graph_item(id,user_id,job_id,snapshot_id,kind,external_ref,value)
+                select gen_random_uuid(),s.user_id,s.job_id,s.id,k.kind,k.kind||':'||g,'{}'::jsonb
+                from analysis_snapshot s cross join generate_series(1,30) g cross join (values('concept'),('relation'),('evidence')) k(kind)
+                """);
+        jdbc.execute("analyze");
+        UUID note = UUID.randomUUID();
+        for (String field : List.of("KEYWORDS", "NOTES")) {
+            String sql = ((String) ReflectionTestUtils.getField(ReminderSourceRepository.class, field))
+                    .replace(":user", "'" + userId + "'::uuid").replace("(:notes)", "('" + note + "'::uuid)");
+            List<String> plan = jdbc.execute((ConnectionCallback<List<String>>) connection -> {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("set enable_seqscan=off");
+                    try (ResultSet rows = statement.executeQuery("explain " + sql)) {
+                        List<String> lines = new ArrayList<>();
+                        while (rows.next()) {
+                            lines.add(rows.getString(1));
+                        }
+                        return lines;
+                    } finally {
+                        statement.execute("reset enable_seqscan");
+                    }
+                }
+            });
+            List<String> scans = plan.stream().filter(line -> line.contains(" on analysis_graph_item")).toList();
+            assertFalse(scans.isEmpty(), field + "\n" + String.join("\n", plan));
+            for (String scan : scans) {
+                assertTrue(scan.contains(" using analysis_graph_item_job_id_snapshot_id_kind_external_ref_key on analysis_graph_item"),
+                        field + "\n" + String.join("\n", plan));
+            }
+        }
     }
 
     // ---- 꺼진 계정 = 지금과 같음 ----

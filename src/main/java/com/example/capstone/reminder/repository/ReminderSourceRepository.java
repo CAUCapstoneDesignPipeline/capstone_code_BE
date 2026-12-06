@@ -28,13 +28,16 @@ public class ReminderSourceRepository {
              select t.id,t.id,t.name from topic t where t.user_id=:user and t.parent_id is null
              union select c.id,r.root_id,r.root_name from topic c join roots r on c.parent_id=r.id where c.user_id=:user),
             """;
-    /** 앞의 %s는 더 읽을 snapshot 열, 뒤의 %s는 더할 조건이다. */
+    /**
+     * 앞의 %s는 더 읽을 snapshot 열, 뒤의 %s는 더할 조건이다. 개념 항목의 job_id는 외래 키로 snapshot의 job_id와 같으므로 exists의 job_id 조건은
+     * 결과를 바꾸지 않고, 개념 항목의 (job_id, snapshot_id, kind, external_ref) 색인을 타게 한다(없으면 다른 사용자 행까지 표 전체를 읽는다).
+     */
     private static final String LATEST = """
             latest as(
              select distinct on(s.original_note_id) s.original_note_id note_id,s.id snapshot_id,s.job_id%s
              from analysis_snapshot s join analysis_job j on j.id=s.job_id and j.user_id=s.user_id
              where s.user_id=:user and j.status='succeeded' %s
-              and exists(select 1 from analysis_graph_item g where g.snapshot_id=s.id and g.user_id=s.user_id and g.kind='concept')
+              and exists(select 1 from analysis_graph_item g where g.job_id=s.job_id and g.snapshot_id=s.id and g.user_id=s.user_id and g.kind='concept')
              order by s.original_note_id,j.created_at desc,j.id desc)
             """;
     /** 쓰는 개념 항목: l(latest)의 snapshot, 추천 지식이 아님, 이름이 문자열, 언급 위치가 하나 이상. */
