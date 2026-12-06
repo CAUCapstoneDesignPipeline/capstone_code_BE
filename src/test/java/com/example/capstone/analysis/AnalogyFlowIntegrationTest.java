@@ -382,6 +382,24 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=?",Integer.class,plain));
     }
 
+    @Test void cardsWhoseOtherNoteChangedDuringTheFlowAreNotPublished() throws Exception {
+        // B가 작업 문서(가장 최근에 고친 20개)에 들지 않아야 B를 고쳐도 작업이 대체되지 않는다.
+        UUID b=note("B",topic("운영체제"),body("개요","독점","상한"));
+        for(int i=0;i<20;i++) note("메모"+i,null,"짧은 메모 "+i);
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));
+        drainIdle();server.paths.clear();server.requests.clear();clearInvocations(analogyResults);
+        String changed="앞에 한 줄을 더했다.\n"+body(b);
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/verifications/analogies") || count!=1) return;
+            try { call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",changed,"version",0))).andExpect(status().isOk()); }
+            catch(Exception e) { throw new IllegalStateException(e); }
+        };
+        UUID job=submit(a);run(job);
+        assertEquals(2,count("/verifications/analogies"),"흐름은 그대로 끝까지 돈다");
+        verify(analogyResults,never()).publish(any(),any());
+        assertEquals(List.of("completed","0"),run(job,"status","cards"));
+    }
+
     @Test void aParagraphWhoseHypothesisFailedStillQueriesWithTheParagraphRankingOnly() throws Exception {
         UUID a=pair("독점","상한");
         server.analogy.hypothesesFailed=true;

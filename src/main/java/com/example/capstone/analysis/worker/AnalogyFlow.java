@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -60,6 +62,7 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  */
 @Component
 public class AnalogyFlow {
+    private static final Logger log=LoggerFactory.getLogger(AnalogyFlow.class);
     /** 계약의 상한: 한 요청의 문단·질의, 질의마다 후보, 후보 글, 주제 이름, 다른 주제 수, 대응 작성 시도, 노트당 답 대기 카드. */
     static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
     /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
@@ -162,7 +165,7 @@ public class AnalogyFlow {
                 int slots=CARDS-Math.max(0,results.openCardCount(job.userId(),job.noteId()));
                 if(slots<=0) { finish("skipped","CARD_LIMIT");return; }
                 flow(slots);
-                if(status==null) finish("completed",null);
+                if(status==null) { recheck();finish("completed",null); }
             } catch(AnalogyStop stop) { stopped(stop.reason()); }
             catch(AnalysisWorkService.LeaseLostException lost) { stopped(AnalogyStop.SUPERSEDED); }
             // 흐름 시간이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
@@ -175,10 +178,31 @@ public class AnalogyFlow {
          */
         private void stopped(String code) {
             if(AnalogyStop.SUPERSEDED.equals(code)) cards.clear();
+            else recheck();
             boolean partial=AnalogyStop.YIELDED.equals(code) || AnalogyStop.SUPERSEDED.equals(code) || "TIMEOUT".equals(code) && exhausted() || !cards.isEmpty();
             finish(partial?"partial":"failed",code);
         }
         private boolean exhausted() { return !Instant.now().plusMillis(200).isBefore(deadline); }
+        /**
+         * 게시 직전에 카드의 두 노트 본문이 흐름이 읽은 것과 같은지 다시 본다. 흐름이 도는 동안 바뀌었거나 지워진 노트의 카드는 낡은 근거 위치를
+         * 가리키므로 뺀다(다음 분석이 보관한 대응을 지금 본문에서 다시 찾는다). 다시 보지 못하면 카드를 모두 뺀다.
+         */
+        private void recheck() {
+            if(cards.isEmpty()) return;
+            try {
+                var read=new HashMap<UUID,String>();read.put(job.noteId(),AiResponseValidator.hash(note.path("body").asString()));
+                others.forEach((id,doc)->{ if(doc!=null) read.put(id,AiResponseValidator.hash(doc.path("body").asString())); });
+                var now=new HashMap<UUID,String>();
+                for(AnalogyCard card:cards) for(UUID id:List.of(card.a().noteId(),card.b().noteId())) if(!now.containsKey(id)) {
+                    JsonNode doc=read(()->paragraphs.note(job.userId(),id));
+                    now.put(id,doc==null?"":AiResponseValidator.hash(doc.path("body").asString()));
+                }
+                cards.removeIf(card->!now.get(card.a().noteId()).equals(read.get(card.a().noteId())) || !now.get(card.b().noteId()).equals(read.get(card.b().noteId())));
+            } catch(RuntimeException failure) {
+                log.warn("비슷한 개념 카드의 노트를 다시 보지 못해 카드를 모두 뺐다: {} job={}",failure.getClass().getName(),job.id());
+                cards.clear();
+            }
+        }
         private void finish(String status,String reason) { this.status=status;this.reason=reason;finished=Instant.now(); }
 
         private void flow(int slots) {
