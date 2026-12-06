@@ -311,6 +311,49 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 키가_같은_개념_항목은_하나로_합치고_200자를_넘거나_빈_키워드는_버린다() throws Exception {
+        String tcpDef = "TCP는 연결을 맺고 순서를 보장하는 전송 프로토콜이다.";
+        String udpDef = "UDP는 연결 없이 데이터그램을 보내는 전송 프로토콜이다.";
+        String longest = "b".repeat(200);
+        String tooLong = "c".repeat(201);
+        // 예전 노트: TCP 1번과 tcp 29번(합치면 30개라 앞의 20개만 남는다), UDP 21번(항목이 하나라 자르지 않는다)
+        String old = tcpDef + "\n" + udpDef + "\n" + longest + "는 이름이 아주 긴 시험용 개념이다.\n" + tooLong + "는 이름이 더 긴 시험용 개념이다.\n"
+                + "tcp 재전송. ".repeat(29) + "\n" + "UDP 포트. ".repeat(20) + "\n";
+        // 지금 노트: 맨 앞 언급은 소문자 tcp인데, 이름은 항목 id가 앞선 TCP 항목의 것이다
+        String now = "tcp 소켓을 연다. TCP와 UDP를 견준다. " + longest + " " + tooLong + "\n";
+        UUID o = note("전송 계층 정리", topic("네트워크"), old);
+        UUID n = note("소켓 실습", topic("시스템 프로그래밍"), now);
+        createdAt(o, T0);
+        createdAt(n, T0 + 3600);
+        for (UUID id : List.of(o, n)) {
+            String body = id.equals(o) ? old : now;
+            UUID job = job(userId, id, Instant.now());
+            UUID snap = snapshot(userId, job, id, new String[0]);
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 1 : 11), concept("TCP", body, null));
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 2 : 12), concept("tcp", body, null));
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 3 : 13), concept("UDP", body, null));
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 4 : 14), concept(longest, body, null));
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 5 : 15), concept(tooLong, body, null));
+            ObjectNode blank = concept("   ", "", null);
+            ((ArrayNode) blank.path("mentions")).addObject().put("surface", " ").put("startOffset", 3).put("endOffset", 4);
+            item(userId, job, snap, new UUID(0, id.equals(o) ? 6 : 16), blank);
+        }
+
+        JsonNode items = reminders(n).path("items");
+        // 순서는 예전 노트의 언급 수: UDP 21 > tcp 20(합친 30개를 20개로 자름) > b×200 1
+        List<String> keys = new ArrayList<>();
+        items.forEach(item -> keys.add(item.path("keywordKey").asString()));
+        assertEquals(List.of("udp", "tcp", longest), keys);
+        JsonNode tcp = items.get(1);
+        assertEquals("TCP", tcp.path("keyword").asString());
+        assertEquals(0, tcp.path("startOffset").asInt());
+        assertEquals(3, tcp.path("endOffset").asInt());
+        assertEquals("tcp", tcp.path("surface").asString());
+        assertEquals(tcpDef, tcp.path("source").path("quote").asString());
+        assertEquals(longest, items.get(2).path("keyword").asString());
+    }
+
+    @Test
     void 분석_결과를_고르는_조회는_개념_항목을_작업과_snapshot의_색인으로_읽는다() throws Exception {
         // 두 사용자의 노트 30개씩, 노트마다 개념·관계·근거 항목 90개. 표가 작아 계획기가 표 전체 읽기를 고르므로 그것만 끄고 본다
         for (int i = 0; i < 30; i++) {
@@ -530,7 +573,12 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     }
 
     private void item(UUID user, UUID job, UUID snapshot, ObjectNode value) {
+        item(user, job, snapshot, UUID.randomUUID(), value);
+    }
+
+    /** 항목 id를 정해 넣는다. 같은 키의 항목을 합칠 때 이름은 id가 앞선 항목의 것이다. */
+    private void item(UUID user, UUID job, UUID snapshot, UUID id, ObjectNode value) {
         jdbc.update("insert into analysis_graph_item(id,user_id,job_id,snapshot_id,kind,external_ref,value) values(?,?,?,?,'concept',?,cast(? as jsonb))",
-                UUID.randomUUID(), user, job, snapshot, "c:" + value.path("label").asString(), value.toString());
+                id, user, job, snapshot, "c:" + value.path("label").asString(), value.toString());
     }
 }
