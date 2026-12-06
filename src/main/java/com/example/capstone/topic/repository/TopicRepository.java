@@ -14,6 +14,7 @@ public interface TopicRepository extends JpaRepository<Topic,UUID> {
     @Query("delete from Topic t where t.userId = :userId and t.id = :id")
     int remove(UUID userId,UUID id);
     List<Topic> findByUserId(UUID userId);
+    long countByUserId(UUID userId);
     List<Topic> findByUserIdAndExampleSetIsNotNull(UUID userId);
     /** 현재 트랜잭션에서만 같은 부모 안 이름 중복 검사를 커밋 시점으로 미룬다(PostgreSQL SET CONSTRAINTS). */
     @Modifying

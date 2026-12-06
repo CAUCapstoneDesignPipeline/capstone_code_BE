@@ -38,7 +38,6 @@ import com.example.capstone.analysis.worker.AnalysisPipeline;
 import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 import com.example.capstone.mcp.McpIntegrationSupport;
-import com.example.capstone.note.repository.NoteRepository;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -73,7 +72,6 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
     @Autowired AnalysisWorkService work;
     @Autowired AnalogyResultRepository analogyResults;
     @Autowired AcceptedKnowledgeRepository acceptedKnowledge;
-    @Autowired NoteRepository notes;
     @Autowired TransactionTemplate tx;
 
     record N(UUID id,String title,String body) { }
@@ -533,15 +531,12 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         assertEquals(1,tx.execute(x->acceptedKnowledge.forNotes(userId,all,200)).size());
     }
 
-    @Test void 삭제_보호와_외부_지식_대기열과_MCP_도구는_새_결론_카드만_본다() throws Exception {
+    @Test void 외부_지식_대기열과_MCP_도구는_새_결론_카드만_본다() throws Exception {
         N e=newNote("이더넷",null,E_BODY),s=newNote("CPU 스케줄링",null,S_BODY),d=newNote("메모",null,E_BODY);
-        // 비슷한 개념 결과만 있는 작업의 노트(d)와 그 상대 노트(s)는 삭제 보호에 걸리지 않는다
+        // 근거로 쓰인 노트의 삭제 보호는 없어졌다(#217). 비슷한 개념 결과만 있는 작업과 새 결론 결과가 있는 작업을 함께 둔다.
         analyze(d.id(),List.of(card(d,s,"m1",IDEA,DIFFERENCE,item(d,"버스",E1,s,"CPU",S1),item(d,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
-        assertFalse(notes.hasEvidence(userId,d.id()));assertFalse(notes.hasEvidence(userId,s.id()));
-        // 새 결론 결과가 있으면 보호한다
         String jobId=analyze(e.id(),List.of(card(e,s,"m2",IDEA+"2",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
                 w->List.of(result(w,List.of(e.id(),s.id()),"결론")));
-        assertTrue(notes.hasEvidence(userId,e.id()));assertFalse(notes.hasEvidence(userId,d.id()));
         // 외부 지식은 새 결론 카드에만 대기열을 만든다
         assertEquals(1,jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.user_id=?",Integer.class,userId));
         // MCP: 켜진 계정에도 새 결론 카드만, outcome도 새 결론 카드만으로 정한다
@@ -606,7 +601,6 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         out.put("mcpNote",callTool("get_recommendations",Map.of("noteId",s.toString())).toString());
         out.put("accepted",mapper.writeValueAsString(tx.execute(x->acceptedKnowledge.forNotes(userId,allNotes,200))));
         out.put("acceptedOne",mapper.writeValueAsString(tx.execute(x->acceptedKnowledge.forNotes(userId,allNotes,1))));
-        out.put("protection",allNotes.stream().map(id->String.valueOf(notes.hasEvidence(userId,id))).reduce("",(x,y)->x+y+","));
         return out;
     }
     /** 앞 시험이 쓰지 않고 남긴 대본 응답이 다음 시험의 요청에 쓰이지 않게 비운다. */

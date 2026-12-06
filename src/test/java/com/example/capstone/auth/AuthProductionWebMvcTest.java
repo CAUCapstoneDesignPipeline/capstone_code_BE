@@ -40,6 +40,9 @@ import com.example.capstone.mcp.oauth.McpOAuthSettings;
 @ActiveProfiles("prod")
 @TestPropertySource(properties = "capstone.auth.jwt.secret=test-only-production-validation-key-32-bytes")
 class AuthProductionWebMvcTest {
+    /** 인증 단계의 사용자 확인(AccountPresenceFilter)이 쓴다. 이 시험은 DB 없이 돈다. */
+    @MockitoBean
+    private com.example.capstone.user.repository.AppUserRepository accounts;
 
     @Autowired
     private MockMvc mvc;
@@ -66,6 +69,7 @@ class AuthProductionWebMvcTest {
     void acceptsOrdinarySignedTokenInProduction() throws Exception {
         UUID id = UUID.randomUUID();
         when(users.getMe(id)).thenReturn(new MeResponse(id, "user@example.com", "사용자", List.of("google")));
+        when(accounts.existsById(id)).thenReturn(true);
         Instant now = Instant.now().minusSeconds(1);
         JwtClaimsSet claims = JwtClaimsSet.builder().issuer("capstone-be").subject(id.toString())
                 .issuedAt(now).expiresAt(now.plusSeconds(1800)).build();

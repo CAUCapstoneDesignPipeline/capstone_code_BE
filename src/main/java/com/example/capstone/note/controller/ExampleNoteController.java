@@ -37,7 +37,7 @@ public class ExampleNoteController {
     @Operation(summary = "예시 노트 모두 지우기",
             description = "이 계정의 예시 노트를 사용자가 고친 것까지 모두 지웁니다. 노트 하나를 지울 때와 같은 규칙으로 처리하고, "
                     + "넣기가 만든 주제는 노트와 하위 주제가 없을 때만 함께 지웁니다. 기능 플래그와 무관하며 예시 노트가 없어도 204입니다. "
-                    + "분석 근거가 붙은 노트는 근거로 쓰인 노트의 삭제를 허용하는 변경이 들어오기 전까지 409 NOTE_DELETE_BLOCKED로 거절되고 이 요청은 아무것도 지우지 않습니다.")
+                    + "추천의 근거로 쓰인 예시 노트도 지우며, 그 추천은 노트 하나를 지울 때처럼 근거 소실 규칙을 따릅니다.")
     @DeleteMapping("/api/example-notes")
     public ResponseEntity<Void> delete(@AuthenticationPrincipal Jwt jwt) {
         service.deleteAll(UUID.fromString(jwt.getSubject()));
