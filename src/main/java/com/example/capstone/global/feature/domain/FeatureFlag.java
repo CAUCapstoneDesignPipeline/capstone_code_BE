@@ -8,8 +8,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 /**
- * 기능 플래그 하나. 기존 플래그는 모든 사용자에게 같은 값이다. analogy와 reminder만 audience로 켜졌을 때의 범위(개발자 계정만·전체)를
- * 정하며, 그 밖의 플래그는 audience가 늘 all이다.
+ * 기능 플래그 하나. 기존 플래그는 모든 사용자에게 같은 값이다. analogy, reminder, connections_home, folder_link만 audience로
+ * 켜졌을 때의 범위(개발자 계정만·전체)를 정하며, 그 밖의 플래그는 audience가 늘 all이다.
  */
 @Entity
 @Table(name = "feature_flag")
@@ -19,6 +19,10 @@ public class FeatureFlag {
     public static final String GRAPH_V2_SAND = "graph_v2_sand";
     public static final String ANALOGY = "analogy";
     public static final String REMINDER = "reminder";
+    /** "찾은 연결" 첫 화면과 예시 노트, 노트별 카드 장수(#213) */
+    public static final String CONNECTIONS_HOME = "connections_home";
+    /** 폴더 연결(#213) */
+    public static final String FOLDER_LINK = "folder_link";
     public static final String AUDIENCE_ALL = "all";
     public static final String AUDIENCE_DEVELOPERS = "developers";
 
@@ -37,9 +41,9 @@ public class FeatureFlag {
     protected FeatureFlag() {
     }
 
-    /** audience로 범위를 정하는 플래그인지. 지금은 analogy와 reminder다. */
+    /** audience로 범위를 정하는 플래그인지. 지금은 analogy, reminder, connections_home, folder_link다. */
     public static boolean scoped(String key) {
-        return ANALOGY.equals(key) || REMINDER.equals(key);
+        return ANALOGY.equals(key) || REMINDER.equals(key) || CONNECTIONS_HOME.equals(key) || FOLDER_LINK.equals(key);
     }
 
     /**
