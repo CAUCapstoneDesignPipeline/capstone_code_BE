@@ -154,6 +154,38 @@ class ExampleNoteIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 묶음의_모든_노트가_제목_충돌로_건너뛰어지면_넣은_것이_없어_200과_0을_준다() throws Exception {
+        var bundle = new com.example.capstone.note.service.ExampleNoteCatalog(mapper).bundle();
+        for (var subject : bundle.subjects()) {
+            UUID own = topic(subject.name());
+            for (var entry : subject.notes()) { note(entry.title(), own, "내가 쓴 " + entry.title()); }
+        }
+        int topics = jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId);
+        for (int i = 0; i < 2; i++) {
+            JsonNode installed = json(call("POST", "/api/example-notes", null).andExpect(status().isOk()));
+            assertThat(installed.path("noteCount").asInt()).isZero();
+        }
+        assertThat(count(userId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from note where user_id=?", Integer.class, userId)).isEqualTo(bundle.noteCount());
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(topics);
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=? and example_set is not null", Integer.class, userId)).isZero();
+    }
+
+    @Test
+    void 분석_근거가_붙은_예시_노트가_있으면_지금은_지우기가_409이고_아무것도_지우지_않는다() throws Exception {
+        // 근거로 쓰인 노트의 삭제를 허용하는 변경이 들어오면 이 기대를 204로 바꾼다. 그 변경보다 먼저 connections_home을 켜지 않는다.
+        call("POST", "/api/example-notes", null).andExpect(status().isCreated());
+        UUID analyzed = firstExample(userId);
+        jdbc.update("insert into evidence_span (user_id,note_id,note_version,start_offset,end_offset,quote) values (?,?,0,0,5,'quote')", userId, analyzed);
+        call("DELETE", "/api/example-notes", null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("NOTE_DELETE_BLOCKED"));
+        assertThat(count(userId)).isEqualTo(12);
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(3);
+        // 다른 사용자의 자료는 이 요청에 닿지 않는다.
+        assertThat(count(otherId)).isZero();
+    }
+
+    @Test
     void 플래그를_끈_뒤에도_지울_수_있다() throws Exception {
         call("POST", "/api/example-notes", null).andExpect(status().isCreated());
         jdbc.update("update feature_flag set enabled=false, audience='developers' where key in ('connections_home','folder_link')");

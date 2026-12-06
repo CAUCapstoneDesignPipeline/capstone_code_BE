@@ -76,14 +76,15 @@ public class RecommendationRepository {
     /**
      * 검사 결과 순을 정하는 두 값(rules.md "노트별 카드 장수와 순서"). 응답에는 싣지 않고 서비스가 줄 세우는 데만 쓴다.
      * noConditions는 결과의 조건 목록이 비었는지, checkConfidence는 결과에 저장된 검사 판정(매개 개념의 동일성, 경로의 두 간선)의
-     * 확신도 가운데 가장 낮은 값이다. 판정에 숫자가 없는 결과(도출 결과)는 가장 높은 값 1로 본다.
+     * 확신도 가운데 가장 낮은 값이다. 판정은 파이프라인이 저장한 detail.assessment 아래(bridge·edges)에 있다.
+     * 판정에 숫자가 없는 결과(도출 결과)는 가장 높은 값 1로 본다.
      */
     private static final String CHECK_KEYS="""
         ,'noConditions',case when jsonb_typeof(r.conditions)='array' then jsonb_array_length(r.conditions)=0 else true end
         ,'checkConfidence',coalesce((select min((v.value->>'confidence')::double precision) from (
-           select jsonb_array_elements(case when jsonb_typeof(r.detail->'bridge'->'verdicts')='array' then r.detail->'bridge'->'verdicts' else '[]'::jsonb end) as value
+           select jsonb_array_elements(case when jsonb_typeof(r.detail->'assessment'->'bridge'->'verdicts')='array' then r.detail->'assessment'->'bridge'->'verdicts' else '[]'::jsonb end) as value
            union all
-           select jsonb_array_elements(case when jsonb_typeof(r.detail->'edges'->'verdicts')='array' then r.detail->'edges'->'verdicts' else '[]'::jsonb end)) v
+           select jsonb_array_elements(case when jsonb_typeof(r.detail->'assessment'->'edges'->'verdicts')='array' then r.detail->'assessment'->'edges'->'verdicts' else '[]'::jsonb end)) v
           where jsonb_typeof(v.value->'confidence')='number'),1.0)
         """;
     private static final String KEYWORDS="coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb)";

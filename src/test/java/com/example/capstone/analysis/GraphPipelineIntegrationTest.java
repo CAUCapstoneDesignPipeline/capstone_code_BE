@@ -39,6 +39,7 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
     @Autowired AnalysisWorkService work;
     @Autowired GraphAnalysisPipeline pipeline;
     @Autowired AnalysisWorker worker;
+    @Autowired com.example.capstone.analysis.repository.RecommendationRepository recommendations;
     @BeforeEach void reset() { server.mode="normal";server.requests.clear(); }
     UUID submit(UUID note) throws Exception { var result=call("POST","/api/notes/"+note+"/analysis",null);assertEquals(202,result.andReturn().getResponse().getStatus(),result.andReturn().getResponse().getContentAsString());return UUID.fromString(json(result).path("id").asString()); }
     void execute(UUID note) throws Exception { UUID job=submit(note);var claimed=work.claim();assertEquals(job,claimed.id());var output=pipeline.run(claimed);work.complete(claimed,output);assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job)); }
@@ -53,6 +54,18 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
         assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where user_id=?",Integer.class,userId));
         assertEquals(1,jdbc.queryForObject("select count(distinct identity_sha256) from analysis_result where user_id=?",Integer.class,userId));
         assertEquals(0,json(call("GET","/api/candidates",null,otherBearer)).path("results").size());
+    }
+    @Test void checkConfidenceReadsTheVerdictsWhereThePipelineStoresThem() throws Exception {
+        UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");execute(first);
+        var detail=mapper.readTree(jdbc.queryForObject("select detail::text from analysis_result where user_id=? and soundness='sound'",String.class,userId));
+        var assessment=detail.path("assessment");
+        assertTrue(assessment.path("bridge").path("verdicts").isArray());assertTrue(assessment.path("edges").path("verdicts").isArray());assertFalse(detail.has("bridge"));assertFalse(detail.has("edges"));
+        double lowest=1.0;
+        for(String stage:java.util.List.of("bridge","edges")) for(var verdict:assessment.path(stage).path("verdicts")) lowest=Math.min(lowest,verdict.path("confidence").asDouble());
+        var rows=recommendations.open(userId);assertEquals(1,rows.size());
+        assertTrue(lowest<1.0,"합성 판정에 1보다 낮은 확신도가 있어야 경로 어긋남을 가려낸다");
+        assertEquals(lowest,rows.get(0).path("checkConfidence").asDouble(),1e-9);
+        assertTrue(rows.get(0).path("noConditions").asBoolean());
     }
     @Test void uncertainBridgeContradictionAndAssumptionsNeverBecomeRecommendations() throws Exception {
         UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");

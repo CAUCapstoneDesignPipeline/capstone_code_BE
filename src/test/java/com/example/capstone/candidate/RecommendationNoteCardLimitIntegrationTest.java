@@ -86,6 +86,7 @@ class RecommendationNoteCardLimitIntegrationTest extends ApiIntegrationSupport {
         server.clearRequests();
         jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
         setFlags(false, "developers");
+        jdbc.update("update feature_flag set enabled=false where key='graph_v2'");
     }
 
     @Test
@@ -133,6 +134,37 @@ class RecommendationNoteCardLimitIntegrationTest extends ApiIntegrationSupport {
             assertThat(card.path("evidenceA").path("noteId").asString()).isEqualTo(f.a.toString());
         }
         // 같은 계정이 켜져 있어도 MCP 추천 도구가 쓰는 조회는 지금처럼 가장 새 것부터 5장이다.
+        var mcp = recommendations.getConclusions(userId, UUID.fromString(f.job));
+        assertThat(mcp.recommendations().stream().map(card -> card.conclusion()).toList()).containsExactlyElementsOf(NEWEST_FIRST.subList(0, 5));
+    }
+
+    @Test
+    void 모양이_다른_결과가_섞여도_꺼진_계정은_그대로이고_켜진_계정은_순위를_안정적으로_준다() throws Exception {
+        Fixture f = analyze();
+        // 그래프 v2의 답 대기 집계는 추천 조회를 그대로 쓰므로 graph_v2도 켜서 본다(이 플래그는 connections_home과 따로다).
+        jdbc.update("update feature_flag set enabled=true, audience='all' where key='graph_v2'");
+        // 조건 목록이 배열이 아닌 행, 검사 판정이 없는 행(도출 결과 모양), 확신도가 문자열인 행.
+        jdbc.update("update analysis_result set conditions='\"문자열\"'::jsonb where conclusion='조건 있음'");
+        jdbc.update("update analysis_result set detail=detail-'assessment' where conclusion='높은 확신'");
+        jdbc.update("update analysis_result set detail=jsonb_set(detail,'{assessment,bridge,verdicts,0,confidence}','\"0.1\"'::jsonb) where conclusion='같은 확신 새것'");
+
+        // 꺼진 계정: 목록 필드, 가장 새 결과 순, 작업 조회 5장, 그래프의 답 대기 수가 그대로다.
+        JsonNode off = json(call("GET", "/api/recommendations", null).andExpect(status().isOk()));
+        assertThat(fieldNames(off)).containsExactly("recommendations");
+        assertThat(conclusions(off.path("recommendations"))).containsExactlyElementsOf(NEWEST_FIRST);
+        assertThat(conclusions(json(call("GET", "/api/recommendation-jobs/" + f.job, null)).path("recommendations"))).containsExactlyElementsOf(NEWEST_FIRST.subList(0, 5));
+        assertThat(json(call("GET", "/api/graph/bridges", null).andExpect(status().isOk())).path("summary").path("pending").asInt()).isEqualTo(6);
+
+        // 켜진 계정: 값이 이상한 행은 확신도 1(또는 무시)로 보고 순위는 겹치지 않는다. 목록 순서, 그래프, MCP 추천 도구의 조회는 그대로다.
+        setFlags(true, "all");
+        JsonNode on = json(call("GET", "/api/recommendations", null).andExpect(status().isOk()));
+        assertThat(conclusions(on.path("recommendations"))).containsExactlyElementsOf(NEWEST_FIRST);
+        // 확신도 1: 숫자 없음·높은 확신(판정 없음), 0.99: 조건 있음(배열이 아니라 조건 없음으로 본다), 0.9: 같은 확신 새것(문자열 확신도는 무시), 0.6: 낮은 확신, 조건이 있는 오래됨 조건은 마지막
+        var rankOf = new java.util.HashMap<String, Integer>();
+        for (JsonNode item : on.path("recommendations")) { rankOf.put(item.path("conclusion").asString(), item.path("checkRank").asInt()); }
+        assertThat(rankOf).containsExactlyInAnyOrderEntriesOf(Map.of("숫자 없음", 0, "높은 확신", 1, "조건 있음", 2, "같은 확신 새것", 3, "낮은 확신", 4, "오래됨 조건", 5));
+        assertThat(conclusions(json(call("GET", "/api/recommendation-jobs/" + f.job, null)).path("recommendations"))).containsExactly("숫자 없음", "높은 확신");
+        assertThat(json(call("GET", "/api/graph/bridges", null).andExpect(status().isOk())).path("summary").path("pending").asInt()).isEqualTo(6);
         var mcp = recommendations.getConclusions(userId, UUID.fromString(f.job));
         assertThat(mcp.recommendations().stream().map(card -> card.conclusion()).toList()).containsExactlyElementsOf(NEWEST_FIRST.subList(0, 5));
     }
@@ -229,13 +261,17 @@ class RecommendationNoteCardLimitIntegrationTest extends ApiIntegrationSupport {
         var conditions = r.putArray("conditions");
         if (withCondition) { conditions.add("조건 문장"); }
         r.putArray("trace");
+        // GraphAnalysisPipeline이 저장하는 모양: 검사 판정은 detail.assessment 아래, 경로와 가설 표시는 detail 최상위에 있다.
         ObjectNode detail = r.putObject("detail");
         detail.put("hypothesis", false);
-        var concepts = detail.putObject("path").putArray("concepts");
+        ObjectNode path = detail.putObject("path");
+        var concepts = path.putArray("concepts");
         for (String label : List.of("재시도", "멱등성", conclusion)) { concepts.addObject().put("conceptId", UUID.randomUUID().toString()).put("label", label); }
+        ObjectNode assessment = detail.putObject("assessment");
+        assessment.set("path", path.deepCopy());
         if (confidences.length == 3) {
-            detail.putObject("bridge").putArray("verdicts").addObject().put("pairId", "bridge").put("decision", "same").put("confidence", confidences[0]).put("reason", "같다");
-            var edges = detail.putObject("edges").putArray("verdicts");
+            assessment.putObject("bridge").putArray("verdicts").addObject().put("pairId", "bridge").put("decision", "same").put("confidence", confidences[0]).put("reason", "같다");
+            var edges = assessment.putObject("edges").putArray("verdicts");
             edges.addObject().put("edgeId", UUID.randomUUID().toString()).put("outcome", "entailed").put("confidence", confidences[1]).put("reason", "근거");
             edges.addObject().put("edgeId", UUID.randomUUID().toString()).put("outcome", "entailed").put("confidence", confidences[2]).put("reason", "근거");
         }
