@@ -121,7 +121,9 @@ public class NoteController {
     @GetMapping("/api/notes/{id}")
     public NoteResponse get(@AuthenticationPrincipal Jwt jwt,@Parameter(description = "현재 사용자 소유의 UUID. 없거나 타인 소유이면 404입니다.") @PathVariable UUID id) { return notes.get(UUID.fromString(jwt.getSubject()),id); }
     @Operation(summary = "노트 삭제",
-            description = "성공은 본문 없는 204입니다. FE는 노트 목록·주제 집계와 선택된 편집기를 갱신하세요. 현재 AI 근거가 연결된 노트는 NOTE_DELETE_BLOCKED로 삭제를 차단합니다. AI 근거 소실·연결 관계/후보 후처리는 후속 구현 대상이므로 차단을 임의로 우회하지 않습니다.")
+            description = "성공은 본문 없는 204입니다. FE는 노트 목록·주제 집계와 선택된 편집기를 갱신하세요. 추천의 근거로 쓰인 노트도 지울 수 있습니다. "
+                    + "그 노트가 근거인 답하지 않은 추천은 목록에서 빠지고, 답한 추천은 근거 소실로 남습니다. 노트가 입력에 든 대기·진행 중 분석은 함께 끝납니다. "
+                    + "예전의 409 NOTE_DELETE_BLOCKED는 더 이상 내지 않습니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "204", description = "삭제/로그아웃 완료 (본문 없음)", content = @Content),
         @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: 요청 형식·필드 값을 확인하세요. error.details.fields가 있으면 field와 reason으로 입력 오류를 표시합니다.",
@@ -132,10 +134,7 @@ public class NoteController {
                         examples = {@ExampleObject(name = "UNAUTHENTICATED", value = "{\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"로그인이 필요합니다.\"}}")})),
         @ApiResponse(responseCode = "404", description = "NOT_FOUND: 삭제되었거나 현재 사용자의 소유가 아닌 ID입니다. 타인의 데이터 존재 여부는 공개하지 않습니다.",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
-                        examples = {@ExampleObject(name = "NOT_FOUND", value = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"삭제된 노트입니다\"}}")})),
-        @ApiResponse(responseCode = "409", description = "NOTE_DELETE_BLOCKED: 근거가 연결된 노트는 아직 삭제할 수 없습니다. 안내를 표시하고 노트를 유지하세요. details는 없습니다.",
-                content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
-                        examples = {@ExampleObject(name = "NOTE_DELETE_BLOCKED", value = "{\"error\":{\"code\":\"NOTE_DELETE_BLOCKED\",\"message\":\"근거가 연결된 노트는 아직 삭제할 수 없습니다.\"}}")}))
+                        examples = {@ExampleObject(name = "NOT_FOUND", value = "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"삭제된 노트입니다\"}}")}))
     })
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @DeleteMapping("/api/notes/{id}")

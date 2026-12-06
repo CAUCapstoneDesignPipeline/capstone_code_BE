@@ -54,7 +54,7 @@ class NoteLinkSchemaIntegrationTest {
         List<String> flagsBefore = query("select to_jsonb(f)::text from feature_flag f order by key");
         assertThat(query("select count(*) from information_schema.tables where table_name='note_link'")).containsExactly("0");
 
-        migrate(null);
+        migrate("23");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("23");
         assertThat(query("select (to_jsonb(n) - 'source' - 'link_id' - 'external_path' - 'external_sha256' - 'external_modified_at' "

@@ -172,17 +172,18 @@ class ExampleNoteIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
-    void 분석_근거가_붙은_예시_노트가_있으면_지금은_지우기가_409이고_아무것도_지우지_않는다() throws Exception {
-        // 근거로 쓰인 노트의 삭제를 허용하는 변경이 들어오면 이 기대를 204로 바꾼다. 그 변경보다 먼저 connections_home을 켜지 않는다.
+    void 분석_근거가_붙은_예시_노트도_지우고_다른_사용자의_자료는_그대로다() throws Exception {
         call("POST", "/api/example-notes", null).andExpect(status().isCreated());
+        call("POST", "/api/example-notes", null, otherBearer).andExpect(status().isCreated());
         UUID analyzed = firstExample(userId);
         jdbc.update("insert into evidence_span (user_id,note_id,note_version,start_offset,end_offset,quote) values (?,?,0,0,5,'quote')", userId, analyzed);
-        call("DELETE", "/api/example-notes", null).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("NOTE_DELETE_BLOCKED"));
-        assertThat(count(userId)).isEqualTo(12);
-        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isEqualTo(3);
+        call("DELETE", "/api/example-notes", null).andExpect(status().isNoContent());
+        assertThat(count(userId)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, userId)).isZero();
+        assertThat(jdbc.queryForObject("select status from evidence_span where user_id=?", String.class, userId)).isEqualTo("lost");
         // 다른 사용자의 자료는 이 요청에 닿지 않는다.
-        assertThat(count(otherId)).isZero();
+        assertThat(count(otherId)).isEqualTo(12);
+        assertThat(jdbc.queryForObject("select count(*) from topic where user_id=?", Integer.class, otherId)).isEqualTo(3);
     }
 
     @Test

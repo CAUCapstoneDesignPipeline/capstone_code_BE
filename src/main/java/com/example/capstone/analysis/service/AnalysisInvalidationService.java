@@ -17,8 +17,19 @@ public class AnalysisInvalidationService {
         users.lockById(user).orElseThrow();repository.invalidate(user,List.of(note),inputChanged);
         if(inputChanged) repository.evidenceChanged(user,note,false);
     }
-    @Transactional public void noteDeleted(UUID user,UUID note) {
-        users.lockById(user).orElseThrow();repository.invalidate(user,List.of(note),false);repository.evidenceChanged(user,note,true);
+    @Transactional public void noteDeleted(UUID user,UUID note) { notesDeleted(user,List.of(note)); }
+    /**
+     * 지울 노트들(모두 user의 것). 노트 행을 지우기 전에 같은 트랜잭션에서 부른다.
+     * 노트가 입력에 든 대기·진행 작업과 노트가 요청한 작업을 끝내고, 그 노트를 인용한 결과를 근거 소실로 둔다.
+     */
+    @Transactional public void notesDeleted(UUID user,List<UUID> notes) {
+        users.lockById(user).orElseThrow();
+        for(int from=0;from<notes.size();from+=CHUNK) {
+            List<UUID> chunk=notes.subList(from,Math.min(notes.size(),from+CHUNK));
+            repository.invalidate(user,chunk,false);repository.requesterDeleted(user,chunk);repository.evidenceDeleted(user,chunk);
+        }
     }
+    /** 한 문장에 묶는 노트 id 수. 연결 끊기처럼 노트가 많아도 바인드 변수 수가 커지지 않게 나눈다. */
+    private static final int CHUNK=500;
     @Transactional public void newerAnalysisSucceeded(UUID user,UUID note,UUID job) { repository.supersededByNewerAnalysis(user,note,job); }
 }
