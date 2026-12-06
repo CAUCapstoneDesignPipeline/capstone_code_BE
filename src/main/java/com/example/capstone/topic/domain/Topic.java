@@ -45,5 +45,7 @@ public class Topic {
     public Integer getTermYear() { return termYear==null?null:termYear.intValue(); }
     public String getTerm() { return term; }
     public Instant getCreatedAt() { return createdAt; }
+    /** 예시 노트 넣기가 만든 주제라는 표시. 지울 때 비었으면 함께 지운다. */
+    public void markExample(String set) { this.exampleSet=set; }
     public String getExampleSet() { return exampleSet; }
 }

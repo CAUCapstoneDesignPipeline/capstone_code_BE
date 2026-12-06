@@ -1,5 +1,6 @@
 package com.example.capstone.note.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
@@ -20,8 +21,12 @@ public record NoteResponse(
         @Schema(description = "생성 시각 (RFC 3339 UTC)", requiredMode = Schema.RequiredMode.REQUIRED, example = "2026-10-02T00:00:00Z")
         Instant createdAt,
         @Schema(description = "최근 수정 시각 (RFC 3339 UTC)", requiredMode = Schema.RequiredMode.REQUIRED, example = "2026-10-02T00:00:00Z")
-        Instant updatedAt) {
+        Instant updatedAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "예시 노트 넣기로 들어온 노트에만 true로 옵니다. 그 밖의 노트에는 필드가 없습니다. 고쳐도 남습니다.", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+        Boolean example) {
     public static NoteResponse from(Note note) {
-        return new NoteResponse(note.getId(),note.getTopicId(),note.getTitle(),note.getBody(),note.getVersion(),note.getCreatedAt(),note.getUpdatedAt());
+        return new NoteResponse(note.getId(),note.getTopicId(),note.getTitle(),note.getBody(),note.getVersion(),note.getCreatedAt(),note.getUpdatedAt(),
+                note.getExampleSet()==null?null:Boolean.TRUE);
     }
 }
