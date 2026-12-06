@@ -43,6 +43,22 @@ class AiHttpClientTest {
             assertEquals(f.path("response"), result.body()); assertFalse(result.toString().contains("알고리즘"));
         }
     }
+    @Test void modelTimeoutIsRetriedAndReportedAsTimeout() throws Exception {
+        var f = fixture();
+        String timeout = "{\"error\":{\"code\":\"MODEL_TIMEOUT\",\"retryable\":true}}";
+        try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT)) {
+            server.enqueue(new ScriptedAiServer.Reply(504, timeout, Map.of()));
+            server.enqueue(new ScriptedAiServer.Reply(200, f.path("response").toString(), Map.of()));
+            var result = client(server, TOKEN, Duration.ofSeconds(2)).call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5));
+            assertEquals(2, result.attempts()); assertEquals(f.path("response"), result.body());
+        }
+        try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT)) {
+            for (int i = 0; i < 3; i++) server.enqueue(new ScriptedAiServer.Reply(504, timeout, Map.of()));
+            var error = assertThrows(AiCallException.class, () -> client(server, TOKEN, Duration.ofSeconds(2))
+                    .call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)));
+            assertEquals(AiCallException.Reason.TIMEOUT, error.reason());
+        }
+    }
     @Test void oversizedResponseIsBoundedAndNeverRetriedAsTransportFailure() throws Exception {
         try(var server=new ScriptedAiServer(TOKEN,AiHttpClient.REQUEST_LIMIT)) {
             server.enqueue(new ScriptedAiServer.Reply(200," ".repeat(AiHttpClient.RESPONSE_LIMIT+1),Map.of()));
