@@ -18,12 +18,13 @@ import com.example.capstone.note.service.NoteService;
 import com.example.capstone.note.dto.request.NoteCreateRequest;
 import com.example.capstone.global.validation.TextValidation;
 import com.example.capstone.analysis.client.AiResponseValidator;
+import com.example.capstone.global.feature.service.FeatureFlagService;
 import static com.example.capstone.conversion.service.ConversionErrors.*;
 
 @Service
 public class ConversionService {
-    private final ConversionRepository db;private final AppUserRepository users;private final NoteService notes;private final SourceStorage storage;private final ConversionWire wire;private final ObjectMapper mapper;private final ConversionProperties config;private final ObjectProvider<DocumentConverter> converters;private final TransactionTemplate tx;
-    public ConversionService(ConversionRepository db,AppUserRepository users,NoteService notes,SourceStorage storage,ConversionWire wire,ObjectMapper mapper,ConversionProperties config,ObjectProvider<DocumentConverter> converters,PlatformTransactionManager transactions) { this.db=db;this.users=users;this.notes=notes;this.storage=storage;this.wire=wire;this.mapper=mapper;this.config=config;this.converters=converters;tx=new TransactionTemplate(transactions); }
+    private final ConversionRepository db;private final AppUserRepository users;private final NoteService notes;private final SourceStorage storage;private final ConversionWire wire;private final ObjectMapper mapper;private final ConversionProperties config;private final ObjectProvider<DocumentConverter> converters;private final TransactionTemplate tx;private final FeatureFlagService features;
+    public ConversionService(ConversionRepository db,AppUserRepository users,NoteService notes,SourceStorage storage,ConversionWire wire,ObjectMapper mapper,ConversionProperties config,ObjectProvider<DocumentConverter> converters,PlatformTransactionManager transactions,FeatureFlagService features) { this.db=db;this.users=users;this.notes=notes;this.storage=storage;this.wire=wire;this.mapper=mapper;this.config=config;this.converters=converters;tx=new TransactionTemplate(transactions);this.features=features; }
     public boolean configured() { try { var engine=converters.getIfAvailable();return config.enabled() && config.bounded() && storage.configured() && config.budgetMicrounits()>0 && config.currency()!=null && config.currency().matches("[A-Z]{3}") && engine!=null && engine.configured() && engine.engineRevision()!=null && !engine.engineRevision().isBlank() && engine.engineRevision().length()<=200; }catch(RuntimeException invalid){return false;} }
     public JsonNode upload(UUID user,InputStream input,String media) {
         var file=storage.put(input,media);UUID id=UUID.randomUUID();
@@ -47,8 +48,14 @@ public class ConversionService {
         if(!db.retained(user,file) && (!Instant.parse(row.path("expires_at").asString()).isAfter(Instant.now()) || db.deletedConfirmedNote(user,file)))db.tombstone(user,file);
     }
     @Transactional public JsonNode start(UUID user,JsonNode request) {
-        wire.fields(request,"fileId","idempotencyKey");UUID file=wire.uuid(request.path("fileId"));String key=wire.text(request.path("idempotencyKey"),1,80);
-        lock(user);source(user,file,true);if(!configured())throw unavailable();db.expireJobs(user);
+        wire.fields(request,List.of("fileId","idempotencyKey"),List.of("handwritten"));UUID file=wire.uuid(request.path("fileId"));String key=wire.text(request.path("idempotencyKey"),1,80);boolean handwritten=wire.handwritten(request);
+        // 판정 순서(rules.md "필기 변환"): 1) 형식. 필기 변환이 꺼진 계정의 handwritten=true는 글자 층으로 바꿔 받지 않고 400이다.
+        if(handwritten && !features.convertHandwritingEnabled(user))throw handwritingOff();
+        // 2) 파일 3) 변환이 갖춰지지 않음
+        lock(user);source(user,file,true);if(!configured())throw unavailable();
+        // 3) handwritten=true인데 서버에 필기의 길이 없음. 필기의 길(작업 만들기, 쪽 잡아 두기, 실행)은 다음 변경이 넣는다. 그때까지 이 서버는 필기 변환을 받지 않는 서버다.
+        if(handwritten)throw unavailable();
+        db.expireJobs(user);
         var replay=db.replay(user,key);if(replay!=null) { if(!id(replay,"file_id").equals(file))throw conflict();return wire.job(ownedJob(user,id(replay,"job_id"),false)); }
         var active=db.active(user,file);UUID job;
         if(active!=null)job=id(active,"id");else { job=UUID.randomUUID();db.create(user,file,job,key,converters.getObject().engineRevision()); }
@@ -90,7 +97,11 @@ public class ConversionService {
         if(!db.valid(j,lease))return;
         if(!configured() || !j.path("engine_revision").asString().equals(converters.getObject().engineRevision()) || f==null || !f.path("deleted_at").isNull() || (!Instant.parse(f.path("expires_at").asString()).isAfter(Instant.now()) && !db.retained(user,id(f,"id")))) { db.cancel(user,job);return; }
         if(response!=null && (request==null || !j.path("attempt_id").asString().equals(request.path("attemptId").asString()) || j.path("conversion_revision").asInt()!=request.path("conversionRevision").asInt()))throw new Lost();
-        db.finish(job,lease,response,error);
+        db.finish(job,lease,response,error,countedPages(response));
+    }
+    /** 옮기는 데 성공한 필기 쪽 수(route가 handwriting이고 status가 converted인 쪽). 글자 층 변환의 결과나 결과가 없는 끝남은 0이다. */
+    static int countedPages(JsonNode response) {
+        if(response==null)return 0;int n=0;for(var page:response.path("pages"))if(page.path("route").asString("").equals("handwriting") && page.path("status").asString("").equals("converted"))n++;return n;
     }
     public static final class Lost extends RuntimeException { public Lost(){super("Conversion lease changed");} }
 }
