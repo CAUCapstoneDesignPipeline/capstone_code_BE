@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * V26(추천 실행의 대기·실행 중 상태, #233). 기존 끝난 행이 새 제약을 모두 통과하고,
+ * V27(추천 실행의 대기·실행 중 상태, #233). 기존 끝난 행이 새 제약을 모두 통과하고,
  * 대기·실행 중·끝난 상태별 시각·이유·살아 있다는 표시 제약과 인덱스가 계약대로인지 본다.
  */
 @Testcontainers
@@ -36,9 +36,9 @@ class AnalogyRunQueueSchemaIntegrationTest {
     }
 
     @Test
-    void 끝난_행이_든_V25_DB에_V26을_더해도_기존_행이_그대로고_예전_코드의_쓰기가_된다() throws Exception {
+    void 끝난_행이_든_V26_DB에_V27을_더해도_기존_행이_그대로고_예전_코드의_쓰기가_된다() throws Exception {
         open("upgrade");
-        migrate("25");
+        migrate("26");
         UUID user = insert("insert into app_user(email, display_name) values ('dev@example.com', '사용자') returning id");
         UUID note = insert("insert into note(user_id, title, body) values (?, '이더넷', '본문') returning id", user);
         String[][] oldRows = {{"completed", null}, {"partial", "TIMEOUT"}, {"skipped", "YIELDED"}, {"failed", "INTERNAL"}, {"partial", "SUPERSEDED"}};
@@ -54,7 +54,7 @@ class AnalogyRunQueueSchemaIntegrationTest {
 
         migrate(null);
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("26");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("27");
         assertThat(query("select (to_jsonb(r) - 'queued_at' - 'lease_token' - 'lease_until' - 'requeues')::text from analysis_analogy_run r order by job_id"))
                 .isEqualTo(before);
         assertThat(query("select count(*) from analysis_analogy_run where queued_at = started_at and lease_token is null and lease_until is null and requeues = 0"))
@@ -124,11 +124,11 @@ class AnalogyRunQueueSchemaIntegrationTest {
             rejects("23514", done, job(note, user), user, status, reason, null);
             rejects("23514", "insert into analysis_analogy_run(job_id,user_id,status,reason,finished_at) values (?,?,?,?,now())", job(note, user), user, status, reason);
             rejects("23514", done, job(note, user), user, status, reason, java.sql.Timestamp.valueOf("2000-01-01 00:00:00"));
-            execute(done, job(note, user), user, status, reason, now());
+            execute(done, job(note, user), user, status, reason, later());
         }
-        rejects("23514", done, job(note, user), user, "completed", "TIMEOUT", now());
-        rejects("23514", done, job(note, user), user, "partial", null, now());
-        rejects("23514", done, job(note, user), user, "skipped", "disabled", now());
+        rejects("23514", done, job(note, user), user, "completed", "TIMEOUT", later());
+        rejects("23514", done, job(note, user), user, "partial", null, later());
+        rejects("23514", done, job(note, user), user, "skipped", "disabled", later());
         // 대기·실행 중 행을 끝난 상태로 닫는 UPDATE는 시각이 채워져야 한다.
         rejects("23514", "update analysis_analogy_run set status='skipped', reason='SUPERSEDED', finished_at=now() where job_id=?", queued);
         execute("update analysis_analogy_run set status='skipped', reason='SUPERSEDED', started_at=now(), finished_at=now() where job_id=?", queued);
@@ -174,6 +174,11 @@ class AnalogyRunQueueSchemaIntegrationTest {
 
     private static java.sql.Timestamp now() {
         return new java.sql.Timestamp(System.currentTimeMillis());
+    }
+
+    /** SQL now()(트랜잭션 시작, 마이크로초)보다 확실히 뒤인 시각. 밀리초로 자른 JVM 시각은 같은 순간의 now()보다 앞설 수 있다. */
+    private static java.sql.Timestamp later() {
+        return new java.sql.Timestamp(System.currentTimeMillis() + 1_000);
     }
 
     private void open(String database) throws SQLException {
