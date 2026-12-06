@@ -44,15 +44,21 @@ public final class SyntheticAnalogy {
     public volatile java.util.function.Function<JsonNode,String> mappingFor,verdictFor;
     /** 경로마다 동시에 처리 중인 요청 수의 최댓값(reset 뒤). 임베딩 요청이 겹쳤는지 본다. */
     public final Map<String,Integer> peak=new ConcurrentHashMap<>();
+    /** 모든 경로를 합쳐 동시에 처리 중인 요청 수의 최댓값(reset·clearPeaks 뒤). 추천의 AI 동시 호출 수를 본다. */
+    public volatile int peakAll;
     private final Map<String,Integer> active=new java.util.HashMap<>();
     private final Map<String,Integer> counts=new ConcurrentHashMap<>();
     public volatile String blockPath;
     public volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
 
-    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;rotateRankings=false;onCall=null;failureFor=null;mappingFor=null;verdictFor=null;counts.clear();synchronized(active) { active.clear();peak.clear(); }blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+    public void reset() { failures.clear();mapping="card";verdict="pass";hypothesesFailed=false;longHypotheses=false;rotateRankings=false;onCall=null;failureFor=null;mappingFor=null;verdictFor=null;counts.clear();clearPeaks();blockPath=null;entered=new CountDownLatch(0);release=new CountDownLatch(0); }
+    /** 최댓값만 지운다(지금 처리 중인 수는 그대로 센다). */
+    public void clearPeaks() { synchronized(active) { peak.clear();peakAll=active.values().stream().mapToInt(Integer::intValue).sum(); } }
 
     /** 요청 처리를 시작·끝낸다(끝은 응답을 다 쓴 뒤). */
-    public void begin(String path) { synchronized(active) { peak.merge(path,active.merge(path,1,Integer::sum),Math::max); } }
+    public void begin(String path) {
+        synchronized(active) { peak.merge(path,active.merge(path,1,Integer::sum),Math::max);peakAll=Math.max(peakAll,active.values().stream().mapToInt(Integer::intValue).sum()); }
+    }
     public void end(String path) { synchronized(active) { active.merge(path,-1,Integer::sum); } }
 
     public static boolean handles(String path) { return path.startsWith("/analogy/") || path.equals("/verifications/analogies"); }
