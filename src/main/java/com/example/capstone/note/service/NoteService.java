@@ -24,6 +24,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 
 @Service
 public class NoteService {
+    public static final String READ_ONLY_MESSAGE="연결한 폴더에서 온 노트는 여기서 고치거나 옮길 수 없습니다. 원래 쓰던 앱에서 고친 뒤 다시 연결하세요.";
     private final NoteRepository notes;
     private final AppUserRepository users;
     private final TopicService topics;
@@ -53,6 +54,7 @@ public class NoteService {
         String body=TextValidation.body(request.body());
         lock(userId);
         Note note=owned(userId,id,true);
+        requireWritable(note);
         if(note.getVersion()!=request.version()) {
             throw new ApiException(ErrorCode.NOTE_CONFLICT,"다른 곳에서 이 노트가 먼저 수정되었습니다.",Map.of("current",NoteResponse.from(note)));
         }
@@ -68,6 +70,7 @@ public class NoteService {
     public NoteResponse move(UUID userId,UUID id,UUID destination) {
         lock(userId);
         Note note=owned(userId,id,false);
+        requireWritable(note);
         if(destination!=null) { topics.owned(userId,destination); }
         if(notes.titleExists(userId,destination,note.getTitle(),id)) { throw moveDuplicate(note.getTitle()); }
         try {
@@ -135,6 +138,15 @@ public class NoteService {
         return notes.findByIdAndUserId(id,userId).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND,
                 saving?"다른 곳에서 삭제된 노트입니다":"삭제된 노트입니다"));
     }
+    /**
+     * 연결된 노트는 이 앱에서 읽기 전용이다(#216). 노트 소유를 확인한 바로 뒤, version 비교와 제목 중복 검사보다 먼저 거절한다.
+     * folder_link를 꺼도, 연결을 끊고 노트를 남겨도 그대로다. MCP의 고치기·이름 바꾸기·옮기기도 이 서비스를 거쳐 같은 이유로 거절된다.
+     */
+    private static void requireWritable(Note note) {
+        if(note.isReadOnly()) {
+            throw new ApiException(ErrorCode.NOTE_READ_ONLY,READ_ONLY_MESSAGE);
+        }
+    }
     private void lock(UUID userId) {
         users.lockById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED,"로그인이 필요합니다."));
     }
@@ -168,6 +180,6 @@ public class NoteService {
         }
         int end=Math.min(total,start+80);
         String snippet=body.substring(body.offsetByCodePoints(0,start),body.offsetByCodePoints(0,end));
-        return new NoteSummaryResponse(note.getId(),note.getTopicId(),note.getTitle(),snippet,note.getVersion(),note.getUpdatedAt(),note.getExampleSet()==null?null:Boolean.TRUE);
+        return NoteSummaryResponse.from(note,snippet);
     }
 }

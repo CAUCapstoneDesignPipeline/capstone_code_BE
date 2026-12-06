@@ -28,6 +28,7 @@ public class NoteWriteTools {
     private static final String BODY_SCHEMA = "{\"type\":\"string\",\"maxLength\":1000000}";
     private static final String UUID_SCHEMA = "{\"type\":\"string\",\"format\":\"uuid\"}";
     private static final String NOTE_CONFLICT_MESSAGE = "다른 곳에서 이 노트가 먼저 수정되었습니다.";
+    private static final String READ_ONLY_MESSAGE = NoteService.READ_ONLY_MESSAGE;
 
     private final NoteService notes;
     private final McpToolSupport support;
@@ -143,6 +144,10 @@ public class NoteWriteTools {
             String title = args.requiredString("title");
             int version = args.requiredInt("version", 0, Integer.MAX_VALUE);
             NoteResponse current = notes.get(call.userId(), noteId);
+            // 연결된 노트는 version 비교보다 먼저 읽기 전용으로 거절한다(REST의 PUT과 같은 순서).
+            if (Boolean.TRUE.equals(current.readOnly())) {
+                throw new ApiException(ErrorCode.NOTE_READ_ONLY, READ_ONLY_MESSAGE);
+            }
             // 읽은 본문이 요청 version의 본문일 때만 저장한다. 더 새 version을 받았는데 옛 본문을 읽었다면
             // 그대로 저장하면 그 사이의 본문 수정을 덮어쓰므로 BE와 같은 NOTE_CONFLICT로 멈춘다.
             if (current.version() != version) {
