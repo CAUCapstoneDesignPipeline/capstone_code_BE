@@ -8,7 +8,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 /**
- * 기능 플래그 하나. 기존 플래그는 모든 사용자에게 같은 값이다. analogy만 audience로 켜졌을 때의 범위(개발자 계정만·전체)를
+ * 기능 플래그 하나. 기존 플래그는 모든 사용자에게 같은 값이다. analogy와 reminder만 audience로 켜졌을 때의 범위(개발자 계정만·전체)를
  * 정하며, 그 밖의 플래그는 audience가 늘 all이다.
  */
 @Entity
@@ -18,6 +18,7 @@ public class FeatureFlag {
     public static final String GRAPH_V2_STARFIELD = "graph_v2_starfield";
     public static final String GRAPH_V2_SAND = "graph_v2_sand";
     public static final String ANALOGY = "analogy";
+    public static final String REMINDER = "reminder";
     public static final String AUDIENCE_ALL = "all";
     public static final String AUDIENCE_DEVELOPERS = "developers";
 
@@ -36,9 +37,9 @@ public class FeatureFlag {
     protected FeatureFlag() {
     }
 
-    /** audience로 범위를 정하는 플래그인지. 지금은 analogy뿐이다. */
+    /** audience로 범위를 정하는 플래그인지. 지금은 analogy와 reminder다. */
     public static boolean scoped(String key) {
-        return ANALOGY.equals(key);
+        return ANALOGY.equals(key) || REMINDER.equals(key);
     }
 
     /**

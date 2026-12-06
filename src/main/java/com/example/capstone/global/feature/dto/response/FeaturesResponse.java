@@ -16,5 +16,9 @@ public record FeaturesResponse(
         @Schema(description = "비슷한 개념 추천(기능 플래그 analogy)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
                 + "다른 값과 달리 계정에 따라 다르다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        Boolean analogyEnabled) {
+        Boolean analogyEnabled,
+        @Schema(description = "전에 배운 내용 알림(기능 플래그 reminder)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean reminderEnabled) {
 }

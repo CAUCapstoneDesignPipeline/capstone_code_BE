@@ -49,7 +49,7 @@ class AnalogySchemaIntegrationTest {
         assertThat(resultsBefore).hasSize(2);
         assertThat(flagsBefore).hasSize(3);
 
-        migrate(null);
+        migrate("20");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("20");
         assertThat(query("select to_jsonb(r)::text from analysis_result r order by id")).isEqualTo(resultsBefore);
