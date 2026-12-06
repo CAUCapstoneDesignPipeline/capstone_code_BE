@@ -157,8 +157,9 @@ public final class AiHttpClient {
                         try { if("UNSUPPORTED_PROFILE".equals(mapper.readTree(response.body()).path("error").path("code").asString())) throw new AiCallException(AiCallException.Reason.PROFILE); }
                         catch(AiCallException profile) { throw profile; }catch(RuntimeException invalid) { throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE); }
                     }
-                    if (status != 429 && status != 503) throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
-                    last = new AiCallException(AiCallException.Reason.UNAVAILABLE);
+                    // 504는 AI의 MODEL_TIMEOUT(재시도 가능)이다. 응답이 틀린 것이 아니라 시간이 모자란 것이라 503처럼 다시 보낸다.
+                    if (status != 429 && status != 503 && status != 504) throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
+                    last = new AiCallException(status == 504 ? AiCallException.Reason.TIMEOUT : AiCallException.Reason.UNAVAILABLE);
                     try {
                         long retry = Long.parseLong(response.headers().firstValue("Retry-After").orElse("0"));
                         if (retry >= 1 && retry <= 60) delay = retry * 1000;
