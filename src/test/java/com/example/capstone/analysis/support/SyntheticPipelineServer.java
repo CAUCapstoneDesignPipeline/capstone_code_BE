@@ -60,6 +60,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
         try {
             server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);server.setExecutor(executor);
             server.createContext("/",exchange->{
+                String[] tracked={null};
                 try(exchange) {
                     if(!("Bearer "+TOKEN).equals(exchange.getRequestHeaders().getFirst("Authorization"))) { exchange.sendResponseHeaders(401,-1);return; }
                     String path=exchange.getRequestURI().getPath().replaceFirst("^/internal/v1","");JsonNode response;
@@ -71,6 +72,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
                         JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
                         if(SyntheticAnalogy.handles(path) || analogyReady && path.equals("/embeddings")) {
+                            tracked[0]=path;analogy.begin(path);
                             var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
                             if(reply!=null) {
                                 byte[] raw=reply.body().getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");
@@ -84,6 +86,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     String correlation=exchange.getRequestHeaders().getFirst("X-Request-Id");if(correlation!=null) exchange.getResponseHeaders().set("X-Request-Id",correlation);
                     exchange.sendResponseHeaders(200,encoded.length);exchange.getResponseBody().write(encoded);
                 } catch(Exception e) { throw new java.io.IOException("Synthetic response failed",e); }
+                finally { if(tracked[0]!=null) analogy.end(tracked[0]); }
             });server.start();
         } catch(Exception e) { throw new IllegalStateException(e); }
     }

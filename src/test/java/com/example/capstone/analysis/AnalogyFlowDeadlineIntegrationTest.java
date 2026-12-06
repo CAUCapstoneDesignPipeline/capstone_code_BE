@@ -85,8 +85,9 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     @Test void flowStopsAtItsOwnDeadlineAndKeepsTheCardsVerifiedSoFar() throws Exception {
         note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
-        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 끝까지 돌면 호출 아홉 번 이상이라 7초가 넘는다.
+        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감을 넘긴다.
         for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
+        server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && !request.path("a").path("quote").asString().contains("독점")?"sleep:3000":null;
         UUID job=submit(a);
         // 흐름 마감(작업 마감 60초 전)을 지금부터 5초 뒤로 당긴다.
         jdbc.update("update analysis_job set deadline=clock_timestamp()+interval '65 seconds' where id=?",job);
