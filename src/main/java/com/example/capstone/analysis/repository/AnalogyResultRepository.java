@@ -120,7 +120,8 @@ public class AnalogyResultRepository {
         if(a==null || b==null || a.noteId()==null || b.noteId()==null || a.noteId().equals(b.noteId())) return false;
         if(a.noteVersion()<0 || b.noteVersion()<0) return false;
         for(var side:List.of(a,b)) {
-            if(side.headingPath().size()>6 || side.positionKey()==null || side.positionKey().isEmpty() || side.positionKey().length()>2000) return false;
+            if(side.headingPath().size()>6 || side.positionKey()==null || side.positionKey().isEmpty()
+                    || side.positionKey().length()>com.example.capstone.analysis.service.AnalogyIndexService.POSITION_KEY_LIMIT) return false;
             if(side.textSha256()==null || !side.textSha256().matches("[0-9a-f]{64}")) return false;
         }
         if(card.idea()==null || card.idea().isBlank()) return false;

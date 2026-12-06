@@ -253,11 +253,18 @@ public class AnalogyIndexService {
         snapshot.put("bodySha256",AiResponseValidator.hash(note.path("body").asString()));snapshot.set("topic",note.path("topic"));
         return snapshot;
     }
-    /** 문단 위치 키: 제목 경로(제목마다 NFC, 앞뒤 공백 제거, 이어진 공백 한 칸, 소문자)의 JSON 배열, 같은 경로 안 구역 순번, 조각 번호. */
+    /** 문단 위치 키의 최대 길이(note_paragraph·analysis_analogy의 CHECK, AnalogyResultRepository의 저장 확인과 같다). */
+    public static final int POSITION_KEY_LIMIT=2000;
+    /**
+     * 문단 위치 키: 제목 경로(제목마다 NFC, 앞뒤 공백 제거, 이어진 공백 한 칸, 소문자)의 JSON 배열, 같은 경로 안 구역 순번, 조각 번호.
+     * 긴 제목이 겹겹이 있거나 JSON 이스케이프로 길어져 2,000자를 넘으면 그 키의 SHA-256으로 줄인다. 같은 문단이면 같은 키이고,
+     * 넘지 않는 키는 지금과 같다(줄인 키는 "sha256:"으로 시작해 JSON 배열로 시작하는 키와 겹치지 않는다).
+     */
     public static String positionKey(List<String> headingPath,int occurrence,int part) {
         ArrayNode path=JsonNodeFactory.instance.arrayNode();
         for(String heading:headingPath) path.add(Normalizer.normalize(heading,Normalizer.Form.NFC).strip().replaceAll("(?U)\\s+"," ").toLowerCase(Locale.ROOT));
-        return path+"#"+occurrence+"#"+part;
+        String key=path+"#"+occurrence+"#"+part;
+        return key.length()<=POSITION_KEY_LIMIT?key:"sha256:"+AiResponseValidator.hash(key);
     }
     /** 응답 벡터를 L2 정규화한다. 유한하지 않거나 길이가 0이면 계약 위반이다. */
     public static float[] unit(JsonNode vector) {

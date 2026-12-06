@@ -489,6 +489,22 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertFalse(worker.runOne());
     }
 
+    @Test void aParagraphUnderVeryLongHeadingsIsIndexedWithAShortenedPositionKey() throws Exception {
+        // 따옴표 200자 제목 여섯 겹: JSON 이스케이프로 위치 키가 2,000자를 넘는다.
+        String quotes="\"".repeat(200);var body=new StringBuilder();
+        for(int level=1;level<=6;level++) body.append("#".repeat(level)).append(' ').append(quotes).append('\n');
+        String text=section("독점").substring(section("독점").indexOf("첫째"));
+        UUID deep=note("D",null,body.append('\n').append(text).append('\n').toString());
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,deep));
+        String key=jdbc.queryForObject("select position_key from note_paragraph where note_id=?",String.class,deep);
+        String full=String.valueOf(new tools.jackson.databind.ObjectMapper().valueToTree(java.util.Collections.nCopies(6,quotes)))+"#0#0";
+        assertTrue(full.length()>2000);
+        assertEquals("sha256:"+com.example.capstone.analysis.client.AiResponseValidator.hash(full),key,"긴 키는 해시로 줄이고 같은 문단이면 같은 키다");
+        assertEquals(key,com.example.capstone.analysis.service.AnalogyIndexService.positionKey(java.util.Collections.nCopies(6,quotes),0,0));
+        assertEquals("[\"a b\"]#1#0",com.example.capstone.analysis.service.AnalogyIndexService.positionKey(List.of(" A  B "),1,0),"짧은 키는 그대로다");
+    }
+
     @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
         UUID shortNote=note("S",topic("네트워크"),"짧은 노트");
         UUID job=submit(shortNote);run(job);
