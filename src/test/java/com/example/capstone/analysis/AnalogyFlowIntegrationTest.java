@@ -428,6 +428,29 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertFalse(configuration.quarantined());
     }
 
+    @Test void idleFillTakesTurnsAmongUsersAndRestsUntilANoteIsSaved() throws Exception {
+        UUID mine=note("M1",null,"짧은 메모 하나");note("M2",null,"짧은 메모 둘");
+        for(String title:List.of("O1","O2")) call("POST","/api/notes",mapper.writeValueAsString(Map.of("title",title,"body","다른 사용자의 짧은 메모 "+title)),otherBearer).andExpect(status().isCreated());
+        server.paths.clear();server.requests.clear();
+        for(int i=0;i<4;i++) assertTrue(worker.runOne());
+        List<String> owners=server.requests.stream().filter(r->r.has("note") && r.path("profileVersion").asString().startsWith("analogy-")).map(r->r.path("context").path("userId").asString()).toList();
+        assertEquals(4,owners.size(),server.paths.toString());
+        assertNotEquals(owners.get(0),owners.get(1),"사용자를 돌아가며 고른다: "+owners);
+        assertNotEquals(owners.get(2),owners.get(3),"사용자를 돌아가며 고른다: "+owners);
+        // 색인할 노트가 없으면 쉰다. 저장 경로를 거치지 않고 본문을 바꾸면 쉬는 동안 조회하지 않는다.
+        assertFalse(worker.runOne());
+        jdbc.update("update note set body='바뀐 짧은 메모',version=version+1 where id=?",mine);
+        server.paths.clear();
+        assertFalse(worker.runOne());
+        assertEquals(0,count("/analogy/paragraphs"));
+        // 노트를 저장하면 깨어나 다음 차례에 색인한다.
+        note("M3",null,"짧은 메모 셋");
+        assertTrue(worker.runOne());
+        assertEquals(1,count("/analogy/paragraphs"));
+        drainIdle();
+        assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,mine));
+    }
+
     @Test void noParagraphsOrNoCandidatesSkipAfterIndexing() throws Exception {
         UUID shortNote=note("S",topic("네트워크"),"짧은 노트");
         UUID job=submit(shortNote);run(job);

@@ -29,8 +29,10 @@ public class NoteService {
     private final TopicService topics;
     private final Clock clock;
     private final com.example.capstone.analysis.service.AnalysisInvalidationService invalidation;
-    public NoteService(NoteRepository notes,AppUserRepository users,TopicService topics,Clock clock,com.example.capstone.analysis.service.AnalysisInvalidationService invalidation) {
-        this.notes=notes; this.users=users; this.topics=topics; this.clock=clock;this.invalidation=invalidation;
+    private final com.example.capstone.analysis.service.AnalogyIndexService analogyIndex;
+    public NoteService(NoteRepository notes,AppUserRepository users,TopicService topics,Clock clock,com.example.capstone.analysis.service.AnalysisInvalidationService invalidation,
+            com.example.capstone.analysis.service.AnalogyIndexService analogyIndex) {
+        this.notes=notes; this.users=users; this.topics=topics; this.clock=clock;this.invalidation=invalidation;this.analogyIndex=analogyIndex;
     }
     @Transactional
     public NoteResponse create(UUID userId,NoteCreateRequest request) {
@@ -41,6 +43,8 @@ public class NoteService {
         var note=new Note(userId,request.topicId(),title,body,clock.instant());
         checkTitle(userId,note.getTopicId(),title,note.getId());
         note=save(note);
+        // 비슷한 개념 추천의 한가할 때 채우기가 쉬고 있으면 깨운다(꺼져 있으면 아무 일도 하지 않는다).
+        analogyIndex.wake();
         return NoteResponse.from(note);
     }
     @Transactional
@@ -57,6 +61,7 @@ public class NoteService {
         note.edit(title,body,clock.instant());
         Note saved=save(note);
         invalidation.noteChanged(userId,id,bodyChanged);
+        analogyIndex.wake();
         return NoteResponse.from(saved);
     }
     @Transactional

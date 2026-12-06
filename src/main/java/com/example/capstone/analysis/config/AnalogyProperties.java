@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * queryLimit와 시간(flowLimit·minimumTime·deadlineMargin)은 계약이 BE에 맡긴 시작값이다. 묶음 8개·후보 50개·시도 6번·카드 3장은
  * 계약의 상한이라 여기서 바꾸지 않는다. embeddingChars는 임베딩 요청 하나에 싣는 글자 수 합의 상한이다.
  * candidateLimit는 한 사용자의 견줄 후보 문단 수의 안전 상한이다. 넘으면 순위 계산이 worker를 오래 붙잡으므로 흐름을 INPUT_LIMIT으로 멈춘다.
+ * idleRest는 한가할 때 채우기가 색인할 노트를 찾지 못했을 때 다음 조회까지 쉬는 시간이다(노트를 저장하면 깬다).
  */
 @ConfigurationProperties("capstone.ai.analogy")
 public record AnalogyProperties(
@@ -27,7 +28,8 @@ public record AnalogyProperties(
         @DefaultValue("2000") int embeddingChars,
         @DefaultValue("10s") Duration readinessCache,
         @DefaultValue("3") int indexAttempts,
-        @DefaultValue("20000") int candidateLimit) {
+        @DefaultValue("20000") int candidateLimit,
+        @DefaultValue("30s") Duration idleRest) {
     public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
     public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
     public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }

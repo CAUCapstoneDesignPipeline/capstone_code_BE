@@ -41,12 +41,20 @@ public class NoteParagraphRepository {
         'id',p.id,'noteId',p.note_id,'ordinal',p.ordinal,'headingPath',p.heading_path,'text',p.body,'textSha256',p.text_sha256,
         'positionKey',p.position_key,'startOffset',p.start_offset,'endOffset',p.end_offset
         """;
+    /**
+     * 한가할 때 색인할 노트. 먼저 색인 상태만으로 거르고(본문을 읽지 않는다), 남은 노트만 길이를 본다. 길이는 바이트 수(본문을 풀지 않는다)로
+     * 먼저 거르고, 50,000바이트를 넘고 200,000바이트(50,000자의 UTF-8 최대) 이하인 노트만 글자 수를 센다.
+     * 사용자마다 최근에 고친 순으로 번호를 매겨 번호 순으로 주므로, 앞의 count개에 여러 사용자가 고르게 든다.
+     */
     private static final String NEXT="""
-        select jsonb_build_object('noteId',n.id,'userId',n.user_id)::text
-        from note n left join note_paragraph_index i on i.note_id=n.id and i.user_id=n.user_id
-        where %s char_length(n.body)<=50000 and (i.note_id is null or i.note_version<>n.version or i.segment_profile<>:segment
-         or i.embedding_profile<>:embedding or (i.status in ('pending','failed') and i.attempts<:attempts))
-        order by n.updated_at desc,n.id limit :count
+        with todo as materialized(
+         select n.id,n.user_id,n.updated_at from note n left join note_paragraph_index i on i.note_id=n.id and i.user_id=n.user_id
+         where %s (i.note_id is null or i.note_version<>n.version or i.segment_profile<>:segment or i.embedding_profile<>:embedding
+          or (i.status in ('pending','failed') and i.attempts<:attempts))),
+        fits as(select t.id,t.user_id,t.updated_at,row_number() over(partition by t.user_id order by t.updated_at desc,t.id) turn
+         from todo t join note n on n.id=t.id and n.user_id=t.user_id
+         where octet_length(n.body)<=50000 or (octet_length(n.body)<=200000 and char_length(n.body)<=50000))
+        select jsonb_build_object('noteId',f.id,'userId',f.user_id)::text from fits f order by f.turn,f.updated_at desc,f.id limit :count
         """;
     private final AnalysisStore db;
     public NoteParagraphRepository(AnalysisStore db) { this.db=db; }
@@ -192,7 +200,7 @@ public class NoteParagraphRepository {
                 +" where p.user_id=:user",Map.of("user",user,"keys",db.json(rows)));
     }
     /**
-     * 한가할 때 색인할 노트(최근에 고친 것부터 count개). 색인이 없거나, 버전·profile이 다르거나, 덜 끝났는데 연속 실패가 attempts번 미만인 노트다.
+     * 한가할 때 색인할 노트 count개(사용자마다 최근에 고친 것부터 돌아가며). 색인이 없거나, 버전·profile이 다르거나, 덜 끝났는데 연속 실패가 attempts번 미만인 노트다.
      * users가 null이면 모든 사용자, 아니면 그 사용자들만이다.
      */
     public List<JsonNode> next(Collection<UUID> users,String segment,String embedding,int attempts,int count) {

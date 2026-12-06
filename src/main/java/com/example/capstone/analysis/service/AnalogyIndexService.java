@@ -64,6 +64,10 @@ public class AnalogyIndexService {
     private final ObjectMapper mapper;
     private final TransactionTemplate transaction;
     private volatile Ready readiness;
+    /** 한가할 때 채우기가 이 시각(System.nanoTime)까지 쉰다. 노트를 저장하면 깨운다. */
+    private volatile long restUntil=System.nanoTime();
+    /** 한가할 때 채우기가 마지막으로 색인한 사용자. 다음에는 다른 사용자부터 고른다. */
+    private volatile UUID lastUser;
     private record Ready(boolean ok,long expiresAt) { }
     /** 임베딩할 글. id는 응답의 itemId와 짝을 짓는 값이다. */
     public record Text(String id,String text) { }
@@ -153,6 +157,8 @@ public class AnalogyIndexService {
 
     /**
      * 한가할 때 채우기. 켜진 계정의 노트 가운데 색인이 없거나 낡은 것을 최근에 고친 것부터 골라 AI 호출 하나(분할 또는 임베딩 묶음 하나)만 한다.
+     * 한 사용자가 대기열 앞을 차지하지 않게 사용자를 돌아가며 고른다. 색인할 노트가 없었으면 idleRest 동안 조회하지 않고 쉰다
+     * (색인할 노트가 생기는 일은 노트 저장이라 {@link #wake}가 깨운다).
      * 플래그가 꺼져 있으면 플래그 조회 하나로 끝난다. 기다리는 분석 작업이 있으면 시작하지 않고, 재전송 앞에서도 확인해 양보한다.
      * 일을 했으면 true다. 실패는 그 노트의 시도 횟수로만 남고 indexAttempts번 연속 실패한 노트는 본문이 바뀔 때까지 다시 고르지 않는다.
      */
@@ -161,8 +167,10 @@ public class AnalogyIndexService {
         try { return idle(); }
         catch(RuntimeException failure) { log.warn("비슷한 개념 추천 색인 채우기가 실패했다: {}",failure.getClass().getName());return false; }
     }
+    /** 노트를 저장했다. 쉬고 있던 한가할 때 채우기가 다음 차례에 다시 조회한다. */
+    public void wake() { restUntil=System.nanoTime(); }
     private boolean idle() {
-        if(!client.configured()) return false;
+        if(System.nanoTime()-restUntil<0 || !client.configured()) return false;
         FeatureFlag flag=read(()->flags.findById(FeatureFlag.ANALOGY).orElse(null));
         if(flag==null || !flag.isEnabled()) return false;
         Collection<UUID> scope=null;
@@ -172,13 +180,19 @@ public class AnalogyIndexService {
         }
         if(read(runs::waiting)) return false;
         final Collection<UUID> users=scope;
-        UUID user=null,note=null;var enabled=new HashMap<UUID,Boolean>();
-        for(JsonNode row:read(()->paragraphs.next(users,properties.segmentProfile(),embeddingProfile(),properties.attempts(),IDLE_CANDIDATES))) {
-            UUID candidate=UUID.fromString(row.path("userId").asString());
-            if(enabled.computeIfAbsent(candidate,features::analogyEnabled)) { user=candidate;note=UUID.fromString(row.path("noteId").asString());break; }
-        }
-        if(note==null || !ready()) return false;
-        return indexStep(user,note);
+        // 사용자마다 가장 최근에 고친 색인할 노트. 지난번에 색인한 사용자 다음 사용자(id 순으로 돌아가며)부터 켜진 사용자를 고른다.
+        var first=new java.util.TreeMap<UUID,UUID>();
+        for(JsonNode row:read(()->paragraphs.next(users,properties.segmentProfile(),embeddingProfile(),properties.attempts(),IDLE_CANDIDATES)))
+            first.putIfAbsent(UUID.fromString(row.path("userId").asString()),UUID.fromString(row.path("noteId").asString()));
+        UUID previous=lastUser,user=null;
+        var order=new ArrayList<UUID>();
+        if(previous!=null) order.addAll(first.tailMap(previous,false).keySet());
+        order.addAll(previous==null?first.keySet():first.headMap(previous,true).keySet());
+        for(UUID candidate:order) if(features.analogyEnabled(candidate)) { user=candidate;break; }
+        if(user==null) { restUntil=System.nanoTime()+Math.max(0,properties.idleRest().toNanos());return false; }
+        if(!ready()) return false;
+        lastUser=user;
+        return indexStep(user,first.get(user));
     }
     private boolean indexStep(UUID user,UUID note) {
         JsonNode doc=read(()->paragraphs.note(user,note));if(doc==null) return false;
