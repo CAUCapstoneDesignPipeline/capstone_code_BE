@@ -287,6 +287,11 @@ class TopicTermIntegrationTest extends ApiIntegrationSupport {
         // 목록의 순서는 이 변경과 무관하므로(sortOrder, 이름 순) 주제마다 글자를 견준다
         JsonNode listed=mapper.readTree(listBody);
         assertThat(new java.util.ArrayList<>(listed.propertyNames())).containsExactly("topics","unassignedNoteCount");
+        // 만들기 응답의 createdAt 은 메모리의 시각이고 그 뒤의 응답은 DB 에서 읽은 시각이라 자릿수가 다를 수 있다(리눅스는 나노초, DB 는 마이크로초). 시각은 목록이 준 값으로 견준다
+        java.util.Map<String,String> stored=new java.util.HashMap<>();
+        for(JsonNode topic:listed.path("topics")) stored.put(topic.path("id").asString(),topic.path("createdAt").asString());
+        before=before.replace("\"createdAt\":\""+createdAt+"\"","\"createdAt\":\""+stored.get(rootId.toString())+"\"");
+        childBefore=childBefore.replace("\"createdAt\":\""+child.path("createdAt").asString()+"\"","\"createdAt\":\""+stored.get(child.path("id").asString())+"\"");
         assertThat(java.util.stream.StreamSupport.stream(listed.path("topics").spliterator(),false).map(JsonNode::toString).toList()).containsExactlyInAnyOrder(before,childBefore);
 
         // 이름이나 색만 고치는 요청, 옮기는 요청의 응답도 같다
