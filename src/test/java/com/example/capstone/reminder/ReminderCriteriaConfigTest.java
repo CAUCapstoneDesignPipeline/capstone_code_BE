@@ -44,6 +44,39 @@ class ReminderCriteriaConfigTest {
         assertEquals(0.02, config.minKeyContext());
         assertTrue(config.senseOn());
         assertEquals(List.of("title_or_heading", "bold", "mentions"), config.rankCurrent());
+        // 다른 뜻 판정은 꺼진 채 들어갔다
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.3, 0.3), config.senseDecision());
+    }
+
+    @Test void 다른_뜻_판정_설정은_없으면_꺼짐이고_값은_모양을_검사한다() throws Exception {
+        ObjectNode noDecision = production();
+        ((ObjectNode) noDecision.path("sense")).remove("decision");
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.3, 0.3), parse(noDecision).senseDecision());
+        ObjectNode partial = production();
+        ((ObjectNode) partial.path("sense").path("decision")).removeAll().put("enabled", true);
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(true, "reminder-sense-1", 0.3, 0.3), parse(partial).senseDecision());
+        ObjectNode custom = production();
+        ((ObjectNode) custom.path("sense").path("decision")).put("enabled", true).put("prompt_version", "reminder-sense-2")
+                .put("min_sense", 0).put("min_explains", 1);
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(true, "reminder-sense-2", 0.0, 1.0), parse(custom).senseDecision());
+        // 판정 설정을 바꿔도 다른 값은 그대로다
+        assertEquals(production().path("sense").path("max_df").asInt(), parse(custom).maxDf());
+
+        ObjectNode typo = production();
+        ((ObjectNode) typo.path("sense").path("decision")).put("min_sences", 0.5);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> parse(typo)).getMessage().contains("sense.decision.min_sences"));
+        for (String[] bad : new String[][] {
+                {"enabled", "\"true\""}, {"enabled", "1"}, {"enabled", "null"},
+                {"prompt_version", "\"\""}, {"prompt_version", "1"}, {"prompt_version", "null"},
+                {"min_sense", "-0.01"}, {"min_sense", "1.01"}, {"min_sense", "\"0.3\""}, {"min_sense", "true"}, {"min_sense", "null"},
+                {"min_explains", "-1"}, {"min_explains", "2"}, {"min_explains", "\"0.3\""}, {"min_explains", "false"}, {"min_explains", "null"}}) {
+            ObjectNode config = production();
+            ((ObjectNode) config.path("sense").path("decision")).set(bad[0], MAPPER.readTree(bad[1]));
+            assertThrows(IllegalArgumentException.class, () -> parse(config), bad[0] + "=" + bad[1]);
+        }
+        ObjectNode notObject = production();
+        ((ObjectNode) notObject.path("sense")).put("decision", true);
+        assertThrows(IllegalArgumentException.class, () -> parse(notObject));
     }
 
     @Test void 빠진_값은_실험의_기본값이고_모르는_이름은_거절한다() throws Exception {

@@ -323,6 +323,8 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
         jdbc.update("insert into note_paragraph(id,user_id,note_id,ordinal,heading_path,position_key,start_offset,end_offset,start_line,end_line,body,text_sha256) values(gen_random_uuid(),?,?,0,'[]'::jsonb,'k',0,1,1,1,'첫',?)",user,n1,hex("paragraph"+key));
         jdbc.update("insert into reminder_dismissal(user_id,keyword_key) values(?,?)",user,"키워드 "+tag);
         jdbc.update("insert into reminder_event(id,user_id,note_id,source_note_id,keyword_key,type) values(gen_random_uuid(),?,?,?,'키워드','opened')",user,n1,n2);
+        jdbc.update("insert into reminder_sense_decision(user_id,note_id,keyword_key,source_note_id,sentence_sha256,prompt_version,model,sense,explains) values(?,?,'키워드',?,?,'reminder-sense-1','fixture',0.5,0.6)",user,n1,n2,hex("sense"+key));
+        jdbc.update("insert into reminder_sense_run(user_id,note_id,job_id,status) values(?,?,?,'queued')",user,n1,job);
         UUID file=UUID.randomUUID(),conversion=UUID.randomUUID();
         jdbc.update("insert into source_file(id,user_id,object_key,media_type,content_sha256,byte_size,page_count) values(?,?,gen_random_uuid(),'application/pdf',?,10,1)",file,user,hex("file"+key));
         jdbc.update("insert into conversion_job(id,user_id,file_id,idempotency_key,status,engine_revision) values(?,?,?,?,'failed','fixture')",conversion,user,file,"convert-"+tag);

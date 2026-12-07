@@ -17,7 +17,8 @@ import org.springframework.stereotype.Repository;
  *       analysis_stage, analysis_snapshot, analysis_job(analysis_analogy_run 함께)</li>
  *   <li>가져오기: conversion_submission, conversion_confirmation, conversion_job, source_file(저장소의 파일은 커밋 뒤 서비스가 지운다),
  *       conversion_page_usage(V27). 서버 전체의 conversion_spend는 사용자와 묶이지 않아 남긴다</li>
- *   <li>노트에 딸린 것: note_paragraph, note_paragraph_index, reminder_event, reminder_dismissal</li>
+ *   <li>노트에 딸린 것: note_paragraph, note_paragraph_index, reminder_event, reminder_dismissal,
+ *       reminder_sense_decision, reminder_sense_run(V30)</li>
  *   <li>초기 그래프 표: candidate(candidate_step·candidate_claim·verification_result·review 함께), 이 사용자 개념의 relation(relation_evidence 함께)·
  *       concept_mention·concept_merge, evidence_span, concept</li>
  *   <li>노트·연결·주제: note, note_link, topic. 주제를 먼저 지우면 노트의 topic_id가 비며 미분류 제목이 겹칠 수 있어 노트를 먼저 지운다</li>
@@ -51,6 +52,8 @@ public class AccountDeletionRepository {
         write("delete from note_paragraph_index where user_id = :user", user);
         write("delete from reminder_event where user_id = :user", user);
         write("delete from reminder_dismissal where user_id = :user", user);
+        write("delete from reminder_sense_decision where user_id = :user", user);
+        write("delete from reminder_sense_run where user_id = :user", user);
         write("delete from candidate where user_id = :user", user);
         write("delete from relation r where r.source_concept_id in (select c.id from concept c where c.user_id = :user)"
                 + " or r.target_concept_id in (select c.id from concept c where c.user_id = :user)", user);
