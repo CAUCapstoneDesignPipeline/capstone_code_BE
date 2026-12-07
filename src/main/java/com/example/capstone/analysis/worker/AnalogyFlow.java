@@ -118,7 +118,10 @@ public class AnalogyFlow {
     }
     /** similarity는 후보 문단 id마다 검색 유사도다. */
     private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
-    private record Pick(Para query,Para candidate,double similarity) { }
+    private record CounterpartScore(UUID note,float similarity) { }
+    private record Pick(Para query,Para candidate,double similarity) {
+        CounterpartScore counterpartScore() { return new CounterpartScore(candidate.noteId(),(float)similarity); }
+    }
     /** 카드 후보 하나의 준비: 다른 노트 본문, 보관 키와 그 보관 결과(없으면 state는 빈 문자열). */
     private record Draft(Pick pick,JsonNode other,String key,JsonNode memo,String state) {
         /** 대응 작성을 새로 부르는 pick인가(card가 attempts를 올리는 경우와 같다). */
@@ -260,14 +263,14 @@ public class AnalogyFlow {
                 if(candidate!=null) picks.add(new Pick(r.query(),candidate,r.similarity().get(candidate.id())));
             }
             var pairs=new HashMap<Pick,Pair>();
-            var firstQuery=new HashMap<UUID,Integer>();
+            var firstQuery=new HashMap<CounterpartScore,Integer>();
             for(Pick pick:picks) {
                 pairs.put(pick,pair(pick));
-                firstQuery.putIfAbsent(pick.candidate().noteId(),pick.query().ordinal());
+                firstQuery.merge(pick.counterpartScore(),pick.query().ordinal(),Math::min);
             }
-            // 유사도 동률은 서로 다른 노트 쌍 사이에선 질의 순서, 같은 쌍 안에선 조회와 같은 주장 id 순이다.
+            // 유사도가 같은 질의끼리 비교한다. 노트 쌍 사이는 그 점수의 첫 질의 순이고, 같은 쌍 안은 주장 id 순이다.
             picks.sort(Comparator.comparingDouble((Pick p)->-(float)p.similarity())
-                    .thenComparingInt(p->firstQuery.get(p.candidate().noteId()))
+                    .thenComparingInt(p->firstQuery.get(p.counterpartScore()))
                     .thenComparing(p->pairs.get(p).claim(user).toString()));
             // 같은 후보 문단을 골랐다면 앞의 질의만 쓴다.
             var usedParagraphs=new HashSet<UUID>();
@@ -278,19 +281,21 @@ public class AnalogyFlow {
             var acceptedNotes=new HashSet<UUID>();
             // 순위 앞에서부터 묶음으로 돌린다. 묶음은 대응 작성을 새로 부르는 pick이 3개(남은 시도 수가 더 적으면 그만큼)가 되는 데서 끊고, 그 앞뒤의 보관한 결과를 쓰는 pick은
             // 같은 묶음에 든다. 묶음 안은 동시에 돌아도 pick마다 결과가 서로 독립이고(같은 글의 쌍은 앞 묶음에 보관된 뒤 읽도록 끊는다), 앞 묶음이 끝난 뒤에야 다음 묶음의
-            // 상태(보관 결과·남은 시도)를 읽으며, 결과는 순위 순서로 받아 빈자리가 차면 그 뒤 pick의 결과는 버린다. 그래서 하나씩 돌릴 때와 같은 카드가 같은 순서로 남고,
+            // 상태(보관 결과·남은 시도)를 읽는다. 결과는 순위 순서로 받으며, 빈자리가 찬 뒤에는 대표 교체만 처리한다.
             // 시도는 묶음마다 남은 수 안이라 합계가 6을 넘지 않는다. 빈자리가 차서 버린 pick의 호출은 이미 나간 것이라 attempts에는 센다.
             int fresh=0,at=0;
-            while(at<todo.size() && fresh<slots && attempts.get()<ATTEMPTS) {
+            while(at<todo.size() && attempts.get()<ATTEMPTS) {
                 var wave=new ArrayList<Draft>();var keys=new HashSet<String>();var waveNotes=new HashSet<UUID>();int room=Math.min(CONCURRENT_ATTEMPTS,ATTEMPTS-attempts.get()),needed=0;
                 RuntimeException broken=null;
+                Slot brokenSlot=null;
                 for(;at<todo.size() && needed<room;at++) {
                     Pick pick=todo.get(at);UUID counterpart=pick.candidate().noteId();
-                    if(acceptedNotes.contains(counterpart)) continue;
+                    Slot slot=available.get(pairs.get(pick));
+                    if(acceptedNotes.contains(counterpart) || slot==Slot.ADD && fresh>=slots) continue;
                     if(waveNotes.contains(counterpart)) break;
                     Draft draft;
-                    // 준비(노트·보관 결과 읽기)가 실패하면 거기서 묶음을 끊는다. 앞 순위 pick은 그대로 돌려 카드를 남기고, 빈자리가 차지 않았고 앞선 실패가 없으면 그 뒤에 던진다.
-                    try { draft=draft(pick); } catch(RuntimeException failure) { broken=failure;break; }
+                    // 준비가 실패한 후보 앞까지 실행한다. 그 뒤에도 실패한 후보를 처리할 자리라면 예외를 던진다.
+                    try { draft=draft(pick); } catch(RuntimeException failure) { broken=failure;brokenSlot=slot;break; }
                     if(draft==null) continue;        // 그 사이 바뀐 노트
                     if(!keys.add(draft.key())) break;
                     waveNotes.add(counterpart);
@@ -298,7 +303,10 @@ public class AnalogyFlow {
                     if(draft.attempt()) needed++;
                 }
                 List<Made> made=made(wave);
-                for(int i=0;i<wave.size() && fresh<slots;i++) {
+                for(int i=0;i<wave.size();i++) {
+                    Pick pick=wave.get(i).pick();
+                    Slot slot=available.get(pairs.get(pick));
+                    if(slot==Slot.ADD && fresh>=slots) continue;
                     RuntimeException failure=made.get(i).failure();
                     if(failure!=null) {
                         // 이 pick 앞의 카드는 남기고 뒤 순위의 결과는 넣지 않는다. 실패가 여럿이면 all()과 같이 lease 잃음 > 대체 > 그 밖(순위의 첫 실패) 순이다.
@@ -308,12 +316,11 @@ public class AnalogyFlow {
                     // 노트 쌍에 이미 표시되는 카드를 바꾸면 빈자리를 쓰지 않는다.
                     if(made.get(i).card()!=null) {
                         cards.add(made.get(i).card());
-                        Pick pick=wave.get(i).pick();
                         acceptedNotes.add(pick.candidate().noteId());
-                        if(available.get(pairs.get(pick))==Slot.ADD) fresh++;
+                        if(slot==Slot.ADD) fresh++;
                     }
                 }
-                if(broken!=null && fresh<slots) throw broken;
+                if(broken!=null && (brokenSlot==Slot.REPLACE || fresh<slots)) throw broken;
             }
         }
         /** 노트의 최상위 주제 이름과 견줄 후보 노트. */

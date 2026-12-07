@@ -1012,6 +1012,37 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(3,count("/analogy/mappings"));assertEquals(List.of("completed","3","1"),run(job,"status","attempts","cards"));
     }
 
+    @Test void aVerifiedReplacementIsKeptAfterAnAdditionFillsTheLastSlot() throws Exception {
+        UUID a=distinctCounterparts("독점","상한");
+        when(analogyResults.openCardCount(userId,a)).thenReturn(2);
+        when(analogyResults.available(eq(userId),eq(a),anyList())).thenAnswer(call->{
+            List<AnalogyResultRepository.Pair> pairs=call.getArgument(2);
+            var slots=new java.util.HashMap<AnalogyResultRepository.Pair,AnalogyResultRepository.Slot>();
+            for(var pair:pairs) slots.put(pair,pair.a().headingPath().contains("상한 절")
+                    ?AnalogyResultRepository.Slot.REPLACE:AnalogyResultRepository.Slot.ADD);
+            return slots;
+        });
+        UUID job=submit(a);run(job);
+        assertEquals(List.of("독점 절","상한 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
+        assertEquals(List.of("completed","2","2"),run(job,"status","attempts","cards"));
+    }
+
+    @Test void aWeakerEarlierQueryDoesNotBreakATieForItsCounterpart() throws Exception {
+        UUID os=topic("운영체제");
+        UUID b=note("B",os,body("개요","독점","선점")),c=note("C",os,body("개요","상한"));
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한","선점"));
+        drainIdle();
+        // q0은 B에서 낮은 점수, q1은 C에서 최고 점수, q2는 B에서 같은 최고 점수다.
+        float[] weak=new float[1024];weak[100]=1;weak[1023]=0.1f;
+        assertEquals(1,jdbc.update("update note_paragraph set embedding=decode(?,'base64') where note_id=? and ordinal=0",
+                com.example.capstone.analysis.service.AnalogyIndexService.encode(weak),b));
+        when(analogyResults.openCardCount(userId,a)).thenReturn(2);
+        UUID job=submit(a);run(job);
+        assertEquals(c,published(job).getFirst().b().noteId());
+        assertEquals("상한 절",section(published(job).getFirst()));
+        assertEquals(List.of("completed","2","1"),run(job,"status","attempts","cards"));
+    }
+
     @Test void aFailedCandidateKeepsTheCardsAheadOfItAndDropsTheOnesBehind() throws Exception {
         UUID a=distinctCounterparts("독점","상한","선점");
         // 순위 1의 대응 작성이 계약 위반 응답이다. 순위 0은 통과하고 순위 2도 통과하지만 순위 1 뒤라 넣지 않는다.

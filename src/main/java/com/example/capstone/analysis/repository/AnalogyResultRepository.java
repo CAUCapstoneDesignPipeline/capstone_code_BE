@@ -92,14 +92,22 @@ public class AnalogyResultRepository {
      */
     public Map<Pair,Slot> available(UUID user,UUID note,List<Pair> pairs) {
         if(pairs.isEmpty()) return Map.of();
+        return availability(user,note,pairs).matches();
+    }
+
+    private record Availability(Map<Pair,Slot> matches,int openCount) { }
+
+    private Availability availability(UUID user,UUID note,List<Pair> pairs) {
         var claims=new LinkedHashMap<Pair,UUID>();
         for(Pair pair:pairs) claims.put(pair,pair.claim(user));
         var requested=claims.entrySet().stream().map(entry->Map.of(
                 "claim",entry.getValue(),"note",entry.getKey().b().noteId(),"similarity",(float)entry.getKey().similarity())).toList();
-        var rows=new HashMap<UUID,JsonNode>();
-        for(JsonNode row:db.rows("with "+AnalogySql.OPEN_GROUPS+"""
+        JsonNode snapshot=db.one("with "+AnalogySql.OPEN_GROUPS+"""
+          select jsonb_build_object('matches',coalesce(jsonb_agg(match),'[]'::jsonb),
+            'openCount',(select count(*) from a_open where a_note_id=:note or b_note_id=:note))::text
+          from (
           select jsonb_build_object('claim',p.claim,'intact',r.intact,'replaces',visible.claim_id is not null,
-            'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256)::text
+            'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256) match
           from jsonb_to_recordset(cast(:picks as jsonb)) p(claim uuid,note uuid,similarity real)
           left join a_members r on r.claim_id=p.claim
           left join a_answered a on a.claim_id=p.claim
@@ -112,25 +120,27 @@ public class AnalogyResultRepository {
                 and ((other.a_note_id=:note and other.b_note_id=p.note) or (other.b_note_id=:note and other.a_note_id=p.note))
                 and (other.similarity>p.similarity or (other.similarity=p.similarity and other.claim_id<p.claim))
             )
-          """,Map.of("user",user,"note",note,"picks",db.json(requested),"counterpartLimit",AnalogyRecommendationRepository.CARD_LIMIT)))
-            rows.put(UUID.fromString(row.path("claim").asString()),row);
+          ) eligible
+          """,Map.of("user",user,"note",note,"picks",db.json(requested),"counterpartLimit",AnalogyRecommendationRepository.CARD_LIMIT));
+        var rows=new HashMap<UUID,JsonNode>();
+        for(JsonNode row:snapshot.path("matches")) rows.put(UUID.fromString(row.path("claim").asString()),row);
         var out=new HashMap<Pair,Slot>();
         claims.forEach((pair,claim)->{
             JsonNode row=rows.get(claim);
             if(row==null || (row.path("intact").asBoolean() && same(row,pair.a()) && same(row,pair.b()))) return;
             out.put(pair,row.path("replaces").asBoolean()?Slot.REPLACE:Slot.ADD);
         });
-        return out;
+        return new Availability(out,snapshot.path("openCount").asInt());
     }
 
     /** 게시 트랜잭션에서 사용자 잠금을 잡은 뒤, 대응 작성 중 바뀐 답과 빈자리를 다시 확인한다. */
     public List<AnalogyCard> selectForPublish(Work work,List<AnalogyCard> cards) {
         List<Pair> pairs=cards.stream().map(card->new Pair(card.a(),card.b(),card.similarity())).toList();
-        Map<Pair,Slot> available=available(work.userId(),work.noteId(),pairs);
-        int slots=AnalogyRecommendationRepository.CARD_LIMIT-openCardCount(work.userId(),work.noteId());
+        Availability snapshot=availability(work.userId(),work.noteId(),pairs);
+        int slots=AnalogyRecommendationRepository.CARD_LIMIT-snapshot.openCount();
         var selected=new ArrayList<AnalogyCard>();
         for(int i=0;i<cards.size();i++) {
-            Slot slot=available.get(pairs.get(i));
+            Slot slot=snapshot.matches().get(pairs.get(i));
             if(slot==Slot.REPLACE || slot==Slot.ADD && slots>0) {
                 selected.add(cards.get(i));
                 if(slot==Slot.ADD) slots--;
