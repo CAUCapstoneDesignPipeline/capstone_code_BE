@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class UploadValidationTest {
     @TempDir Path root;
-    PrivateSourceStorage storage() { return new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),5,120,false,0,null)); }
+    PrivateSourceStorage storage() { return new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),5,120,false,0,null,0,null,0,0)); }
     static byte[] png() throws Exception { var bytes=new ByteArrayOutputStream();ImageIO.write(new BufferedImage(4,3,BufferedImage.TYPE_INT_RGB),"png",bytes);return bytes.toByteArray(); }
     static byte[] pdf(java.util.function.Consumer<PDDocument> setup) throws Exception { try(var pdf=new PDDocument();var bytes=new ByteArrayOutputStream()) { pdf.addPage(new PDPage());setup.accept(pdf);pdf.save(bytes);return bytes.toByteArray(); } }
     @Test void validatesActualPngJpegPdfWithPrivatePermissions() throws Exception {
@@ -50,7 +50,7 @@ class UploadValidationTest {
             int compiled=javax.tools.ToolProvider.getSystemJavaCompiler().run(null,null,null,"-d",dir.toString(),source.toString());assertEquals(0,compiled);
             Path jar=dir.resolve("probe.jar");var manifest=new java.util.jar.Manifest();manifest.getMainAttributes().putValue("Manifest-Version","1.0");manifest.getMainAttributes().putValue("Main-Class","Probe");
             try(var out=new java.util.jar.JarOutputStream(Files.newOutputStream(jar),manifest)) {out.putNextEntry(new java.util.jar.JarEntry("Probe.class"));out.write(Files.readAllBytes(dir.resolve("Probe.class")));out.closeEntry();}
-            Path storage=dir.resolve("private");var store=new PrivateSourceStorage(new ConversionProperties(false,storage.toString(),jar.toString(),1,120,false,0,null));long start=System.nanoTime();
+            Path storage=dir.resolve("private");var store=new PrivateSourceStorage(new ConversionProperties(false,storage.toString(),jar.toString(),1,120,false,0,null,0,null,0,0));long start=System.nanoTime();
             assertEquals(body.contains("allocations")?ErrorCode.UPLOAD_LIMIT_EXCEEDED:ErrorCode.UNSUPPORTED_FILE_TYPE,assertThrows(ApiException.class,()->store.put(new ByteArrayInputStream(png()),"image/png")).errorCode());assertTrue(System.nanoTime()-start<java.util.concurrent.TimeUnit.SECONDS.toNanos(8));
             try(var files=Files.list(storage)) { for(Path path:files.toList()) { assertTrue(path.toString().endsWith(".pid"));long pid=Long.parseLong(Files.readString(path));assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));Files.delete(path); } }
         }
@@ -69,7 +69,7 @@ class UploadValidationTest {
      * 운영과 같은 -Xmx256m 자식에서 통과한다(300DPI로 그리던 때는 두 번째 쪽에서 힙이 모자랐다). 25MP를 넘는 쪽은 그대로 거부한다.
      */
     @Test void sixtyLargestAllowedPagesPassWithinHeapAndOversizedPagesStillFail() throws Exception {
-        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null));
+        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null,0,null,0,0));
         var large=new org.apache.pdfbox.pdmodel.common.PDRectangle(960,1440);
         assertEquals(60,store.put(new ByteArrayInputStream(pdf(d->{d.getPage(0).setMediaBox(large);for(int i=1;i<60;i++)d.addPage(new PDPage(large));})),"application/pdf").pages());
         // 1000×1440pt는 300DPI로 4167×6000px라 25MP를 넘는다. 둘째 쪽의 MediaBox와 첫 쪽의 CropBox를 따로 본다.
@@ -79,7 +79,7 @@ class UploadValidationTest {
     }
     /** 쪽마다 글과 작은 이미지가 든 60쪽은 통과한다. */
     @Test void sixtyPagesWithTextAndImagesPass() throws Exception {
-        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null));
+        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null,0,null,0,0));
         byte[] bytes=pdf(d->{try{
             d.removePage(0);var font=new org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA);
             var picture=new BufferedImage(200,150,BufferedImage.TYPE_INT_RGB);var g=picture.createGraphics();g.setColor(java.awt.Color.ORANGE);g.fillOval(10,10,180,130);g.dispose();
@@ -96,7 +96,7 @@ class UploadValidationTest {
      * 쪽마다 1240×1754 RGB(A4 150DPI, 풀면 약 6.5MB)라 20쪽 남짓에서 합계를 넘는다. 파일 자체는 압축되어 작다.
      */
     @Test void scannedSixtyPagesOverTheExpandedStreamTotalAreRejected() throws Exception {
-        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null));
+        var store=new PrivateSourceStorage(new ConversionProperties(false,root.resolve("private").toString(),System.getProperty("capstone.test.validator-jar"),30,120,false,0,null,0,null,0,0));
         byte[] bytes=pdf(d->{try{
             d.removePage(0);var scan=new BufferedImage(1240,1754,BufferedImage.TYPE_INT_RGB);
             for(int i=0;i<60;i++) { var g=scan.createGraphics();g.setColor(new java.awt.Color(250,250,245-i));g.fillRect(0,0,1240,1754);g.dispose();

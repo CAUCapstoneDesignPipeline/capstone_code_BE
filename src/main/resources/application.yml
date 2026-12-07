@@ -71,6 +71,11 @@ capstone:
     worker-enabled: ${CAPSTONE_CONVERSION_WORKER_ENABLED:false}
     budget-microunits: ${CAPSTONE_CONVERSION_BUDGET_MICROUNITS:0}
     currency: ${CAPSTONE_CONVERSION_CURRENCY:}
+    # 필기 변환(#238, docs #73). 한도 0은 막지 않는다. 식별자가 비거나 쪽당 비용·한 달 예산이 0이면 필기 변환 요청을 받지 않는다.
+    monthly-page-limit: ${CAPSTONE_CONVERSION_MONTHLY_PAGE_LIMIT:0}
+    handwriting-provider: ${CAPSTONE_CONVERSION_HANDWRITING_PROVIDER:}
+    handwriting-monthly-budget-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_MONTHLY_BUDGET_MICROUNITS:0}
+    handwriting-page-cost-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_PAGE_COST_MICROUNITS:0}
   ai:
     enabled: ${CAPSTONE_AI_ENABLED:false}
     runtime:

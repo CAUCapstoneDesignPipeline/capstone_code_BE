@@ -14,6 +14,14 @@ public class ConversionWire {
     private final ObjectMapper mapper;
     public ConversionWire(ObjectMapper mapper) { this.mapper=mapper; }
     public void fields(JsonNode node,String... names) { if(node==null || !node.isObject() || node.size()!=names.length)throw invalid();for(String name:names)if(!node.has(name))throw invalid(); }
+    /** 필수 필드는 모두 있어야 하고, 그 밖에는 선택 필드만 올 수 있다. 모르는 필드와 null 값은 오류다. */
+    public void fields(JsonNode node,List<String> required,List<String> optional) {
+        if(node==null || !node.isObject())throw invalid();
+        for(String name:required)if(!node.has(name))throw invalid();
+        for(String name:node.propertyNames())if(!required.contains(name) && !optional.contains(name))throw invalid();
+    }
+    /** 선택 필드 handwritten(boolean). 없으면 false이고 boolean이 아니면 오류다. */
+    public boolean handwritten(JsonNode request) { var n=request.path("handwritten");if(n.isMissingNode())return false;if(!n.isBoolean())throw invalid();return n.asBoolean(); }
     public String text(JsonNode n,int min,int max) { if(n==null || !n.isString())throw invalid();String s=n.asString();if(s.codePoints().anyMatch(c->c>=0xD800 && c<=0xDFFF))throw invalid();if(s.codePointCount(0,s.length())<min || s.codePointCount(0,s.length())>max)throw invalid();return s; }
     public UUID uuid(JsonNode n) { try { String s=text(n,36,36);UUID id=UUID.fromString(s);if(!id.toString().equals(s))throw invalid();return id; }catch(RuntimeException invalid){throw invalid();} }
     public String hash(JsonNode n) { String h=text(n,64,64);if(!h.matches("[a-f0-9]{64}"))throw invalid();return h; }
