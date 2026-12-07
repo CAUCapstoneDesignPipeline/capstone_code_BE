@@ -62,6 +62,10 @@ class DeveloperAnalysisResetIntegrationTest extends ApiIntegrationSupport {
         action.set(w->new PipelineOutput(List.of(),List.of(),List.of(result(w,List.of(oa,ob)))));
         answer(oa,otherBearer,"understood");
         Map<String,Integer> otherBefore=rows(otherId);
+        // 다른 뜻 판정(V30)은 초기화가 지우지 않는다. run.job_id는 FK가 아니라 초기화가 지우는 analysis_job 행에 걸리지 않는다
+        UUID job=jdbc.queryForObject("select id from analysis_job where user_id=? and note_id=? limit 1",UUID.class,userId,a);
+        jdbc.update("insert into reminder_sense_decision(user_id,note_id,keyword_key,source_note_id,sentence_sha256,prompt_version,model,sense,explains) values(?,?,'멱등성',?,?,'reminder-sense-1','fixture',0.5,0.6)",userId,a,b,AiResponseValidator.hash("sense"));
+        jdbc.update("insert into reminder_sense_run(user_id,note_id,job_id,status) values(?,?,?,'queued')",userId,a,job);
 
         call("POST","/api/developer/users/"+userId+"/analysis-reset",null).andExpect(status().isForbidden());
         call("POST","/api/developer/users/not-a-uuid/analysis-reset",null).andExpect(status().isForbidden());
@@ -74,6 +78,8 @@ class DeveloperAnalysisResetIntegrationTest extends ApiIntegrationSupport {
         assertEquals(2,done.path("jobs").asInt());assertEquals(2,done.path("results").asInt());assertEquals(1,done.path("feedback").asInt());
         rows(userId).forEach((table,count)->assertEquals(0,count,table));
         assertEquals(otherBefore,rows(otherId));
+        assertEquals(1,jdbc.queryForObject("select count(*) from reminder_sense_decision where user_id=?",Integer.class,userId),"초기화는 판정을 지우지 않는다");
+        assertEquals(1,jdbc.queryForObject("select count(*) from reminder_sense_run where user_id=? and job_id=?",Integer.class,userId,job),"초기화는 판정 실행을 지우지 않는다");
         assertEquals(2,jdbc.queryForObject("select count(*) from note where user_id=?",Integer.class,userId));
         assertThrows(Exception.class,()->jdbc.update("delete from analysis_review_event where user_id=?",otherId),"초기화 밖의 삭제는 계속 막힌다");
 

@@ -40,7 +40,15 @@ public record ReminderCriteriaConfig(
         int maxDf,
         double minTopicOverlap,
         double minKeyContext,
-        List<String> rankCurrent) {
+        List<String> rankCurrent,
+        SenseDecision senseDecision) {
+
+    /**
+     * sense.decision(다른 뜻 판정, docs #77): 판정을 쓸지와 저장된 판정을 쓸 수 있는 질문 판, 두 확률의 문턱.
+     * enabled가 false면 판정과 관련된 어떤 동작도 일어나지 않는다. 읽은 값을 쓰는 코드는 판정 흐름을 구현하는 변경에서 더한다.
+     */
+    public record SenseDecision(boolean enabled, String promptVersion, double minSense, double minExplains) {
+    }
 
     /** timing.source: 최상위 주제의 수강 학기 순번. */
     public static final String TERM = "term";
@@ -59,7 +67,8 @@ public record ReminderCriteriaConfig(
              "sentence": {"mode": "first", "skip_headings": false, "min_chars": 0, "skip_patterns": [],
                           "definition_patterns": ["{K}\\\\s*(은|는|이란|란)\\\\s", "{K}\\\\s*[:：]"]},
              "score": {"min": 0, "cap": 5, "weights": {"title": 0.0, "heading": 0.0, "definition": 0.0, "mentions": 0.0, "bold": 0.0}},
-             "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0},
+             "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0,
+                       "decision": {"enabled": false, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}},
              "rank": {"current": []}}
             """;
 
@@ -99,6 +108,17 @@ public record ReminderCriteriaConfig(
         if (maxDf < 1) {
             throw new IllegalArgumentException("sense.max_df는 1 이상이다");
         }
+        // 값이 켜진 길을 쓰는 코드는 아직 없다. 모양만 검사한다(criteria.resolve_config)
+        String promptVersion = text(c, "sense", "decision", "prompt_version");
+        if (promptVersion.isEmpty()) {
+            throw new IllegalArgumentException("sense.decision.prompt_version은 빈 글이 아니다");
+        }
+        double minSense = number(c, "sense", "decision", "min_sense");
+        double minExplains = number(c, "sense", "decision", "min_explains");
+        if (!(minSense >= 0 && minSense <= 1) || !(minExplains >= 0 && minExplains <= 1)) {
+            throw new IllegalArgumentException("sense.decision.min_sense, min_explains는 0 이상 1 이하 수다");
+        }
+        SenseDecision senseDecision = new SenseDecision(bool(c, "sense", "decision", "enabled"), promptVersion, minSense, minExplains);
         String source = text(c, "timing", "source");
         if (!List.of("when", TERM, CREATED).contains(source)) {
             throw new IllegalArgumentException("timing.source는 when, term, created 중 하나다");
@@ -156,7 +176,8 @@ public record ReminderCriteriaConfig(
                 maxDf,
                 number(c, "sense", "min_topic_overlap"),
                 number(c, "sense", "min_key_context"),
-                rank);
+                rank,
+                senseDecision);
     }
 
     /** 기본값 위에 설정을 얹는다. 모르는 이름은 오타일 수 있어 거절한다. */

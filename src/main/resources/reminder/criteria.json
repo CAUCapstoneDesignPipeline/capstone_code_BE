@@ -57,7 +57,13 @@
   "max_df": 15,
   "min_shared": 0,
   "min_topic_overlap": 0.035,
-  "min_key_context": 0.02
+  "min_key_context": 0.02,
+  "decision": {
+   "enabled": false,
+   "prompt_version": "reminder-sense-1",
+   "min_sense": 0.3,
+   "min_explains": 0.3
+  }
  },
  "rank": {
   "current": [

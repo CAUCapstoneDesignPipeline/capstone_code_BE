@@ -68,8 +68,8 @@ class CapstoneApplicationTest {
     void startsContextAndConnectsToPostgresWithFlywayEnabled() throws Exception {
         assertThat(query("SELECT 1")).containsExactly("1");
         assertThat(flywayMigrationInitializer).isNotNull();
-        assertThat(java.util.Arrays.stream(flyway.info().applied()).map(m -> m.getVersion().getVersion())).containsExactly("1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("29");
+        assertThat(java.util.Arrays.stream(flyway.info().applied()).map(m -> m.getVersion().getVersion())).containsExactly("1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("30");
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
@@ -101,7 +101,7 @@ class CapstoneApplicationTest {
                         "analysis_dependency", "analysis_review_event", "analysis_graph_item", "analysis_runtime_fence", "source_file", "conversion_job", "conversion_confirmation", "conversion_submission", "recommendation_feedback", "recommendation_external_knowledge",
                         "mcp_oauth_client", "mcp_oauth_grant", "mcp_refresh_token", "feature_flag",
                         "note_paragraph_index", "note_paragraph", "analogy_memo", "analysis_analogy", "analysis_analogy_item",
-                        "analysis_analogy_run", "reminder_dismissal", "reminder_event", "note_link",
+                        "analysis_analogy_run", "reminder_dismissal", "reminder_event", "reminder_sense_decision", "reminder_sense_run", "note_link",
                         "conversion_page_usage", "conversion_spend");
         assertThat(query("SELECT count(*) FROM relation_type")).containsExactly("0");
         assertThat(query("SELECT count(*) FROM relation_type_rule")).containsExactly("0");
