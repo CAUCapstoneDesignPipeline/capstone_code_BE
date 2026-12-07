@@ -18,6 +18,13 @@ import com.example.capstone.analysis.client.AiResponseValidator;
 public final class HandwritingPages {
     public static final int MAX_MARKDOWN_CHARS=50_000;
     public static final String SEPARATOR="\n\n";
+    /** 쪽 하나의 읽지 못한 곳 상한(계약). */
+    public static final int MAX_UNKNOWN_PER_PAGE=200;
+    /**
+     * 결과 전체의 읽지 못한 곳에 쓸 수 있는 UTF-8 바이트(대략). 결과는 4MiB를 넘으면 검사에서 통째로 버려진다.
+     * markdown과 mappings의 quote(각 50,000자)를 빼고도 남도록 2MiB로 두고, 넘치는 뒤쪽 항목은 싣지 않는다(markdown 안의 [읽지 못함] 표시는 그대로다).
+     */
+    static final long MAX_UNKNOWN_BYTES=2L*1024*1024;
     private HandwritingPages() { }
 
     public record Unknown(String reason,String hint) { }
@@ -32,6 +39,14 @@ public final class HandwritingPages {
     }
 
     static int length(String text) { return text.codePointCount(0,text.length()); }
+    /** 코드 포인트 max개까지 자른다. */
+    static String cut(String text,int max) { return length(text)<=max?text:text.substring(0,text.offsetByCodePoints(0,max)); }
+    /** JSON에 실었을 때의 바이트 수(넉넉히). 제어 문자는 \\uXXXX 여섯 바이트로 센다. */
+    static long utf8(String text) {
+        long bytes=0;
+        for(int i=0;i<text.length();) { int cp=text.codePointAt(i);i+=Character.charCount(cp);bytes+=cp<0x20 || cp=='"' || cp=='\\'?6:cp<0x80?1:cp<0x800?2:cp<0x10000?3:4; }
+        return bytes;
+    }
 
     /** 앞에서부터 끊김 없이 끝난 쪽들로 이어 붙인 글이 한도를 넘었는가. 넘었으면 남은 쪽을 보내지 않는다. */
     public static boolean overflowed(Page[] pages) {
@@ -45,13 +60,13 @@ public final class HandwritingPages {
     }
 
     /** 모은 결과. draft는 성공일 때만 있고(식별자와 비용은 결과를 반영하는 쪽이 채운다), 아니면 failure에 작업의 errorCode가 있다. */
-    public record Assembled(ObjectNode draft,String failure,List<Page> pages) { }
+    public record Assembled(ObjectNode draft,String failure) { }
 
     /** pages[1..count]를 모은다. 비어 있는 칸(끝내지 못한 쪽)은 failed·TIMEOUT으로 본다. */
     public static Assembled assemble(ObjectMapper mapper,Page[] input,int count) {
         List<Page> pages=new ArrayList<>(count);
         for(int n=1;n<=count;n++)pages.add(n<input.length && input[n]!=null?input[n]:Page.failed(n,"TIMEOUT"));
-        StringBuilder markdown=new StringBuilder();int used=0;boolean limited=false,any=false;
+        StringBuilder markdown=new StringBuilder();int used=0;boolean limited=false,any=false;long unknownBytes=0;
         var rows=mapper.createArrayNode();var mappings=mapper.createArrayNode();var unknown=mapper.createArrayNode();
         List<Page> settled=new ArrayList<>(count);
         for(Page page:pages) {
@@ -65,7 +80,11 @@ public final class HandwritingPages {
                     int start=markdown.length();markdown.append(page.markdown());used+=add;any=true;
                     var mapping=mappings.addObject().put("page",page.page());mapping.putArray("region").add(0).add(0).add(1).add(1);
                     mapping.put("startOffset",start).put("endOffset",markdown.length()).put("quote",page.markdown()).put("status","unverified");
-                    for(Unknown u:page.unknown())unknown.addObject().put("page",page.page()).put("reason",u.reason()).put("hint",u.hint());
+                    for(Unknown u:page.unknown()) {
+                        long bytes=utf8(u.reason())+utf8(u.hint())+48;
+                        if(unknownBytes+bytes>MAX_UNKNOWN_BYTES)break;
+                        unknownBytes+=bytes;unknown.addObject().put("page",page.page()).put("reason",u.reason()).put("hint",u.hint());
+                    }
                 }
             }
             settled.add(p);
@@ -75,11 +94,11 @@ public final class HandwritingPages {
         }
         if(!any) {
             String failure=settled.stream().filter(p->"failed".equals(p.status())).map(Page::errorCode).findFirst().orElse("NO_TEXT");
-            return new Assembled(null,failure,settled);
+            return new Assembled(null,failure);
         }
         String body=markdown.toString();
         var draft=mapper.createObjectNode().put("markdown",body).put("markdownSha256",AiResponseValidator.hash(body));
         draft.set("pages",rows);draft.set("mappings",mappings);draft.set("unknownRegions",unknown);
-        return new Assembled(draft,null,settled);
+        return new Assembled(draft,null);
     }
 }

@@ -33,6 +33,7 @@ import tools.jackson.databind.ObjectMapper;
 import com.example.capstone.analysis.client.AiCallException;
 import com.example.capstone.analysis.client.AiSchemaValidator;
 import com.example.capstone.analysis.config.AiClientProperties;
+import com.example.capstone.analysis.config.AiFeatureGate;
 import com.example.capstone.analysis.config.AiProperties;
 import com.example.capstone.conversion.config.HandwritingProperties;
 
@@ -44,7 +45,7 @@ import com.example.capstone.conversion.config.HandwritingProperties;
  *   <li>다시 보내기는 이 클래스가 하지 않는다. 다시 보낼지는 쪽마다 호출자가 계약의 오류 표로 정한다. 이 클래스는 한 번 보내고 받은 것을 돌려준다.</li>
  *   <li>X-Attempt-Id는 작업의 시도, Idempotency-Key는 쪽 호출 id다(계약). 같은 쪽을 다시 보낼 때 호출자가 같은 본문 바이트를 넘긴다.</li>
  * </ul>
- * 분석 AI의 스위치(capstone.ai.enabled)가 꺼져 있으면 이 전송도 갖춰지지 않은 것으로 본다(보수적으로 둔 것. 계약은 주소와 토큰만 요구한다).
+ * 분석 AI의 스위치(capstone.ai.enabled)가 꺼져 있으면 이 전송도 갖춰지지 않은 것으로 보고, 분석 AI의 운영 차단({@link AiFeatureGate})도 따른다(보수적으로 둔 것. 계약은 주소와 토큰만 요구한다).
  * 본문·응답·토큰은 로그에 남기지 않는다.
  */
 @Component
@@ -60,9 +61,10 @@ public class ConversionAiClient {
     private final URI endpoint;
     private final String token;
     private final Semaphore permits;
+    private final AiFeatureGate gate;
 
-    public ConversionAiClient(AiProperties flags,AiClientProperties config,HandwritingProperties handwriting,ObjectMapper mapper,AiSchemaValidator schemas,Environment environment) {
-        this.mapper=mapper;this.schemas=schemas;permits=new Semaphore(handwriting.pageConcurrency()*handwriting.jobConcurrency());
+    public ConversionAiClient(AiProperties flags,AiClientProperties config,HandwritingProperties handwriting,ObjectMapper mapper,AiSchemaValidator schemas,Environment environment,AiFeatureGate gate) {
+        this.mapper=mapper;this.gate=gate;this.schemas=schemas;permits=new Semaphore(handwriting.pageConcurrency()*handwriting.jobConcurrency());
         HttpClient client=null;URI uri=null;
         try { if(flags.enabled() && config.valid() && config.baseUrl()!=null && !config.baseUrl().isBlank()) { uri=base(config,environment);client=client(config,uri); } }
         catch(AiCallException invalid) { client=null;uri=null; }
@@ -97,6 +99,11 @@ public class ConversionAiClient {
 
     /** AI 서버 호출 설정(주소·서비스 토큰, 분석 AI 스위치)이 갖춰졌는가. 설정만 보고 네트워크를 쓰지 않는다. */
     public boolean configured() { return http!=null; }
+    /**
+     * 분석 AI의 운영 차단(AiFeatureGate: 운영의 release 승인, 중지 파일)이 지금 AI 호출을 허락하는가. 필기 접수와 쪽을 보내기 직전마다 본다.
+     * 차단으로 바뀌는 순간 분석 쪽 fence도 끄는 것은 분석 호출이 이 문을 볼 때와 같다.
+     */
+    public boolean permitted() { return http!=null && gate.allowed(); }
 
     /** 쪽 하나의 요청 본문. 쪽 이미지와 쪽 번호, BE가 발급한 추적용 id만 싣는다. 스키마(conversion-schemas.json)에 맞지 않으면 보내지 않는다. */
     public byte[] body(UUID traceId,UUID attemptId,UUID pageCallId,int page,String mediaType,byte[] image) {

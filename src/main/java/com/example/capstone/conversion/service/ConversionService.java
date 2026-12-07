@@ -31,9 +31,12 @@ public class ConversionService {
     public boolean configured() { try { var engine=converters.getIfAvailable();return config.enabled() && config.bounded() && storage.configured() && config.budgetMicrounits()>0 && config.currency()!=null && config.currency().matches("[A-Z]{3}") && engine!=null && engine.configured() && engine.engineRevision()!=null && !engine.engineRevision().isBlank() && engine.engineRevision().length()<=200; }catch(RuntimeException invalid){return false;} }
     /**
      * 필기 변환 요청을 받을 수 있는 서버인가(rules.md "켜기 전에 갖출 것"의 1~3): 파일 변환이 갖춰졌고, AI 서버 호출 설정(주소·서비스 토큰)과
-     * 외부 모델 회사의 식별자, 양수인 쪽당 추정 비용과 한 달 예산이 있다. 설정만 보고 DB나 네트워크를 쓰지 않는다.
+     * 외부 모델 회사의 식별자, 양수인 쪽당 추정 비용과 한 달 예산이 있으며, 분석 AI의 운영 차단(release 승인·중지 파일)에 걸려 있지 않다.
+     * 앞의 설정이 갖춰지지 않은 서버(운영의 지금 상태)는 차단 검사까지 가지 않아 DB나 네트워크를 쓰지 않는다.
      */
-    public boolean handwritingReady() { return config.handwritingBudgeted() && ai.configured() && configured(); }
+    public boolean handwritingReady() { return handwritingConfigured() && ai.permitted(); }
+    /** 필기 변환의 설정(위의 운영 차단을 뺀 것)이 갖춰졌는가. 진행 중인 작업을 이어 하고 끝내는 길은 이것만 본다(차단 중에는 남은 쪽이 UNAVAILABLE로 끝난다). */
+    public boolean handwritingConfigured() { return config.handwritingBudgeted() && ai.configured() && configured(); }
     public JsonNode upload(UUID user,InputStream input,String media) {
         var file=storage.put(input,media);UUID id=UUID.randomUUID();
         try { return tx.execute(status->{lock(user);db.upload(id,user,file);return wire.receipt(db.file(user,id,false));}); }

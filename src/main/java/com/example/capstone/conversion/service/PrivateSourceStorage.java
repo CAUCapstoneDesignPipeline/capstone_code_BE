@@ -5,7 +5,6 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 import com.example.capstone.conversion.config.ConversionProperties;
@@ -16,8 +15,12 @@ public class PrivateSourceStorage implements SourceStorage {
     public static final int MAX_BYTES=31_457_280;
     public static final int MAX_PAGES=60;
     private final ConversionProperties config;
-    private final Semaphore validators=new Semaphore(1);
-    public PrivateSourceStorage(ConversionProperties config) { this.config=config; }
+    /** 필기 변환의 쪽 렌더와 함께 쓰는 자식 JVM 자리. 검증은 자리가 없으면 503이다. */
+    private final ChildProcessSlot validators;
+    public static final String WORK_DIRECTORY="handwriting-work";
+    public PrivateSourceStorage(ConversionProperties config) { this(config,new ChildProcessSlot()); }
+    @org.springframework.beans.factory.annotation.Autowired
+    public PrivateSourceStorage(ConversionProperties config,ChildProcessSlot slot) { this.config=config;this.validators=slot; }
     public boolean configured() {
         try {
             if(!config.bounded() || config.storageRoot()==null || !Path.of(config.storageRoot()).isAbsolute() || config.validatorJar()==null || !Files.isRegularFile(Path.of(config.validatorJar()),LinkOption.NOFOLLOW_LINKS))return false;
@@ -32,6 +35,19 @@ public class PrivateSourceStorage implements SourceStorage {
         if(!Files.exists(root,LinkOption.NOFOLLOW_LINKS))Files.createDirectories(root,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))throw unavailable();
         Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwx------"));return root.toRealPath();
+    }
+    /**
+     * 필기 변환 작업 폴더들의 부모(저장소 루트 아래 handwriting-work, 0700). 작업 폴더는 이 아래에 작업마다 하나다.
+     * 저장소 루트의 GC는 정규 파일만 보므로 이 폴더를 건드리지 않는다.
+     */
+    public Path workRoot() {
+        try {
+            Path work=root().resolve(WORK_DIRECTORY);
+            if(!Files.exists(work,LinkOption.NOFOLLOW_LINKS))Files.createDirectories(work,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            if(!Files.isDirectory(work,LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(work))throw unavailable();
+            return work;
+        } catch(com.example.capstone.global.exception.ApiException error) { throw error; }
+        catch(Exception error) { throw unavailable(); }
     }
     public Path path(UUID key) { try { Path p=root().resolve(key.toString());if(!Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS))throw unavailable();return p; } catch(Exception error) { throw unavailable(); } }
     public Stored put(InputStream input,String declared) {

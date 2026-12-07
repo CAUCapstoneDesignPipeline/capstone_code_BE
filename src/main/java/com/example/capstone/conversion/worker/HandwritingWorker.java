@@ -2,7 +2,6 @@ package com.example.capstone.conversion.worker;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.text.Normalizer;
 import java.time.Clock;
@@ -13,6 +12,8 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,7 +39,7 @@ import com.example.capstone.conversion.config.HandwritingProperties;
 import com.example.capstone.conversion.service.ConversionService;
 import com.example.capstone.conversion.service.HandwritingConversionService;
 import com.example.capstone.conversion.service.HandwritingConversionService.Attempt;
-import com.example.capstone.conversion.service.SourceStorage;
+import com.example.capstone.conversion.service.PrivateSourceStorage;
 import com.example.capstone.conversion.worker.HandwritingPages.Page;
 import com.example.capstone.conversion.worker.HandwritingPages.Unknown;
 
@@ -52,20 +53,23 @@ import com.example.capstone.conversion.worker.HandwritingPages.Unknown;
  *   <li>마감 30초 전부터 새 쪽을 보내지 않고 진행 중인 호출은 그때 끊는다. 그때까지 옮긴 쪽으로 결과를 만든다(옮긴 쪽이 있으면 succeeded).</li>
  *   <li>서버가 다시 시작되어 임대가 끝난 작업은 다음 시도에서 처음 쪽부터 다시 한다. 쪽별 결과를 따로 저장하지 않기 때문이다(ERD에 그 자리가 없다).</li>
  * </ul>
- * 쪽 이미지는 작업마다 만든 임시 폴더(0700)에 두고 작업이 끝나면 폴더째 지운다. 이미지·Markdown·토큰을 로그에 남기지 않는다.
+ * 쪽 이미지는 저장소 루트 아래 작업 폴더(0700)에 두고 작업이 끝나면 폴더째 지운다. 남은 폴더는 시작할 때와 ConversionCleanup의 주기마다 지운다.
+ * 이미지·Markdown·토큰을 로그에 남기지 않는다.
  */
 @Component
 public class HandwritingWorker {
     private static final Logger log=LoggerFactory.getLogger(HandwritingWorker.class);
     private final HandwritingConversionService service;private final ConversionService conversions;private final ConversionProperties config;private final HandwritingProperties handwriting;
-    private final SourceStorage storage;private final PageRenderer renderer;private final ConversionAiClient ai;private final ObjectMapper mapper;private final Clock clock;
+    private final PrivateSourceStorage storage;private final PageRenderer renderer;private final ConversionAiClient ai;private final ObjectMapper mapper;private final Clock clock;
     private final AtomicBoolean closing=new AtomicBoolean();
+    /** 지금 쓰는 작업 폴더의 이름. 주기 정리가 건드리지 않는다. */
+    private final Set<String> active=ConcurrentHashMap.newKeySet();
     private final Semaphore slots;
     private final ThreadPoolExecutor jobs;
     private final ExecutorService calls;
     private final ScheduledExecutorService heartbeat=Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon(true).name("handwriting-heartbeat").factory());
 
-    public HandwritingWorker(HandwritingConversionService service,ConversionService conversions,ConversionProperties config,HandwritingProperties handwriting,SourceStorage storage,
+    public HandwritingWorker(HandwritingConversionService service,ConversionService conversions,ConversionProperties config,HandwritingProperties handwriting,PrivateSourceStorage storage,
             PageRenderer renderer,ConversionAiClient ai,ObjectMapper mapper,Clock clock) {
         this.service=service;this.conversions=conversions;this.config=config;this.handwriting=handwriting;this.storage=storage;this.renderer=renderer;this.ai=ai;this.mapper=mapper;this.clock=clock;
         slots=new Semaphore(handwriting.jobConcurrency());
@@ -100,15 +104,17 @@ public class HandwritingWorker {
     void run(JsonNode job,UUID lease) {
         UUID id=UUID.fromString(job.path("id").asString()),user=UUID.fromString(job.path("user_id").asString());
         AtomicBoolean lost=new AtomicBoolean();
-        var beat=heartbeat.scheduleAtFixedRate(()->{try{if(!service.heartbeat(id,lease))lost.set(true);}catch(RuntimeException invalid){lost.set(true);}},10,10,TimeUnit.SECONDS);
+        // DB 예외 한 번으로 멈추지 않는다. 임대를 실제로 잃었을 때(false)만 멈추고, 예외는 다음 주기에 다시 본다.
+        var beat=heartbeat.scheduleAtFixedRate(()->{try{if(!service.heartbeat(id,lease))lost.set(true);}catch(RuntimeException retryNextTime){ /* 다음 주기 */ }},10,10,TimeUnit.SECONDS);
         Attempt attempt=null;Path work=null;
         try {
             attempt=service.attempt(user,id,lease,UUID.randomUUID());
-            work=Files.createTempDirectory("capstone-handwriting-",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-            Path source=work.resolve("source");
-            try(var in=storage.open(attempt.objectKey(),attempt.contentSha256(),attempt.byteSize());var out=Files.newOutputStream(source,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
-                if(in.transferTo(out)!=attempt.byteSize())throw new IllegalStateException("source size");
-            }
+            // 작업 폴더는 저장소 루트 아래(handwriting-work/<작업>-<시도>, 0700)다. 원본은 사본을 만들지 않고 저장소의 파일을 자식이 읽기만 한다.
+            // 저장소의 원본은 원자적으로 옮겨 넣은 뒤 고치지 않으므로, 여기서 크기와 해시를 확인한 파일을 그대로 쓴다.
+            String name=id+"-"+attempt.attempt();active.add(name);
+            work=Files.createDirectory(storage.workRoot().resolve(name),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            try(var verified=storage.open(attempt.objectKey(),attempt.contentSha256(),attempt.byteSize())) { /* 크기와 해시를 확인했다 */ }
+            Path source=storage.path(attempt.objectKey());
             Page[] pages=pages(attempt,lease,source,work,lost);
             if(pages==null || lost.get() || closing.get())return;
             var assembled=HandwritingPages.assemble(mapper,pages,attempt.pageCount());
@@ -130,6 +136,7 @@ public class HandwritingWorker {
         } finally {
             beat.cancel(false);
             if(work!=null)delete(work);
+            if(attempt!=null)active.remove(id+"-"+attempt.attempt());
         }
     }
 
@@ -155,7 +162,8 @@ public class HandwritingWorker {
                 }
                 if(stop==null) {
                     // 쪽 사이마다(보낼 자리가 난 뒤, 다음 쪽을 그리기 전) 임대를 늘리고 취소되었는지 본다. 마감도 DB의 값을 다시 읽는다.
-                    Instant current=service.extend(attempt.job(),lease);
+                    Instant current;
+                    try { current=service.extend(attempt.job(),lease); } catch(RuntimeException retryNextPage) { current=deadline.get(); /* DB 예외는 다음 쪽에서 다시 본다 */ }
                     if(current==null) { lost.set(true);return null; }
                     deadline.set(current);
                     if(!remaining(deadline).isPositive())stop="TIMEOUT";
@@ -205,7 +213,7 @@ public class HandwritingWorker {
      */
     private Page call(Attempt attempt,UUID lease,int page,PageRenderer.Image image,AtomicReference<String> stopAll,AtomicReference<Instant> deadline) {
         UUID pageCallId=UUID.randomUUID();byte[] body;
-        try { body=ai.body(attempt.trace(),attempt.attempt(),pageCallId,page,image.mediaType(),image.bytes()); }
+        try { body=ai.body(attempt.trace(),attempt.aiAttempt(),pageCallId,page,image.mediaType(),image.bytes()); }
         catch(AiCallException invalid) { return Page.failed(page,"CONVERSION_FAILED"); }
         String last="UNAVAILABLE";
         for(int call=1;call<=2;call++) {
@@ -213,12 +221,14 @@ public class HandwritingWorker {
             Duration left=remaining(deadline);
             if(!left.isPositive())return Page.failed(page,call==1?"TIMEOUT":last);
             Duration timeout=left.compareTo(Duration.ofSeconds(config.callSeconds()))<0?left:Duration.ofSeconds(config.callSeconds());
+            // 분석 AI의 운영 차단(release 승인, 중지 파일)에 걸리면 이 쪽과 남은 쪽을 보내지 않는다.
+            if(!ai.permitted()) { stopAll.compareAndSet(null,"UNAVAILABLE");return Page.failed(page,"UNAVAILABLE"); }
             switch(service.reserveCall(attempt.job(),lease)) {
                 case SEND -> { }
                 default -> { stopAll.compareAndSet(null,"UNAVAILABLE");return Page.failed(page,"UNAVAILABLE"); }
             }
             ConversionAiClient.Reply reply;
-            try { reply=ai.send(body,attempt.attempt(),pageCallId,timeout); }
+            try { reply=ai.send(body,attempt.aiAttempt(),pageCallId,timeout); }
             catch(ConversionAiClient.Timeout late) { return Page.failed(page,"TIMEOUT"); }
             catch(ConversionAiClient.Unreachable down) { return Page.failed(page,"UNAVAILABLE"); }
             catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return Page.failed(page,"TIMEOUT"); }
@@ -250,7 +260,7 @@ public class HandwritingWorker {
     private Page accept(Attempt attempt,int page,UUID pageCallId,JsonNode json) {
         if(json==null || !ai.validResponse(json))return Page.failed(page,"INVALID_OUTPUT");
         var context=json.path("context");
-        if(!same(context.path("jobId"),attempt.trace()) || !same(context.path("attemptId"),attempt.attempt()) || !same(context.path("pageCallId"),pageCallId)
+        if(!same(context.path("jobId"),attempt.trace()) || !same(context.path("attemptId"),attempt.aiAttempt()) || !same(context.path("pageCallId"),pageCallId)
                 || context.path("page").asInt()!=page || !"handwriting".equals(json.path("route").asString()))return Page.failed(page,"INVALID_OUTPUT");
         String provider=json.path("meta").path("provider").asString();
         if(!provider.equals(config.externalProvider())) {
@@ -260,15 +270,55 @@ public class HandwritingWorker {
         }
         String engine=json.path("engineRevision").asString("");
         if(engine.isBlank())return Page.failed(page,"INVALID_OUTPUT");
-        String markdown=Normalizer.normalize(json.path("markdown").asString(""),Normalizer.Form.NFC);
+        String markdown=json.path("markdown").asString("");
+        // 저장할 수 없는 문자(짝 없는 서로게이트, U+0000)가 든 쪽은 그 쪽만 버린다. 작업 전체가 결과 검사에서 버려지지 않게 한다.
+        if(!storable(markdown))return Page.failed(page,"INVALID_OUTPUT");
+        markdown=Normalizer.normalize(markdown,Normalizer.Form.NFC);
         if(HandwritingPages.length(markdown)>HandwritingPages.MAX_MARKDOWN_CHARS)return Page.failed(page,"INVALID_OUTPUT");
         List<Unknown> unknown=new ArrayList<>();
-        for(var item:json.path("unreadable"))unknown.add(new Unknown(item.path("reason").asString(),item.path("hint").asString("")));
+        for(var item:json.path("unreadable")) {
+            String reason=item.path("reason").asString(""),hint=item.path("hint").asString("");
+            if(!storable(reason) || !storable(hint))return Page.failed(page,"INVALID_OUTPUT");
+            // 계약 상한(쪽당 200개, 이유 40자, 자리 설명 200자)으로 자른다. AI가 이미 지키지만 결과 전체 크기를 BE가 직접 묶는다.
+            if(unknown.size()<HandwritingPages.MAX_UNKNOWN_PER_PAGE)unknown.add(new Unknown(HandwritingPages.cut(reason,40),HandwritingPages.cut(hint,200)));
+        }
         var usage=json.path("usage");boolean known=usage.isObject();
         long in=known?usage.path("inputTokens").asLong():0,out=known?usage.path("outputTokens").asLong():0;
         if(markdown.isBlank())return new Page(page,"unreadable","NO_TEXT",null,List.of(),engine,in,out,known);
         return new Page(page,"converted",null,markdown,unknown,engine,in,out,known);
     }
+
+    /** jsonb와 공개 응답에 담을 수 있는 글인가(짝 없는 서로게이트와 U+0000이 없다). */
+    static boolean storable(String text) {
+        for(int i=0;i<text.length();i++) {
+            char c=text.charAt(i);
+            if(c==0)return false;
+            if(Character.isHighSurrogate(c)) { if(i+1>=text.length() || !Character.isLowSurrogate(text.charAt(i+1)))return false;i++; }
+            else if(Character.isLowSurrogate(c))return false;
+        }
+        return true;
+    }
+
+    /**
+     * 남은 작업 폴더를 지운다. 시작할 때는 모두(돌고 있는 작업이 없다), 그 뒤에는 ConversionCleanup의 주기마다 지금 쓰지 않고 1시간 넘게 바뀌지 않은 폴더만 지운다.
+     * 지우지 못한 폴더는 경고로 남긴다(폴더 이름만 적는다).
+     */
+    public void sweepWorkFolders(boolean all) {
+        if(!storage.configured())return;
+        Path root;
+        try { root=storage.workRoot(); } catch(RuntimeException unavailable) { log.warn("필기 변환: 작업 폴더의 부모를 열지 못했다");return; }
+        long before=System.currentTimeMillis()-3_600_000;
+        try(var children=Files.list(root)) {
+            for(Path child:children.toList()) {
+                String name=child.getFileName().toString();
+                if(active.contains(name))continue;
+                try { if(!all && Files.getLastModifiedTime(child,java.nio.file.LinkOption.NOFOLLOW_LINKS).toMillis()>=before)continue; } catch(Exception gone) { continue; }
+                delete(child);
+            }
+        } catch(Exception unreadable) { log.warn("필기 변환: 작업 폴더 목록을 읽지 못했다"); }
+    }
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void sweepAtStart() { try { sweepWorkFolders(true); } catch(RuntimeException ignored) { /* 시작을 막지 않는다 */ } }
 
     private static boolean same(JsonNode value,UUID expected) {
         try { return value.isString() && UUID.fromString(value.asString()).equals(expected); } catch(RuntimeException invalid) { return false; }
@@ -277,7 +327,8 @@ public class HandwritingWorker {
 
     private static void delete(Path directory) {
         try(var paths=Files.walk(directory)) { for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p); }
-        catch(Exception ignored) { /* 임시 폴더는 컨테이너를 다시 띄우면 사라진다 */ }
+        catch(java.nio.file.NoSuchFileException gone) { /* 이미 없다 */ }
+        catch(Exception failure) { log.warn("필기 변환: 작업 폴더를 지우지 못했다. 다음 정리에서 다시 지운다. folder={} reason={}",directory.getFileName(),failure.getClass().getSimpleName()); }
     }
 
     @PreDestroy public void close() { closing.set(true);jobs.shutdownNow();calls.shutdownNow();heartbeat.shutdownNow(); }

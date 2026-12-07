@@ -1,6 +1,7 @@
 package com.example.capstone.conversion.service;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,8 +28,11 @@ public class HandwritingConversionService {
         this.db=db;this.users=users;this.conversions=conversions;this.usage=usage;this.config=config;this.wire=wire;this.mapper=mapper;tx=new TransactionTemplate(transactions);
     }
 
-    /** 이번 시도에 필요한 값. 원본의 저장 키와 해시는 BE 안에서만 쓰고 AI 요청에 싣지 않는다. */
-    public record Attempt(UUID job,UUID user,UUID attempt,UUID trace,int conversionRevision,int pageCount,String mediaType,UUID objectKey,String contentSha256,long byteSize,Instant deadline,int number) {
+    /**
+     * 이번 시도에 필요한 값. 원본의 저장 키와 해시는 BE 안에서만 쓰고 AI 요청에 싣지 않는다.
+     * aiAttempt는 AI 요청의 attemptId로만 쓰는 값이다. 공개 결과의 attemptId(attempt)와 달라 공개 응답과 AI 로그가 서로 이어지지 않는다.
+     */
+    public record Attempt(UUID job,UUID user,UUID attempt,UUID aiAttempt,UUID trace,int conversionRevision,int pageCount,String mediaType,UUID objectKey,String contentSha256,long byteSize,Instant deadline,int number) {
         @Override public String toString() { return "HandwritingAttempt[job="+job+", attempt="+attempt+", pages="+pageCount+"]"; }
     }
 
@@ -43,31 +47,38 @@ public class HandwritingConversionService {
         var initial=db.job(user,job,false);if(initial==null)throw new ConversionService.Lost();
         var f=db.file(user,UUID.fromString(initial.path("file_id").asString()),true);
         var j=db.job(user,job,true);
-        if(!conversions.handwritingReady() || f==null || !f.path("deleted_at").isNull() || !db.valid(j,lease) || !j.path("handwritten").asBoolean(false)
+        if(!conversions.handwritingConfigured() || f==null || !f.path("deleted_at").isNull() || !db.valid(j,lease) || !j.path("handwritten").asBoolean(false)
                 || !HandwritingProperties.ENGINE_REVISION.equals(j.path("engine_revision").asString()) || j.path("trace_id").isNull() || !db.reserveHandwriting(job,lease,attempt))throw new ConversionService.Lost();
-        return new Attempt(job,user,attempt,UUID.fromString(j.path("trace_id").asString()),j.path("conversion_revision").asInt(),f.path("page_count").asInt(),f.path("media_type").asString(),
+        return new Attempt(job,user,attempt,UUID.randomUUID(),UUID.fromString(j.path("trace_id").asString()),j.path("conversion_revision").asInt(),f.path("page_count").asInt(),f.path("media_type").asString(),
                 UUID.fromString(f.path("object_key").asString()),f.path("content_sha256").asString(),f.path("byte_size").asLong(),Instant.parse(j.path("deadline").asString()),j.path("attempt").asInt()+1);
     }
 
     /** 임대를 늘리고 작업이 아직 이 시도의 것인지 본다. 사용자가 취소했거나 원본이 지워져 작업이 끝났으면 false다. */
-    @Transactional public boolean heartbeat(UUID job,UUID lease) { return conversions.handwritingReady() && db.heartbeat(job,lease); }
+    @Transactional public boolean heartbeat(UUID job,UUID lease) { return conversions.handwritingConfigured() && db.heartbeat(job,lease); }
 
-    /** 쪽 사이마다 부른다. 임대를 늘리고 지금의 마감을 돌려준다. 취소되었거나 서버가 필기 변환을 받지 않게 되었으면 null이다. */
-    @Transactional public Instant extend(UUID job,UUID lease) { return conversions.handwritingReady()?db.extend(job,lease):null; }
+    /** 쪽 사이마다 부른다. 임대를 늘리고 지금의 마감을 돌려준다. 취소되었거나 작업이 이 임대의 것이 아니면 null이다. */
+    @Transactional public Instant extend(UUID job,UUID lease) { return conversions.handwritingConfigured()?db.extend(job,lease):null; }
 
     @Transactional public void progress(UUID job,UUID lease,int finished) { db.progress(job,lease,finished); }
 
     public enum Call { SEND, JOB_LIMIT, BUDGET }
     /**
-     * 쪽 호출 하나를 보내기 직전에 부른다. 작업의 호출 수를 올리되 작업 하나의 상한(CAPSTONE_CONVERSION_BUDGET_MICROUNITS ÷ 쪽당 추정 비용)을 넘게 되면 JOB_LIMIT,
-     * 서버 전체의 이번 달 예산을 넘게 되면 BUDGET이다(둘 다 그 쪽과 남은 쪽은 UNAVAILABLE). 예산을 올리지 못하면 작업의 호출 수도 되돌린다.
+     * 쪽 호출 하나를 보내기 직전에 부른다. 트랜잭션 하나(DB 연결 하나)에서 작업의 호출 수와 서버의 이번 달 지출을 함께 올린다.
+     * 둘 중 하나라도 올릴 수 없으면 둘 다 올리지 않는다(어긋나는 순서가 없다).
+     * <ul>
+     *   <li>JOB_LIMIT: 작업 하나의 상한(CAPSTONE_CONVERSION_BUDGET_MICROUNITS ÷ 쪽당 추정 비용)을 넘게 됨. 임대를 잃었을 때도 이 값이다.</li>
+     *   <li>BUDGET: 서버 전체의 이번 달 예산을 넘게 됨.</li>
+     * </ul>
+     * 둘 다 그 쪽과 남은 쪽은 UNAVAILABLE이다. 작업 하나의 상한은 rules.md "비용"의 "작업 하나의 상한"이라 시도를 건너 센다
+     * (작업의 costMicrounits도 그 작업이 보낸 호출 수 전부로 센다). 그래서 서버가 다시 시작되어 둘째 시도가 처음 쪽부터 다시 보내면
+     * 상한이 쪽당 추정 비용의 120배(60쪽 × 쪽마다 두 번)여도 뒤쪽 쪽이 UNAVAILABLE로 끝날 수 있다. 계약대로 둔 동작이다.
      */
     public Call reserveCall(UUID job,UUID lease) {
-        long cost=config.handwritingPageCostMicrounits();if(cost<1)return Call.BUDGET;
-        long max=config.budgetMicrounits()/cost;
+        long cost=config.handwritingPageCostMicrounits(),budget=config.handwritingMonthlyBudgetMicrounits();if(cost<1 || budget<1)return Call.BUDGET;
+        long max=config.budgetMicrounits()/cost;LocalDate period=usage.currentPeriod();
         return tx.execute(status->{
             if(db.addPageCall(job,lease,max)<0)return Call.JOB_LIMIT;
-            if(!usage.spendPageCall()) { status.setRollbackOnly();return Call.BUDGET; }
+            if(!db.spend(period,cost,budget)) { status.setRollbackOnly();return Call.BUDGET; }
             return Call.SEND;
         });
     }
@@ -82,7 +93,7 @@ public class HandwritingConversionService {
         var initial=db.job(user,job,false);if(initial==null)return;
         var f=db.file(user,UUID.fromString(initial.path("file_id").asString()),true);var j=db.job(user,job,true);
         if(!db.valid(j,lease))return;
-        if(!conversions.handwritingReady() || f==null || !f.path("deleted_at").isNull() || (!Instant.parse(f.path("expires_at").asString()).isAfter(Instant.now()) && !db.retained(user,fileId(f)))) { db.cancel(user,job);return; }
+        if(!conversions.handwritingConfigured() || f==null || !f.path("deleted_at").isNull() || (!Instant.parse(f.path("expires_at").asString()).isAfter(Instant.now()) && !db.retained(user,fileId(f)))) { db.cancel(user,job);return; }
         if(!j.path("attempt_id").asString().equals(attempt.attempt().toString()) || j.path("conversion_revision").asInt()!=attempt.conversionRevision())throw new ConversionService.Lost();
         JsonNode response=null;String error=failure;
         if(draft!=null) {

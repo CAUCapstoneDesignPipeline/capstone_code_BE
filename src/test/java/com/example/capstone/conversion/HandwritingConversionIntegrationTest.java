@@ -34,7 +34,6 @@ import com.example.capstone.conversion.config.ConversionProperties;
 import com.example.capstone.conversion.config.HandwritingProperties;
 import com.example.capstone.conversion.service.ConversionService;
 import com.example.capstone.conversion.service.HandwritingConversionService;
-import com.example.capstone.conversion.service.SourceStorage;
 import com.example.capstone.conversion.worker.ConversionWorker;
 import com.example.capstone.conversion.worker.HandwritingWorker;
 import com.example.capstone.conversion.worker.PageRenderer;
@@ -69,7 +68,10 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         registry.add("capstone.conversion.storage-root", root::toString);
         registry.add("capstone.conversion.validator-jar", () -> System.getProperty("capstone.test.validator-jar"));
         registry.add("capstone.ai.client.base-url", () -> ai.uri().toString());
+        registry.add("capstone.ai.runtime.suspension-file", suspension::toString);
     }
+    /** 분석 AI의 중지 파일. 있으면 AI 호출이 막힌다. 평소에는 없다. */
+    static final Path suspension = root.resolve("ai-suspended");
 
     @AfterAll static void cleanUp() throws Exception {
         ai.close();
@@ -80,7 +82,7 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
     @Autowired ConversionWorker textWorker;
     @Autowired ConversionService conversions;
     @Autowired HandwritingConversionService handwriting;
-    @Autowired SourceStorage storage;
+    @Autowired com.example.capstone.conversion.service.PrivateSourceStorage storage;
     @Autowired PageRenderer renderer;
     @Autowired ConversionAiClient client;
     @Autowired ConversionProperties config;
@@ -90,6 +92,7 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         ai.reset();
         jdbc.update("update feature_flag set enabled=true, audience='all' where key='convert_handwriting'");
         jdbc.update("delete from conversion_spend");
+        try { Files.deleteIfExists(suspension); } catch (Exception e) { throw new IllegalStateException(e); }
         // 앞 시험이 남긴 진행 중 작업(다른 사용자)을 꺼내지 않도록 정리한다.
         jdbc.update("update conversion_job set status='cancelled', error_code='CANCELLED', reserved_pages=0, lease_token=null, lease_until=null where status in ('queued','running')");
     }
@@ -120,6 +123,13 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
     List<String> statuses(JsonNode result) { List<String> out = new ArrayList<>(); for (var p : result.path("pages")) out.add(p.path("page").asInt() + ":" + p.path("status").asString() + ":" + p.path("errorCode").asString("-")); return out; }
     long spent() { var rows = jdbc.queryForList("select cost_microunits from conversion_spend", Long.class); return rows.isEmpty() ? 0 : rows.getFirst(); }
     int jobs(UUID user) { return jdbc.queryForObject("select count(*) from conversion_job where user_id=?", Integer.class, user); }
+
+    /** 남은 필기 작업 폴더. 작업이 끝나면(성공, 실패, 취소) 비어 있어야 한다. */
+    List<String> workFolders() throws Exception {
+        Path work = root.resolve("handwriting-work");
+        if (!Files.exists(work)) return List.of();
+        try (var children = Files.list(work)) { return children.map(p -> p.getFileName().toString()).toList(); }
+    }
 
     /** 받은 요청을 쪽마다 센다. */
     long calls(int page) { return ai.received.stream().filter(r -> r.page() == page).count(); }
@@ -196,6 +206,10 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
             assertEquals(1754, image.getHeight(), 1);
         }
         assertEquals(List.of(1, 2, 3), ai.received.stream().map(Received::page).toList());
+        // AI로 보낸 attemptId는 공개 결과의 attemptId와 다른 값이다
+        for (var r : ai.received) assertNotEquals(result.path("attemptId").asString(), r.json().path("context").path("attemptId").asString());
+        assertEquals(List.of(), workFolders(), "작업 폴더는 끝나면 지운다");
+        assertFalse(Files.exists(root.resolve("handwriting-work").resolve("source")));
 
         // 확정: 고치지 않아도 unverified다
         var confirm = mapper.createObjectNode().put("expectedResultRevision", 1).put("idempotencyKey", "hw-confirm").put("title", "필기").putNull("topicId")
@@ -244,6 +258,7 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         assertEquals(4, ai.received.size(), "429·504는 쪽마다 두 번까지");
         assertEquals("failed:TIMEOUT:0:0:4", settled(job));
         assertEquals("0:0", usage(userId));
+        assertEquals(List.of(), workFolders());
     }
 
     @Test void 모든_쪽이_빈_쪽이면_NO_TEXT다() throws Exception {
@@ -342,6 +357,7 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         assertEquals("cancelled:CANCELLED:0:0:1", settled(job));
         assertEquals("0:0", usage(userId));
         assertNull(jdbc.queryForObject("select result::text from conversion_job where id=?", String.class, job));
+        assertEquals(List.of(), workFolders());
     }
 
     @Test void 달_예산을_다_쓰면_새_작업은_503이고_진행_중에_다_쓰면_남은_쪽은_UNAVAILABLE이다() throws Exception {
@@ -419,6 +435,47 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         assertTrue(ai.received.isEmpty());
     }
 
+    @Test void 저장할_수_없는_문자가_든_쪽만_INVALID_OUTPUT이다() throws Exception {
+        ai.handler = r -> switch (r.page()) {
+            case 1 -> Reply.json(200, answer(r, "NUL", true, "google").toString().replace("NUL", "\\u0000"));
+            case 2 -> Reply.json(200, answer(r, "[읽지 못함]", true, "google").toString().replace("오른쪽 여백", "\\ud800"));
+            default -> normal(r);
+        };
+        UUID job = startId(pdfFile(3), "unstorable");
+        assertTrue(worker.runOne());
+        assertEquals(List.of("1:failed:INVALID_OUTPUT", "2:failed:INVALID_OUTPUT", "3:converted:-"), statuses(result(job)));
+        assertEquals("succeeded:-:0:1:3", settled(job));
+    }
+
+    @Test void 분석_AI의_운영_차단_중에는_접수가_503이고_진행_중_작업의_남은_쪽은_UNAVAILABLE이다() throws Exception {
+        UUID file = pdfFile(3);
+        Files.createFile(suspension);
+        assertEquals("CONVERSION_UNAVAILABLE", errorCode(call("POST", "/api/conversions", body(file, "suspended", true)).andExpect(status().isServiceUnavailable())));
+        assertFalse(json(call("GET", "/api/conversion-usage", null).andExpect(status().isOk())).has("externalProvider"));
+        assertEquals(0, jobs(userId));
+        Files.delete(suspension);
+        UUID job = startId(file, "resumed");
+        ai.handler = r -> { try { Files.createFile(suspension); } catch (Exception e) { throw new IllegalStateException(e); } return normal(r); };
+        assertTrue(worker.runOne());
+        assertEquals(1, ai.received.size());
+        assertEquals(List.of("1:converted:-", "2:failed:UNAVAILABLE", "3:failed:UNAVAILABLE"), statuses(result(job)));
+        assertEquals("succeeded:-:0:1:1", settled(job));
+        assertFalse(worker.runOne(), "차단 중에는 새 작업을 꺼내지 않는다");
+    }
+
+    @Test void 남은_작업_폴더는_주기_정리가_오래된_것만_지우고_시작_정리는_모두_지운다() throws Exception {
+        Path work = storage.workRoot();
+        Path stale = Files.createDirectory(work.resolve("stale-job")), fresh = Files.createDirectory(work.resolve("fresh-job"));
+        Files.write(stale.resolve("page.img"), new byte[]{1});
+        Files.setLastModifiedTime(stale, java.nio.file.attribute.FileTime.from(Instant.now().minusSeconds(7200)));
+        worker.sweepWorkFolders(false);
+        assertEquals(List.of("fresh-job"), workFolders());
+        worker.sweepWorkFolders(true);
+        assertEquals(List.of(), workFolders());
+        assertTrue(Files.isDirectory(work));
+        assertFalse(Files.exists(fresh));
+    }
+
     // ---- 글자 층과의 분리 ----
 
     @Test void 필기_작업이_큐에_있어도_글자_층_worker는_꺼내지_않고_글자_층_작업을_제때_끝낸다() throws Exception {
@@ -471,6 +528,7 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         jdbc.update("insert into conversion_spend(period,page_calls,cost_microunits) values (date_trunc('month', now() at time zone 'Asia/Seoul')::date, 100, 1000)");
         assertEquals("CONVERSION_UNAVAILABLE", errorCode(call("POST", "/api/conversions", body(file, "both", true)).andExpect(status().isServiceUnavailable())));
         jdbc.update("delete from conversion_spend");
+        try { Files.deleteIfExists(suspension); } catch (Exception e) { throw new IllegalStateException(e); }
         var limit = json(call("POST", "/api/conversions", body(file, "limit", true)).andExpect(status().isConflict()));
         assertEquals("CONVERSION_PAGE_LIMIT_EXCEEDED", limit.path("error").path("code").asString());
         assertEquals(2, limit.path("error").path("details").path("requestedPages").asInt());
