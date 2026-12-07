@@ -24,6 +24,8 @@ import com.example.capstone.analysis.config.AiPipelineConfiguration;
 /** 노트 추출·병합과 두 문서 경로 검증. 계산 사실 도출은 별도 단계로 실행한다. */
 @Component
 public class GraphAnalysisPipeline implements AnalysisPipeline {
+    /** 노트 하나의 분석에서 설명·설명 검증까지 보낼 경로 수. 나머지는 이유와 함께 보류한다. */
+    public static final int EXPLAIN_LIMIT=6;
     private final com.example.capstone.analysis.service.AnalysisAliasService aliases;
     private final FactsDerivationPipeline derivations;
     private final com.example.capstone.analysis.service.AcceptedKnowledgeService acceptedKnowledge;
@@ -136,6 +138,8 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
             prepared.add(new Prepared(key,supplied,left,right,leftDoc,rightDoc,a,bl,c,relation1,relation2,evidence,first,second,bridgeResult));
         }
         // 모든 same 판정의 병합을 먼저 마친 뒤 경로·그래프가 같은 최종 UUID를 사용한다.
+        // 간선 검증은 경로마다 동시에, 설명·설명 검증은 간선이 모두 확인된 경로 중 EXPLAIN_LIMIT개만 동시에 보낸다(AiHttpClient 자리 수가 동시 호출을 제한한다).
+        var checked=new ArrayList<Checked>();
         for(var candidate:prepared) {
             String key=candidate.key;JsonNode supplied=candidate.supplied,left=candidate.left,right=candidate.right,leftDoc=candidate.leftDoc,rightDoc=candidate.rightDoc;
             Concept a=candidate.a,bl=candidate.bridge,c=candidate.c;JsonNode relation1=candidate.relation1,relation2=candidate.relation2,bridgeResult=candidate.bridgeResult;
@@ -146,28 +150,25 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
             var refs=path.putArray("concepts");refs.add(conceptRef(source,a.value.path("label").asString()));refs.add(conceptRef(middle,bl.value.path("label").asString()));refs.add(conceptRef(target,c.value.path("label").asString()));
             path.put("sourceConceptId",source);path.put("bridgeConceptId",middle);path.put("targetConceptId",target);path.set("proposedTypeCode",supplied.path("proposedTypeCode"));
             ArrayNode pathSteps=path.putArray("steps");pathSteps.add(pathStep(1,relationId(work,leftDoc,relation1),source,middle,left.path("typeCode").asString(),first));pathSteps.add(pathStep(2,relationId(work,rightDoc,relation2),middle,target,right.path("typeCode").asString(),second));
-            if(supplied.path("proposedTypeCode").isNull()) { results.add(outcome(work,key,path,evidence,documents,"held","unchecked","합성 규칙이 없는 가설입니다.",List.of(),List.of(),bridgeResult));continue; }
-            ObjectNode edges=request(work,primary,AiOperation.EDGES);common(edges,leftDoc,rightDoc,evidence);edges.set("policy",configuration.policy());edges.set("generationProvenance",provenance(links.path("meta")));
-            ArrayNode checks=edges.putArray("edges");checks.add(edge(pathSteps.get(0),refs.get(0),refs.get(1)));checks.add(edge(pathSteps.get(1),refs.get(1),refs.get(2)));
-            JsonNode edgeResult=call(work,"edges:"+key,AiOperation.EDGES,edges);boolean entailed=true,contradicted=false;var edgeReasons=new ArrayList<String>();
-            for(var verdict:edgeResult.path("verdicts")) { entailed&=verdict.path("outcome").asString().equals("entailed");contradicted|=verdict.path("outcome").asString().equals("contradicted");edgeReasons.add(verdict.path("reason").asString()); }
-            if(!entailed) { results.add(outcome(work,key,path,evidence,documents,contradicted?"rejected":"held",contradicted?"unsound":"uncertain","경로의 근거를 확인하지 못했습니다.",List.of(),edgeReasons,edgeResult));continue; }
-            ObjectNode explain=request(work,primary,AiOperation.EXPLAIN);common(explain,leftDoc,rightDoc,evidence);explain.set("path",path);explain.set("policy",configuration.policy());
-            JsonNode explanation=call(work,"explain:"+key,AiOperation.EXPLAIN,explain);
-            ObjectNode verify=request(work,primary,AiOperation.VERIFY_EXPLANATION);common(verify,leftDoc,rightDoc,evidence);verify.set("path",path);verify.set("policy",configuration.policy());verify.set("explanation",explanation.path("explanation"));verify.set("generationProvenance",provenance(explanation.path("meta")));
-            JsonNode verification=call(work,"verify:"+key,AiOperation.VERIFY_EXPLANATION,verify);
-            boolean pass=verification.path("overall").asString().equals("pass") && verification.path("gaps").isEmpty(),assumption=false,failed=verification.path("overall").asString().equals("fail");
-            for(var verdict:verification.path("claimVerdicts")) {pass&=verdict.path("outcome").asString().equals("pass");failed|=verdict.path("outcome").asString().equals("fail");}
-            var conclusions=new ArrayList<String>();var conditions=new ArrayList<String>();var trace=new ArrayList<String>();var contributing=new HashSet<String>();
-            for(var claim:explanation.path("explanation").path("claims")) {
-                String kind=claim.path("kind").asString(),text=claim.path("text").asString();trace.add(text);assumption|=kind.equals("assumption");
-                if(kind.equals("condition")) conditions.add(text);
-                if(kind.equals("conclusion")) { conclusions.add(text);for(var ref:claim.path("evidenceIds")) contributing.add(evidence.get(ref.asString()).path("noteId").asString()); }
-            }
-            AiResponseValidator.require(!conclusions.isEmpty());pass&=!assumption && contributing.size()>=2;
-            ObjectNode detail=mapper.createObjectNode();detail.set("path",path);detail.set("explanation",explanation);detail.set("verification",verification);detail.set("bridge",bridgeResult);detail.set("edges",edgeResult);detail.put("hypothesis",assumption);
-            results.add(outcome(work,key,path,evidence,documents,failed?"rejected":pass?"conclusion":"held",failed?"unsound":pass?"sound":"uncertain",String.join("\n",conclusions),conditions,trace,detail));
+            // 합성 규칙은 결론의 관계 유형만 정한다. 규칙을 요구하는 설명 검증(det-3 등)일 때만 규칙 없는 경로를 검증 전에 가설로 둔다.
+            if(supplied.path("proposedTypeCode").isNull() && !configuration.ruleOptional()) { results.add(outcome(work,key,path,evidence,documents,"held","unchecked","합성 규칙이 없는 가설입니다.",List.of(),List.of(),bridgeResult));continue; }
+            checked.add(new Checked(key,path,evidence,leftDoc,rightDoc,bridgeResult,refs));
         }
+        var edgeResults=Concurrent.all(checked.stream().map(check->(java.util.concurrent.Callable<JsonNode>)()->{
+            ObjectNode edges=request(work,primary,AiOperation.EDGES);common(edges,check.leftDoc,check.rightDoc,check.evidence);edges.set("policy",configuration.policy());edges.set("generationProvenance",provenance(links.path("meta")));
+            ArrayNode edgeChecks=edges.putArray("edges");List<JsonNode> pathSteps=new ArrayList<>();check.path.path("steps").forEach(pathSteps::add);
+            edgeChecks.add(edge(pathSteps.get(0),check.refs.get(0),check.refs.get(1)));edgeChecks.add(edge(pathSteps.get(1),check.refs.get(1),check.refs.get(2)));
+            return call(work,"edges:"+check.key,AiOperation.EDGES,edges);
+        }).toList());
+        var explained=new ArrayList<Checked>();
+        for(int index=0;index<checked.size();index++) {
+            Checked check=checked.get(index);JsonNode edgeResult=edgeResults.get(index);boolean entailed=true,contradicted=false;var edgeReasons=new ArrayList<String>();
+            for(var verdict:edgeResult.path("verdicts")) { entailed&=verdict.path("outcome").asString().equals("entailed");contradicted|=verdict.path("outcome").asString().equals("contradicted");edgeReasons.add(verdict.path("reason").asString()); }
+            if(!entailed) { results.add(outcome(work,check.key,check.path,check.evidence,documents,contradicted?"rejected":"held",contradicted?"unsound":"uncertain","경로의 근거를 확인하지 못했습니다.",List.of(),edgeReasons,edgeResult));continue; }
+            if(explained.size()>=EXPLAIN_LIMIT) { results.add(outcome(work,check.key,check.path,check.evidence,documents,"held","unchecked","설명할 경로 수를 넘어 설명하지 않았습니다.",List.of(),edgeReasons,edgeResult));continue; }
+            check.edgeResult=edgeResult;explained.add(check);
+        }
+        results.addAll(Concurrent.all(explained.stream().map(check->(java.util.concurrent.Callable<JsonNode>)()->explain(work,primary,documents,check)).toList()));
         for(var result:results) ((ObjectNode)result.path("detail")).set("searchScope",links.path("_searchScope"));
         return results;
     }
@@ -234,11 +235,37 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
         }
         return graph;
     }
+    /** 간선이 모두 확인된 경로 하나의 설명·설명 검증. 통과하면 결론, 실패하면 기각, 나머지는 보류. */
+    private JsonNode explain(Work work,JsonNode primary,Map<String,JsonNode> documents,Checked check) {
+        String key=check.key;JsonNode path=check.path;Map<String,JsonNode> evidence=check.evidence;
+        ObjectNode explain=request(work,primary,AiOperation.EXPLAIN);common(explain,check.leftDoc,check.rightDoc,evidence);explain.set("path",path);explain.set("policy",configuration.policy());
+        JsonNode explanation=call(work,"explain:"+key,AiOperation.EXPLAIN,explain);
+        ObjectNode verify=request(work,primary,AiOperation.VERIFY_EXPLANATION);common(verify,check.leftDoc,check.rightDoc,evidence);verify.set("path",path);verify.set("policy",configuration.policy());verify.set("explanation",explanation.path("explanation"));verify.set("generationProvenance",provenance(explanation.path("meta")));
+        JsonNode verification=call(work,"verify:"+key,AiOperation.VERIFY_EXPLANATION,verify);
+        boolean pass=verification.path("overall").asString().equals("pass") && verification.path("gaps").isEmpty(),assumption=false,failed=verification.path("overall").asString().equals("fail");
+        for(var verdict:verification.path("claimVerdicts")) {pass&=verdict.path("outcome").asString().equals("pass");failed|=verdict.path("outcome").asString().equals("fail");}
+        var conclusions=new ArrayList<String>();var conditions=new ArrayList<String>();var trace=new ArrayList<String>();var contributing=new HashSet<String>();
+        for(var claim:explanation.path("explanation").path("claims")) {
+            String kind=claim.path("kind").asString(),text=claim.path("text").asString();trace.add(text);assumption|=kind.equals("assumption");
+            if(kind.equals("condition")) conditions.add(text);
+            if(kind.equals("conclusion")) { conclusions.add(text);for(var ref:claim.path("evidenceIds")) contributing.add(evidence.get(ref.asString()).path("noteId").asString()); }
+        }
+        AiResponseValidator.require(!conclusions.isEmpty());pass&=!assumption && contributing.size()>=2;
+        ObjectNode detail=mapper.createObjectNode();detail.set("path",path);detail.set("explanation",explanation);detail.set("verification",verification);detail.set("bridge",check.bridgeResult);detail.set("edges",check.edgeResult);detail.put("hypothesis",assumption);
+        return outcome(work,key,path,evidence,documents,failed?"rejected":pass?"conclusion":"held",failed?"unsound":pass?"sound":"uncertain",String.join("\n",conclusions),conditions,trace,detail);
+    }
+    /** 간선 검증을 기다리는 경로. edgeResult는 간선이 모두 확인된 뒤 설명 단계로 넘길 때 채운다. */
+    private static final class Checked {
+        final String key;final ObjectNode path;final Map<String,JsonNode> evidence;final JsonNode leftDoc,rightDoc,bridgeResult;final ArrayNode refs;JsonNode edgeResult;
+        Checked(String key,ObjectNode path,Map<String,JsonNode> evidence,JsonNode leftDoc,JsonNode rightDoc,JsonNode bridgeResult,ArrayNode refs) {
+            this.key=key;this.path=path;this.evidence=evidence;this.leftDoc=leftDoc;this.rightDoc=rightDoc;this.bridgeResult=bridgeResult;this.refs=refs;
+        }
+    }
     private ObjectNode outcome(Work work,String key,JsonNode path,Map<String,JsonNode> evidence,Map<String,JsonNode> documents,String status,String soundness,String conclusion,List<String> conditions,List<String> trace,JsonNode detail) {
         ObjectNode semantic=(ObjectNode)path.deepCopy();semantic.remove("pathId");
         String identity=AiResponseValidator.hash(configuration.fingerprint()+":"+semantic+":"+conditions+":"+documents.keySet().stream().sorted().toList());
         ObjectNode r=mapper.createObjectNode();r.put("id",id("result:"+work.id()+":"+identity));r.put("ref","graph:"+key);r.put("identitySha256",identity);r.put("kind","graph");r.put("conclusion",conclusion);r.set("conditions",mapper.valueToTree(conditions));r.set("trace",mapper.valueToTree(trace));
-        ObjectNode stored=mapper.createObjectNode();stored.set("assessment",detail);stored.set("path",path);stored.put("mergeCandidateLimit",256);stored.put("mergePairLimit",32);stored.put("pathLimit",20);stored.put("unsearchedOutsideScope",true);stored.put("hypothesis",path.path("proposedTypeCode").isNull());r.set("detail",stored);
+        ObjectNode stored=mapper.createObjectNode();stored.set("assessment",detail);stored.set("path",path);stored.put("mergeCandidateLimit",256);stored.put("mergePairLimit",32);stored.put("pathLimit",20);stored.put("unsearchedOutsideScope",true);stored.put("hypothesis",path.path("proposedTypeCode").isNull() && !configuration.ruleOptional());r.set("detail",stored);
         r.put("derivationStatus",status);r.put("soundness",soundness);r.set("noveltyNoteIds",mapper.valueToTree(documents.keySet()));r.putArray("dependsOn");ArrayNode spans=r.putArray("evidence");
         JsonNode claims=detail.path("explanation").path("explanation").path("claims");
         if(claims.isArray()) for(var claim:claims) for(var ref:claim.path("evidenceIds")) addSpan(spans,documents,evidence.get(ref.asString()),claim.path("claimRef").asString());
