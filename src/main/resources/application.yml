@@ -84,6 +84,14 @@ capstone:
       queue-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_QUEUE_SECONDS:1800}
       render-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_SECONDS:30}
       render-heap-mb: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_HEAP_MB:256}
+  reminder:
+    # 알림의 다른 뜻 판정(#243, docs #77). 판정을 쓸지는 이 값이 아니라 reminder/criteria.json의 sense.decision.enabled가 정한다(기본 꺼짐).
+    # AI 호출 하나의 제한(1~35초, 자리를 기다린 시간 포함), 한 노트에서 한 번에 묻는 쌍 수(1~40), 판정 호출의 동시 수(1~4, 분석용 AI 호출 자리와 따로 센다).
+    # 주소·서비스 토큰·CA는 capstone.ai.client를 그대로 쓴다.
+    sense:
+      call-seconds: ${CAPSTONE_REMINDER_SENSE_CALL_SECONDS:35}
+      max-pairs: ${CAPSTONE_REMINDER_SENSE_MAX_PAIRS:40}
+      concurrency: ${CAPSTONE_REMINDER_SENSE_CONCURRENCY:1}
   ai:
     enabled: ${CAPSTONE_AI_ENABLED:false}
     runtime:
