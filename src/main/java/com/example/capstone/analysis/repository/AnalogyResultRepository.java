@@ -68,7 +68,7 @@ public class AnalogyResultRepository {
     /** 생성할 자리가 없고 지금 노트의 대표 카드로 교체할 수도 없는 상대 노트. */
     public Set<UUID> fullCounterparts(UUID user,UUID note) {
         var full=new HashSet<UUID>();
-        for(JsonNode row:db.rows("with "+AnalogySql.OPEN_GROUPS+"""
+        for(JsonNode row:db.rows("with recursive "+AnalogySql.OPEN_GROUPS+"""
           select to_jsonb(b_note_id)::text from a_open group by b_note_id
           having count(*)>=:counterpartLimit and not bool_or(a_note_id=:note)
           """,Map.of("user",user,"note",note,"counterpartLimit",AnalogyRecommendationRepository.CARD_LIMIT))) {
@@ -97,7 +97,7 @@ public class AnalogyResultRepository {
         var requested=claims.entrySet().stream().map(entry->Map.of(
                 "claim",entry.getValue(),"note",entry.getKey().b().noteId(),"similarity",(float)entry.getKey().similarity())).toList();
         var rows=new HashMap<UUID,JsonNode>();
-        for(JsonNode row:db.rows("with "+AnalogySql.OPEN_GROUPS+"""
+        for(JsonNode row:db.rows("with recursive "+AnalogySql.OPEN_GROUPS+"""
           select jsonb_build_object('claim',p.claim,'intact',r.intact,'replaces',visible.claim_id is not null,
             'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256)::text
           from jsonb_to_recordset(cast(:picks as jsonb)) p(claim uuid,note uuid,similarity real)

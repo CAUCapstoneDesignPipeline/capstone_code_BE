@@ -32,6 +32,7 @@ import com.example.capstone.analysis.client.AiResponseValidator;
 import com.example.capstone.analysis.client.AnalogyText;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.config.AnalogyProperties;
+import com.example.capstone.analysis.repository.AnalogyIdeaEmbeddingRepository;
 import com.example.capstone.analysis.repository.AnalogyMemoRepository;
 import com.example.capstone.analysis.repository.AnalogyRunRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository;
@@ -61,6 +62,7 @@ public class AnalogyIndexService {
     private final NoteParagraphRepository paragraphs;
     private final AnalogyMemoRepository memos;
     private final AnalogyRunRepository runs;
+    private final AnalogyIdeaEmbeddingRepository ideas;
     private final AiHttpClient client;
     private final AiPipelineConfiguration configuration;
     private final FeatureFlagRepository flags;
@@ -82,10 +84,10 @@ public class AnalogyIndexService {
     /** 임베딩할 글. id는 응답의 itemId와 짝을 짓는 값이다. */
     public record Text(String id,String text) { }
 
-    public AnalogyIndexService(AnalogyProperties properties,NoteParagraphRepository paragraphs,AnalogyMemoRepository memos,AnalogyRunRepository runs,AiHttpClient client,
+    public AnalogyIndexService(AnalogyProperties properties,NoteParagraphRepository paragraphs,AnalogyMemoRepository memos,AnalogyRunRepository runs,AnalogyIdeaEmbeddingRepository ideas,AiHttpClient client,
             AiPipelineConfiguration configuration,FeatureFlagRepository flags,FeatureFlagService features,DeveloperProperties developers,
             ObjectMapper mapper,TransactionTemplate transaction) {
-        this.properties=properties;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;this.client=client;this.configuration=configuration;
+        this.properties=properties;this.paragraphs=paragraphs;this.memos=memos;this.runs=runs;this.ideas=ideas;this.client=client;this.configuration=configuration;
         this.flags=flags;this.features=features;this.developers=developers;this.mapper=mapper;this.transaction=transaction;
     }
 
@@ -197,8 +199,9 @@ public class AnalogyIndexService {
             var emails=developers.normalizedEmails();if(emails.isEmpty()) return false;
             scope=read(()->paragraphs.users(emails));if(scope.isEmpty()) return false;
         }
-        if(read(runs::waiting)) return false;
+        if(analysisHasPriority()) return false;
         final Collection<UUID> users=scope;
+        if (fillIdea(users)) return true;
         // 사용자마다 가장 최근에 고친 색인할 노트. 지난번에 색인한 사용자 다음 사용자(id 순으로 돌아가며)부터 켜진 사용자를 고른다.
         var first=new java.util.TreeMap<UUID,UUID>();
         for(JsonNode row:read(()->paragraphs.next(users,properties.segmentProfile(),embeddingProfile(),properties.attempts(),IDLE_CANDIDATES)))
@@ -218,6 +221,33 @@ public class AnalogyIndexService {
         lastUser=user;
         return indexStep(user,first.get(user));
     }
+    private boolean analysisHasPriority() {
+        return read(() -> runs.waiting() || runs.analysisRunning());
+    }
+
+    /** 한 차례에 공통 발상 하나를 채운다. 선점과 저장은 각각 짧은 트랜잭션에서 끝낸다. */
+    private boolean fillIdea(Collection<UUID> users) {
+        if (!AnalogyIdeaEmbeddingRepository.PROFILE.equals(embeddingProfile()) || configuration.quarantined()
+                || !embeddingTurn(0)) return false;
+        try {
+            JsonNode picked = read(() -> ideas.claim(users));
+            if (picked == null) return false;
+            UUID result = UUID.fromString(picked.path("resultId").asString());
+            UUID user = UUID.fromString(picked.path("userId").asString());
+            if (!features.analogyEnabled(user)) return false;
+            AnalogyCaller caller = new IdleCaller(user, picked, UUID.fromString(picked.path("jobId").asString()), "analogy-idea:" + result);
+            Map<String,float[]> vectors = embed(caller, List.of(new Text(result.toString(), picked.path("idea").asString())));
+            write(() -> ideas.store(result, vectors.get(result.toString())));
+        } catch (AnalogyStop yielded) {
+            // 일반 분석이 먼저 돌기 시작했다. 이 발상은 재시도 시각 이후 다시 고른다.
+        } catch (RuntimeException failure) {
+            log.warn("비슷한 개념 추천 발상 채우기가 실패했다: {}", failure.getClass().getName());
+        } finally {
+            releaseEmbeddingTurn();
+        }
+        return true;
+    }
+
     private boolean indexStep(UUID user,UUID note) {
         JsonNode doc=read(()->paragraphs.note(user,note));if(doc==null) return false;
         String hash=AiResponseValidator.hash(doc.path("body").asString());int version=doc.path("noteVersion").asInt();
@@ -247,8 +277,12 @@ public class AnalogyIndexService {
     private final class IdleCaller implements AnalogyCaller {
         private final UUID user,run;
         private final JsonNode note;
+        private final String stage;
         IdleCaller(UUID user,JsonNode note,String hash) {
-            this.user=user;this.note=note;run=UUID.nameUUIDFromBytes(("analogy-index:"+note.path("noteId").asString()+":"+hash).getBytes(StandardCharsets.UTF_8));
+            this(user,note,UUID.nameUUIDFromBytes(("analogy-index:"+note.path("noteId").asString()+":"+hash).getBytes(StandardCharsets.UTF_8)),"");
+        }
+        IdleCaller(UUID user,JsonNode note,UUID run,String stage) {
+            this.user=user;this.note=note;this.run=run;this.stage=stage;
         }
         @Override public ObjectNode context() {
             ObjectNode context=mapper.createObjectNode();context.put("analysisJobId",run.toString());context.put("stageExecutionId",run.toString());context.put("userId",user.toString());
@@ -256,8 +290,8 @@ public class AnalogyIndexService {
             context.set("graphRevision",note.path("graphRevision"));context.put("pipelineVersion",PIPELINE_VERSION);return context;
         }
         @Override public JsonNode call(String key,AiOperation operation,ObjectNode request,String profile) {
-            ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((run+":"+key).getBytes(StandardCharsets.UTF_8)).toString());
-            Runnable yieldToAnalysis=()->{ if(read(runs::waiting)) throw new AnalogyStop(AnalogyStop.YIELDED); };
+            ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((run+":"+(stage.isEmpty()?key:stage+":"+profile+":"+key)).getBytes(StandardCharsets.UTF_8)).toString());
+            Runnable yieldToAnalysis=()->{ if(analysisHasPriority()) throw new AnalogyStop(AnalogyStop.YIELDED); };
             yieldToAnalysis.run();
             JsonNode body=client.call(operation,request,Instant.now().plus(CALL_LIMIT),yieldToAnalysis,yieldToAnalysis).body();
             if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);

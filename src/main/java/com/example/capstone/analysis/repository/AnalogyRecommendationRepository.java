@@ -21,7 +21,7 @@ public class AnalogyRecommendationRepository {
     public AnalogyRecommendationRepository(AnalysisStore db) { this.db=db; }
 
     private static String open(String extraWhere) {
-        return "with "+AnalogySql.OPEN_GROUPS+"""
+        return "with recursive "+AnalogySql.OPEN_GROUPS+"""
           select jsonb_build_object('id',r.claim_id,'resultId',r.id,'status',coalesce(r.action,'pending'),'revision',r.recommendation_revision,
             'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords','[]'::jsonb,"""+AnalogySql.CARD+")::text from a_open r"+AnalogySql.NOTE_JOINS+extraWhere+" order by r.created_at desc,r.claim_id limit :limit";
     }
@@ -38,7 +38,7 @@ public class AnalogyRecommendationRepository {
         return openCount(db,user,note);
     }
     static int openCount(AnalysisStore db,UUID user,UUID note) {
-        JsonNode row=db.one("with "+AnalogySql.OPEN_GROUPS+" select jsonb_build_object('count',count(*))::text from a_open r"
+        JsonNode row=db.one("with recursive "+AnalogySql.OPEN_GROUPS+" select jsonb_build_object('count',count(*))::text from a_open r"
                 +" where r.a_note_id=:note or r.b_note_id=:note",Map.of("user",user,"note",note,"counterpartLimit",CARD_LIMIT));
         return row==null?0:row.path("count").asInt();
     }

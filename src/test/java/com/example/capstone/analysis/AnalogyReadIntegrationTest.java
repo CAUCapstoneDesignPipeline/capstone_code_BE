@@ -330,6 +330,62 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         call("GET","/api/recommendation-jobs/"+targetJob,null,otherBearer).andExpect(status().isNotFound());
     }
 
+    @Test void 공통_발상이_겹치는_카드만_세_조회와_빈자리에서_함께_거른다() throws Exception {
+        N target = newNote("공유 노트", null, E_BODY);
+        N a = newNote("A", null, S_BODY), b = newNote("B", null, S_BODY), c = newNote("C", null, S_BODY);
+        N profile = newNote("다른 프로필", null, S_BODY), dimensions = newNote("다른 차원", null, S_BODY);
+        N separateA = newNote("별도 A", null, E_BODY), separateB = newNote("별도 B", null, S_BODY);
+        analyze(target.id(), List.of(
+                scoredCard(target,a,"a","발상 A",0.92),
+                scoredCard(target,b,"b","발상 B",0.91),
+                scoredCard(target,c,"c","발상 C",0.90),
+                scoredCard(target,profile,"p","다른 프로필 발상",0.89),
+                scoredCard(target,dimensions,"d","다른 차원 발상",0.88)), null);
+        analyze(separateA.id(), List.of(scoredCard(separateA,separateB,"s","별도 발상",0.93)), null);
+        String targetJob = analyze(target.id(),List.of(),null);
+        assertEquals(5,count(target.id()),"과거 카드는 채우기 전에도 보인다");
+
+        storeIdea("발상 A","embeddings-bge-m3-1",1024,1,0);
+        storeIdea("발상 B","embeddings-bge-m3-1",1024,0.789,Math.sqrt(1-0.789*0.789));
+        storeIdea("발상 C","embeddings-bge-m3-1",1024,0.787,Math.sqrt(1-0.787*0.787));
+        storeIdea("다른 프로필 발상","other-profile",1024,1,0);
+        storeIdea("다른 차원 발상","embeddings-bge-m3-1",2,1,0);
+        storeIdea("별도 발상","embeddings-bge-m3-1",1024,1,0);
+        UUID first = storedAnalogyClaim("발상 A"), hidden = storedAnalogyClaim("발상 B");
+        Set<String> forTarget = Set.of(first.toString(),storedAnalogyClaim("발상 C").toString(),
+                storedAnalogyClaim("다른 프로필 발상").toString(),storedAnalogyClaim("다른 차원 발상").toString());
+        var visible = new java.util.HashSet<>(forTarget);
+        visible.add(storedAnalogyClaim("별도 발상").toString());
+
+        assertEquals(visible,analogyIds(json(call("GET","/api/recommendations",null)).path("recommendations")));
+        Set<String> onJob = analogyIds(job(targetJob).path("recommendations"));
+        assertEquals(3,onJob.size());
+        assertTrue(forTarget.containsAll(onJob));
+        JsonNode graph = json(call("GET","/api/graph/bridges",null));
+        assertEquals(5,graph.path("summary").path("pending").asInt());
+        assertTrue(otherPendingNotes(graph,target.id()).containsAll(Set.of(a.id().toString(),c.id().toString())));
+        assertFalse(otherPendingNotes(graph,target.id()).contains(b.id().toString()));
+        assertEquals(4,count(target.id()));
+        assertEquals(0,count(b.id()));
+        assertEquals(1,count(c.id()),"숨겨진 B와 닮은 C는 A의 임곗값 아래라 남는다");
+        assertEquals(0,count(otherId,target.id()));
+        assertTrue(json(call("GET","/api/recommendations",null,otherBearer)).path("recommendations").isEmpty());
+
+        feedback(first,"understood");
+        graph = json(call("GET","/api/graph/bridges",null));
+        assertEquals(Set.of(first.toString()),analogyIds(graph.path("bridges")));
+        assertTrue(analogyIds(json(call("GET","/api/recommendations",null)).path("recommendations")).contains(hidden.toString()));
+        assertEquals(5,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and kind='analogy' and conclusion<>'별도 발상'",Integer.class,userId));
+    }
+
+    private void storeIdea(String idea,String profile,int dimensions,double first,double second) {
+        jdbc.update("""
+            insert into analysis_analogy_idea_embedding(result_id,profile,dimensions,embedding,retry_at)
+            select id,?,?,array[cast(? as real),cast(? as real)] || array_fill(0::real,array[?-2]),clock_timestamp()
+            from analysis_result where user_id=? and conclusion=?
+            """,profile,dimensions,first,second,dimensions,userId,idea);
+    }
+
     private static Set<String> analogyIds(JsonNode cards) {
         return cards.valueStream().filter(card->card.path("kind").asString().equals("analogy"))
                 .map(card->card.path("id").asString()).collect(Collectors.toSet());

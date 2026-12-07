@@ -66,7 +66,10 @@ final class AnalogySql {
     /** 답할 수 있는 카드: 최종 답이 없고(답하지 않았거나 이해가 안 됨만 남김) 근거가 살아 있다. a는 a_answered다. */
     static final String OPEN="(a.action is null or a.action='confused') and r.intact";
 
-    /** 먼저 방향 없는 노트 쌍의 대표를 고르고, 그 대표들의 저장 방향(B)을 기준으로 상대 노트의 상한을 적용한다. */
+    /**
+     * 노트 쌍 대표에서 같은 노트를 하나 이상 쓰는 비슷한 발상을 거른 뒤 상대 노트 상한을 적용한다.
+     * 같은 우선순위를 쓰되, 숨긴 카드는 뒤 카드를 숨기지 않는다. 임베딩을 아직 못 받은 카드는 쌍 대표로 남는다.
+     */
     static final String OPEN_GROUPS=MEMBERS+","+ANSWERED+"""
         ,a_pairs as (
           select r.*,a.action,row_number() over (
@@ -74,11 +77,36 @@ final class AnalogySql {
             order by r.similarity desc,r.claim_id) pair_rank
           from a_members r left join a_answered a on a.claim_id=r.claim_id
           where """+OPEN+"""
+        ),a_pair_winners as (
+          select * from a_pairs where pair_rank=1
+        ),a_ideas as (
+          select p.claim_id,p.a_note_id,p.b_note_id,e.profile,e.dimensions,e.embedding,
+                 row_number() over (order by p.similarity desc,p.claim_id) priority
+          from a_pair_winners p join analysis_analogy_idea_embedding e on e.result_id=p.id
+          where e.profile='%s' and e.dimensions=%d and e.embedding is not null
+        ),a_duplicate_links as (
+          select lower.priority, array_agg(higher.claim_id) higher_claims
+          from a_ideas lower join a_ideas higher on higher.priority<lower.priority
+           and higher.profile=lower.profile and higher.dimensions=lower.dimensions
+           and (higher.a_note_id in (lower.a_note_id,lower.b_note_id)
+             or higher.b_note_id in (lower.a_note_id,lower.b_note_id))
+          where analogy_idea_cosine(higher.embedding,lower.embedding)>=0.788
+          group by lower.priority
+        ),a_idea_order as (
+          select i.priority,i.claim_id,d.higher_claims
+          from a_ideas i left join a_duplicate_links d on d.priority=i.priority
+        ),a_idea_walk(priority,kept,hidden) as (
+          select 0::bigint,array[]::uuid[],null::uuid
+          union all
+          select i.priority,case when w.kept && i.higher_claims then w.kept else w.kept || i.claim_id end,
+                 case when w.kept && i.higher_claims then i.claim_id end
+          from a_idea_walk w join a_idea_order i on i.priority=w.priority+1
         ),a_open as (
           select * from (
             select p.*,row_number() over (partition by p.b_note_id order by p.similarity desc,p.claim_id) counterpart_rank
-            from a_pairs p where p.pair_rank=1
+            from a_pair_winners p
+            where not exists(select 1 from a_idea_walk w where w.hidden=p.claim_id)
           ) ranked where counterpart_rank<=:counterpartLimit
         )
-        """;
+        """.formatted(AnalogyIdeaEmbeddingRepository.PROFILE,AnalogyIdeaEmbeddingRepository.DIMENSIONS);
 }

@@ -664,11 +664,10 @@ public class AnalogyFlow {
             AiHttpClient.CallResult result;
             try {
                 // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·lease를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
-                // 임베딩의 재전송 앞에서는 일반 분석이 도는지 다시 보고 기다린다(첫 전송은 awaitEmbeddingTurn이 방금 보았다).
-                AtomicBoolean sent=new AtomicBoolean();
+                // HTTP 전송 자리를 기다리는 사이 분석이 시작될 수 있어 임베딩은 최초 전송과 재전송 앞에서 모두 확인한다.
                 result=client.call(operation,request,()->deadline,()->{
                     guard();
-                    if(embedding && sent.getAndSet(true)) holdWhileAnalysisRuns();
+                    if(embedding) holdWhileAnalysisRuns();
                     runs.reserveAttempt(claimed,stage,operation.name(),request);
                 },this::guard,true);
             } finally { if(embedding) index.releaseEmbeddingTurn(); }

@@ -27,6 +27,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.service.AnalysisWorkService;
+import com.example.capstone.analysis.service.AnalogyIndexService;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
 import com.example.capstone.analysis.worker.AnalogyWorker;
 import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
@@ -58,6 +59,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     @Autowired AnalogyWorker analogyWorker;
     @Autowired AiPipelineConfiguration configuration;
     @Autowired AnalysisWorkService work;
+    @Autowired AnalogyIndexService index;
 
     @BeforeEach void reset() {
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
@@ -495,6 +497,61 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         insertRun(third.id(),"completed");
         JsonNode ended=job(third.id());
         assertEquals("completed",ended.path("status").asString());assertEquals("NO_RECOMMENDATIONS",ended.path("outcome").asString());assertEquals(OFF_KEYS,fields(ended));
+    }
+
+    @Test void 지난_카드의_발상_채우기는_분석에_양보하고_실패한_임베딩을_다시_시도한다() throws Exception {
+        UUID a = pair("독점","상한");
+        UUID job = submit(a);
+        run(job);
+        List<UUID> results = jdbc.queryForList("select id from analysis_result where job_id=? and kind='analogy'",UUID.class,job);
+        assertEquals(1,results.size());
+        UUID result = results.getFirst();
+        // 앞 테스트가 남긴 카드는 재시도 대기로 두어 이번 카드가 선점된다.
+        jdbc.update("""
+            insert into analysis_analogy_idea_embedding(result_id,profile,dimensions,retry_at)
+            select result_id,'embeddings-bge-m3-1',1024,clock_timestamp()+interval '1 hour'
+            from analysis_analogy where result_id<>?
+            on conflict (result_id,profile,dimensions) do update set retry_at=excluded.retry_at
+            """,result);
+
+        UUID blocker = submit(note("분석 중인 노트",null,"분석이 먼저 진행된다."));
+        Work running = work.claim();
+        assertEquals(blocker,running.id());
+        server.requests.clear();
+        server.paths.clear();
+        assertFalse(index.runIdle());
+        assertEquals(0,count("/embeddings"));
+        assertEquals(0,ideaEmbeddingRows(result,false));
+        work.fail(running,"INTERNAL");
+
+        var reservationCommitted = new java.util.concurrent.atomic.AtomicBoolean();
+        server.analogy.onCall = (path, call) -> {
+            if (path.equals("/embeddings")) reservationCommitted.set(ideaEmbeddingRows(result,false)==1);
+        };
+        server.analogy.failures.put("/embeddings","422");
+        assertTrue(index.runIdle());
+        assertEquals(1,count("/embeddings"));
+        assertTrue(reservationCommitted.get(),"HTTP 요청 전에 선점이 다른 연결에서 보여야 한다");
+        assertEquals(1,ideaEmbeddingRows(result,false));
+        JsonNode first = server.requests.getFirst();
+        assertEquals(result.toString(),first.path("items").get(0).path("itemId").asString());
+        assertEquals(jdbc.queryForObject("select conclusion from analysis_result where id=?",String.class,result),
+                first.path("items").get(0).path("text").asString());
+
+        server.analogy.failures.clear();
+        jdbc.update("update analysis_analogy_idea_embedding set retry_at=clock_timestamp() where result_id=?",result);
+        assertTrue(index.runIdle());
+        assertEquals(2,count("/embeddings"));
+        assertEquals(first,server.requests.getLast(),"같은 자료의 재시도는 같은 입력과 멱등 키를 쓴다");
+        assertEquals(1,ideaEmbeddingRows(result,true));
+        assertFalse(configuration.quarantined());
+    }
+
+    private int ideaEmbeddingRows(UUID result, boolean filled) {
+        return jdbc.queryForObject("""
+            select count(*) from analysis_analogy_idea_embedding
+            where result_id=? and (embedding is not null)=?
+            """,Integer.class,result,filled);
     }
 
     // ---- 보조
