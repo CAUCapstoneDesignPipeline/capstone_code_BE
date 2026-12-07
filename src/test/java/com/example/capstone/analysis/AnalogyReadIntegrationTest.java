@@ -90,7 +90,9 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
                 w->List.of(result(w,List.of(e.id(),s.id()),"결론1"),result(w,List.of(e.id(),s.id()),"결론2")));
 
         JsonNode job=job(jobId);
-        assertEquals(List.of("id","noteId","status","outcome","recommendations","createdAt","completedAt"),fields(job));
+        // 켜진 계정은 선택 필드 analogyStatus가 더 온다. 이 시험은 추천 worker를 돌리지 않아 실행이 대기 중이다.
+        assertEquals(List.of("id","noteId","status","outcome","recommendations","analogyStatus","createdAt","completedAt"),fields(job));
+        assertEquals("pending",job.path("analogyStatus").asString());
         assertEquals("RECOMMENDED",job.path("outcome").asString());
         JsonNode cards=job.path("recommendations");assertEquals(3,cards.size());
         assertEquals(List.of("conclusion","conclusion","analogy"),cards.valueStream().map(c->c.path("kind").asString()).toList());

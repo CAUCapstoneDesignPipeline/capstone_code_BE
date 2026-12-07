@@ -2,7 +2,10 @@ package com.example.capstone.analysis;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +27,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.repository.AnalogyResultRepository;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
+import com.example.capstone.analysis.service.AnalysisWorkService;
+import com.example.capstone.analysis.worker.AnalogyWorker;
 import com.example.capstone.analysis.worker.AnalysisWorker;
 import com.example.capstone.support.ApiIntegrationSupport;
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,14 +37,15 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 2초로 줄여 호출 시간 초과를 짧게 확인하고, 흐름 마감은 작업 마감을 당겨
- * (흐름 마감 = 작업 마감 60초 전) 몇 초 뒤로 둔다. 흐름 한도(30초)는 호출 시간 초과를 보는 시험에서 느린 환경에서도 흐름 마감에
- * 닿지 않게 넉넉히 두고, 느린 응답(0.8초)은 호출 제한보다 충분히 짧게 둔다. 어느 경우에도 작업은 성공하고 기존 결과가 게시되며 AI 격리가 일어나지 않는다.
+ * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 2초로 줄여 호출 시간 초과를 짧게 확인하고, 흐름 마감(flowLimit)은 5초로 줄인다.
+ * 흐름 마감은 추천 worker가 돌리기 시작할 때부터 세고(분석 작업의 마감과 무관하다, docs #69), 일반 분석이 도는 동안 임베딩 차례를 기다린 시간만큼 늦춘다.
+ * 호출 시간 초과를 보는 시험의 앞 단계는 합성 응답이라 흐름 마감에 닿지 않고, 느린 응답(0.8초)은 호출 제한보다 충분히 짧게 둔다.
+ * 어느 경우에도 작업은 이미 성공해 기존 결과가 게시돼 있고 AI 격리가 일어나지 않는다.
  */
 @SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
         "capstone.ai.execution.worker-enabled=false","capstone.ai.execution.readiness-cache=0s","capstone.ai.analogy.readiness-cache=0s",
         "capstone.ai.client.call-timeout=2s","capstone.ai.client.embedding-timeout=2s","capstone.ai.client.max-attempts=1",
-        "capstone.ai.analogy.flow-limit=30s","capstone.ai.analogy.minimum-time=1s"})
+        "capstone.ai.analogy.flow-limit=5s"})
 @AutoConfigureMockMvc(print=MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -51,6 +57,8 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     @DynamicPropertySource static void ai(DynamicPropertyRegistry p) { p.add("capstone.ai.client.base-url",()->server.uri().toString());p.add("capstone.ai.client.service-token",()->SyntheticPipelineServer.TOKEN);p.add("capstone.ai.pipeline.policy-file",policy::toString); }
     @AfterAll static void cleanup() throws Exception { server.close();Files.delete(policy); }
     @Autowired AnalysisWorker worker;
+    @Autowired AnalogyWorker analogyWorker;
+    @Autowired AnalysisWorkService work;
     @Autowired AiPipelineConfiguration configuration;
     @MockitoBean AnalogyResultRepository analogyResults;
 
@@ -58,6 +66,7 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
         jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
         jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
+        jdbc.update("delete from analysis_analogy_run where status in ('queued','running')");
         jdbc.update("""
             insert into note_paragraph_index(note_id,user_id,note_version,body_sha256,segment_profile,embedding_profile,status)
             select n.id,n.user_id,n.version,encode(sha256(convert_to(n.body,'UTF8')),'hex'),'analogy-segment-1','embeddings-bge-m3-1','ready' from note n
@@ -85,17 +94,11 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     @Test void flowStopsAtItsOwnDeadlineAndKeepsTheCardsVerifiedSoFar() throws Exception {
         note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
-        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감을 넘긴다.
+        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
         for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
         server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && !request.path("a").path("quote").asString().contains("독점")?"sleep:3000":null;
-        UUID job=submit(a);
-        // 흐름 마감(작업 마감 60초 전)을 지금부터 5초 뒤로 당긴다.
-        jdbc.update("update analysis_job set deadline=clock_timestamp()+interval '65 seconds' where id=?",job);
-        run(job);
-        var row=jdbc.queryForMap("""
-            select r.status,r.reason,r.cards,(extract(epoch from r.finished_at-(j.deadline-interval '60 seconds'))*1000)::bigint late
-            from analysis_analogy_run r join analysis_job j on j.id=r.job_id where r.job_id=?
-            """,job);
+        UUID job=submit(a);run(job);
+        var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint-5000 late from analysis_analogy_run where job_id=?",job);
         assertEquals("partial",row.get("status"),row.toString());assertEquals("TIMEOUT",row.get("reason"));
         assertTrue(((Number)row.get("late")).longValue()<2_000,"흐름 마감에서 곧 멈춘다: "+row);
         assertTrue(((Number)row.get("cards")).intValue()<4,row.toString());
@@ -103,10 +106,44 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
         assertFalse(configuration.quarantined());
     }
 
+    @Test void whileAGeneralAnalysisRunsTheFlowSendsNoNewEmbeddingAndTheWaitIsNotCountedInItsDeadline() throws Exception {
+        note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한"));drain();
+        // A는 색인하지 않아 흐름이 문단 임베딩부터 보내야 한다.
+        UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한"));
+        UUID job=submit(a);run(job,false);
+        // 다른 노트의 일반 분석이 도는 중이다(선점해 살아 있다는 표시를 가진 채 둔다).
+        UUID other=note("C",null,"다른 노트");UUID running=submit(other);
+        var held=work.claim();assertEquals(running,held.id());
+        server.paths.clear();server.requests.clear();
+        try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
+            var future=executor.submit(analogyWorker::runOne);
+            // LLM 단계(가상 대응)는 그동안에도 나간다.
+            for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);count("/analogy/hypotheses")==0 && System.nanoTime()-until<0;) Thread.sleep(50);
+            assertEquals(1,count("/analogy/hypotheses"),server.paths.toString());
+            // 흐름 마감(5초)을 넘도록 일반 분석이 계속 돌게 둔다. 그동안 추천의 임베딩은 하나도 나가지 않는다.
+            var started=jdbc.queryForObject("select started_at from analysis_analogy_run where job_id=?",java.sql.Timestamp.class,job).toInstant();
+            while(Instant.now().isBefore(started.plusMillis(6_000))) Thread.sleep(100);
+            assertEquals(0,embeddings(),server.paths.toString());
+            assertEquals("running",jdbc.queryForObject("select status from analysis_analogy_run where job_id=?",String.class,job));
+            work.fail(held,"CANCELLED");
+            assertTrue(future.get(30,TimeUnit.SECONDS));
+        }
+        var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint duration from analysis_analogy_run where job_id=?",job);
+        assertEquals("completed",row.get("status"),"기다린 시간은 흐름의 5초에 들지 않는다: "+row);assertEquals(2,((Number)row.get("cards")).intValue());
+        assertTrue(((Number)row.get("duration")).longValue()>6_000,"durationMs에는 임베딩 차례를 기다린 시간이 들어간다: "+row);
+        assertEquals(1,server.analogy.peak.get("/embeddings"));
+    }
+
+    private long count(String path) { return server.paths.stream().filter(path::equals).count(); }
+    /** 추천용 임베딩 요청 수(기존 그래프 흐름의 한 글자 개념 이름 임베딩은 세지 않는다). */
+    private long embeddings() { return server.requests.stream().filter(r->r.has("expectedDimensions") && r.path("items").valueStream().anyMatch(i->i.path("text").asString().length()>1)).count(); }
     private UUID submit(UUID note) throws Exception { return UUID.fromString(json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted())).path("id").asString()); }
-    private void run(UUID job) {
+    private void run(UUID job) { run(job,true); }
+    /** 분석 worker로 작업을 완료하고, analogy면 추천 worker로 그 추천 실행을 돌린다. */
+    private void run(UUID job,boolean analogy) {
         assertTrue(worker.runOne());
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
+        if(analogy) assertTrue(analogyWorker.runOne());
     }
     private void drain() { for(int i=0;i<100 && worker.runOne();i++) { } }
 }

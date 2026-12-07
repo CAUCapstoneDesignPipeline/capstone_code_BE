@@ -24,6 +24,8 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     /** 비슷한 개념 추천 다섯 요청의 대역. analogyReady가 true일 때만 readiness에 그 profile이 나오고 임베딩이 표지 단어 벡터가 된다(AI_ANALOGY_LLM). */
     public final SyntheticAnalogy analogy=new SyntheticAnalogy();
     public volatile boolean analogyReady;
+    /** 비슷한 개념 추천이 아닌 경로(일반 분석)에 이 상태로 답한다. 경로 → HTTP 상태(503이면 AI의 SERVICE_UNAVAILABLE 본문). */
+    public final java.util.Map<String,Integer> generalFailures=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String mode="normal";
     public volatile String readiness="ready";
     public volatile java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(0),release=new java.util.concurrent.CountDownLatch(0);
@@ -71,6 +73,11 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     } else {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
                         JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
+                        Integer failed=SyntheticAnalogy.handles(path)?null:generalFailures.get(path);
+                        if(failed!=null) {
+                            byte[] raw="{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(failed,raw.length);exchange.getResponseBody().write(raw);return;
+                        }
                         if(SyntheticAnalogy.handles(path) || analogyReady && path.equals("/embeddings")) {
                             tracked[0]=path;analogy.begin(path);
                             var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
