@@ -52,7 +52,7 @@ class AnalogyRunQueueSchemaIntegrationTest {
         List<String> before = query("select (to_jsonb(r) - 'queued_at' - 'lease_token' - 'lease_until' - 'requeues')::text from analysis_analogy_run r order by job_id");
         assertThat(before).hasSize(5);
 
-        migrate(null);
+        migrate("28");
 
         assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("28");
         assertThat(query("select (to_jsonb(r) - 'queued_at' - 'lease_token' - 'lease_until' - 'requeues')::text from analysis_analogy_run r order by job_id"))

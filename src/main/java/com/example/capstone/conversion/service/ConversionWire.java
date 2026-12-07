@@ -38,7 +38,7 @@ public class ConversionWire {
             if(integer(result.path("resultRevision"),1,Integer.MAX_VALUE)!=1)throw invalid();
             String markdown=text(result.path("markdown"),0,50000);if(!Normalizer.isNormalized(markdown,Normalizer.Form.NFC) || !AiResponseValidator.hash(markdown).equals(hash(result.path("markdownSha256"))))throw invalid();
             int pageCount=request.path("source").path("pageCount").asInt();var pages=result.path("pages");if(!pages.isArray() || pages.size()!=pageCount)throw invalid();Set<Integer> seen=new HashSet<>(),converted=new HashSet<>();
-            for(var page:pages) { fields(page,"page","status","errorCode");int number=integer(page.path("page"),1,pageCount);if(!seen.add(number))throw invalid();String status=text(page.path("status"),1,20);if(!Set.of("converted","failed","unreadable").contains(status))throw invalid();if(!page.path("errorCode").isNull())text(page.path("errorCode"),1,200);if(status.equals("converted")) { if(!page.path("errorCode").isNull())throw invalid();converted.add(number); } }
+            for(var page:pages) { fields(page,List.of("page","status","errorCode"),List.of("route"));if(page.has("route") && !Set.of("text_layer","handwriting").contains(text(page.path("route"),1,20)))throw invalid();int number=integer(page.path("page"),1,pageCount);if(!seen.add(number))throw invalid();String status=text(page.path("status"),1,20);if(!Set.of("converted","failed","unreadable").contains(status))throw invalid();if(!page.path("errorCode").isNull())text(page.path("errorCode"),1,200);if(status.equals("converted")) { if(!page.path("errorCode").isNull())throw invalid();converted.add(number); } }
             var mappings=result.path("mappings");if(!mappings.isArray() || mappings.size()>10000)throw invalid();
             for(var mapping:mappings) {
                 fields(mapping,"page","region","startOffset","endOffset","quote","status");int page=integer(mapping.path("page"),1,pageCount);
@@ -48,7 +48,9 @@ public class ConversionWire {
                 var box=mapping.path("region");if(!box.isArray() || box.size()!=4)throw invalid();for(var coordinate:box)if(!coordinate.isNumber() || !Double.isFinite(coordinate.asDouble()) || coordinate.asDouble()<0 || coordinate.asDouble()>1)throw invalid();
                 if(box.get(2).asDouble()<=box.get(0).asDouble() || box.get(3).asDouble()<=box.get(1).asDouble())throw invalid();
             }
-            var unknown=result.path("unknownRegions");if(!unknown.isArray() || unknown.size()>10000)throw invalid();for(var region:unknown) { fields(region,"page","reason");integer(region.path("page"),1,pageCount);text(region.path("reason"),1,2000); }
+            // 읽지 못한 곳: 60쪽에 쪽당 200개까지. 이유는 1~40자, 자리의 설명(hint)은 선택이고 200자까지다(openapi ConversionUnknownRegion).
+            var unknown=result.path("unknownRegions");if(!unknown.isArray() || unknown.size()>12000)throw invalid();
+            for(var region:unknown) { fields(region,List.of("page","reason"),List.of("hint"));integer(region.path("page"),1,pageCount);text(region.path("reason"),1,40);if(region.has("hint"))text(region.path("hint"),0,200); }
             var cost=result.path("costMicrounits");if(!cost.isNull() && (!cost.isIntegralNumber() || !cost.canConvertToLong() || cost.asLong()<0 || cost.asLong()>request.path("limits").path("maxCostMicrounits").asLong()))throw invalid();
             return result;
         } catch(RuntimeException failure) { throw new InvalidOutput(failure); }

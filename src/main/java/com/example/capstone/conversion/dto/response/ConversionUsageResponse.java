@@ -14,7 +14,7 @@ public record ConversionUsageResponse(
         int limitPages,
         @Schema(description = "다음 달이 시작하는 시각(Asia/Seoul 기준 1일 00:00을 UTC로 적은 값)", requiredMode = Schema.RequiredMode.REQUIRED)
         Instant resetAt,
-        @Schema(description = "쪽 이미지를 받는 외부 모델 회사의 식별자. 서버가 필기 변환을 받을 수 있는 설정(변환이 켜져 있고 식별자·쪽당 추정 비용·한 달 예산이 있음)일 때만 오고, 없으면 서버가 필기 변환 요청을 받지 않는 상태다")
+        @Schema(description = "쪽 이미지를 받는 외부 모델 회사의 식별자. 서버가 필기 변환을 받을 수 있는 설정(변환이 켜져 있고 AI 서버 호출 설정과 식별자·쪽당 추정 비용·한 달 예산이 있음)일 때만 오고, 없으면 서버가 필기 변환 요청을 받지 않는 상태다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         String externalProvider) {
 }

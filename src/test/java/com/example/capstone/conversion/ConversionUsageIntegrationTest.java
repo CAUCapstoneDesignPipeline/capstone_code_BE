@@ -57,7 +57,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {"capstone.conversion.enabled=true", "capstone.conversion.worker-enabled=false", "capstone.conversion.budget-microunits=1000",
         "capstone.conversion.currency=KRW", "capstone.conversion.cleanup-ms=3600000", "capstone.conversion.monthly-page-limit=10",
         "capstone.conversion.handwriting-provider=google", "capstone.conversion.handwriting-monthly-budget-microunits=10",
-        "capstone.conversion.handwriting-page-cost-microunits=3", "capstone.developer.emails=dev@example.com"})
+        "capstone.conversion.handwriting-page-cost-microunits=3", "capstone.developer.emails=dev@example.com",
+        // 필기 변환을 받는 서버의 AI 서버 호출 설정. 이 시험은 실행 자리를 돌리지 않아 이 주소로 나가는 요청은 없다.
+        "capstone.ai.enabled=true", "capstone.ai.execution.worker-enabled=false", "capstone.ai.client.base-url=http://127.0.0.1:9",
+        "capstone.ai.client.service-token=synthetic-service-token-0001"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @ActiveProfiles("test")
 @Testcontainers
@@ -474,17 +477,20 @@ class ConversionUsageIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0, jdbc.queryForObject("select count(*) from conversion_page_usage where user_id=?", Integer.class, userId), "글자 층 변환은 쪽 수 사용량과 무관하다");
     }
 
-    @Test void 켜진_계정의_handwritten_true는_이_변경에서는_받지_않고_503이다() throws Exception {
+    @Test void 켜진_계정의_handwritten_true는_쪽을_잡아_두고_필기_작업을_만든다() throws Exception {
         flagOn();
         UUID file = file(userId, 2);
-        var response = call("POST", "/api/conversions", startBody(file, "on", ",\"handwritten\":true").toString()).andExpect(status().isServiceUnavailable());
-        assertEquals("CONVERSION_UNAVAILABLE", errorCode(response));
-        assertEquals(0, jobs());
-        assertEquals(0, jdbc.queryForObject("select count(*) from conversion_page_usage where user_id=?", Integer.class, userId), "쪽을 잡아 두지 않는다");
+        var created = json(call("POST", "/api/conversions", startBody(file, "on", ",\"handwritten\":true").toString()).andExpect(status().isAccepted()));
+        assertEquals(List.of("id", "fileId", "status", "conversionRevision", "resultRevision", "errorCode", "handwritten", "progress"), List.copyOf(created.propertyNames()));
+        assertEquals(mapper.readTree("{\"totalPages\":2,\"finishedPages\":0}"), created.path("progress"));
+        assertEquals(1, jobs());
+        assertEquals("0:2", row(userId, dec()));
+        UUID job = UUID.fromString(created.path("id").asString());
+        assertEquals("2026-12-01:2:true", jdbc.queryForObject("select usage_period||':'||reserved_pages||':'||(trace_id is not null and trace_id<>id) from conversion_job where id=?", String.class, job));
         // 형식 다음은 파일이다
         assertEquals("NOT_FOUND", errorCode(call("POST", "/api/conversions", startBody(UUID.randomUUID(), "on2", ",\"handwritten\":true").toString()).andExpect(status().isNotFound())));
-        // 같은 파일에 글자 층 변환은 그대로 받는다
-        call("POST", "/api/conversions", startBody(file, "plain", "").toString()).andExpect(status().isAccepted());
+        // 같은 파일의 진행 중인 작업과 길이 다르면 409다
+        assertEquals("CONVERSION_CONFLICT", errorCode(call("POST", "/api/conversions", startBody(file, "plain", "").toString()).andExpect(status().isConflict())));
     }
 
     @Test void handwritten의_형식이_틀리거나_모르는_필드가_있으면_400이다() throws Exception {

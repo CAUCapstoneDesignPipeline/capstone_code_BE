@@ -63,14 +63,59 @@ public class ConversionRepository {
         return one("""
           with candidate as (select j.id from conversion_job j join source_file f on f.id=j.file_id and f.user_id=j.user_id
            where f.deleted_at is null and (f.expires_at>clock_timestamp() or exists(select 1 from conversion_confirmation c where c.file_id=f.id and c.note_id is not null))
-           and j.deadline>clock_timestamp() and j.attempt<2 and (j.status='queued' or (j.status='running' and j.lease_until<clock_timestamp()))
+           and j.deadline>clock_timestamp() and j.attempt<2 and (j.status='queued' or (j.status='running' and j.lease_until<clock_timestamp())) and not j.handwritten
            order by j.created_at,j.id for update of j skip locked limit 1)
           update conversion_job j set status='running',lease_token=:token,lease_until=least(deadline,clock_timestamp()+interval '150 seconds')
           from candidate c where j.id=c.id returning to_jsonb(j)::text
           """,Map.of("token",token));
     }
+    /**
+     * 필기 변환의 실행 자리가 작업 하나를 꺼낸다. 글자 층 worker의 꺼내기와 같은 일괄 TIMEOUT(마감 지남, 시도 두 번을 다 쓰고 임대가 끝남)을 먼저 하고,
+     * 필기 작업(handwritten)만 접수 순서로 꺼낸다. 처음 꺼낼 때 started_at을 적고 마감을 그때부터 300초 + 쪽마다 60초로 바꾼다(접수 때의 마감은 대기 상한이다).
+     * 다시 꺼낼 때(임대가 끝난 시도)는 started_at과 마감을 바꾸지 않는다.
+     */
+    public JsonNode claimHandwriting(UUID token,int baseSeconds,int pageSeconds) {
+        end("status='failed',error_code='TIMEOUT',lease_token=null,lease_until=null,finished_at=clock_timestamp()","status in ('queued','running') and (deadline<=clock_timestamp() or (attempt>=2 and lease_until<clock_timestamp()))","0",Map.of());
+        return one("""
+          with candidate as (select j.id,f.page_count from conversion_job j join source_file f on f.id=j.file_id and f.user_id=j.user_id
+           where f.deleted_at is null and (f.expires_at>clock_timestamp() or exists(select 1 from conversion_confirmation c where c.file_id=f.id and c.note_id is not null))
+           and j.deadline>clock_timestamp() and j.attempt<2 and (j.status='queued' or (j.status='running' and j.lease_until<clock_timestamp())) and j.handwritten
+           order by j.created_at,j.id for update of j skip locked limit 1),
+          timed as (select c.id,case when j.started_at is null then clock_timestamp()+make_interval(secs=>cast(:base as integer)+cast(:page as integer)*c.page_count) else j.deadline end as deadline
+           from candidate c join conversion_job j on j.id=c.id)
+          update conversion_job j set status='running',lease_token=:token,started_at=coalesce(j.started_at,clock_timestamp()),deadline=t.deadline,
+           lease_until=least(t.deadline,clock_timestamp()+interval '150 seconds')
+          from timed t where j.id=t.id returning to_jsonb(j)::text
+          """,Map.of("token",token,"base",baseSeconds,"page",pageSeconds));
+    }
+    /** 필기 작업의 새 시도. 시도 수를 올리고 이번 시도의 처리한 쪽 수를 0으로 되돌린다. */
+    public boolean reserveHandwriting(UUID job,UUID lease,UUID attempt) { return write("update conversion_job set attempt=attempt+1,attempt_id=:attempt,finished_pages=0 where id=:job and lease_token=:lease and status='running' and handwritten and lease_until>clock_timestamp() and deadline>clock_timestamp() and attempt<2",Map.of("job",job,"lease",lease,"attempt",attempt))==1; }
+    /** 이번 시도에서 처리가 끝난 쪽 수(공개 progress.finishedPages). 임대가 바뀌었으면 고치지 않는다. */
+    public boolean progress(UUID job,UUID lease,int finished) { return write("update conversion_job set finished_pages=:finished where id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp()",Map.of("job",job,"lease",lease,"finished",finished))==1; }
+    /** 쪽 호출 하나를 보내기 직전에 작업의 호출 수를 올린다. 작업 하나의 상한(maxCalls)을 넘게 되거나 임대가 바뀌었으면 올리지 않고 -1이다. */
+    public int addPageCall(UUID job,UUID lease,long maxCalls) {
+        var row=one("update conversion_job set page_calls=page_calls+1 where id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp() and page_calls+1<=cast(:max as bigint) returning to_jsonb(page_calls)::text",Map.of("job",job,"lease",lease,"max",maxCalls));
+        return row==null?-1:row.asInt();
+    }
+    /** 필기 작업이 만든 새 작업 행. 쪽은 같은 트랜잭션에서 reserve()가 잡아 둔 달(period)과 쪽 수를 그대로 쓴다. 마감은 대기 상한이다. */
+    public void createHandwriting(UUID user,UUID file,UUID id,String key,String engine,UUID trace,LocalDate period,int pages,int queueSeconds) {
+        var args=new HashMap<String,Object>();args.put("id",id);args.put("user",user);args.put("file",file);args.put("key",key);args.put("engine",engine);args.put("trace",trace);args.put("period",period);args.put("pages",pages);args.put("queue",queueSeconds);
+        write("insert into conversion_job(id,user_id,file_id,idempotency_key,status,engine_revision,handwritten,trace_id,usage_period,reserved_pages,deadline) values(:id,:user,:file,:key,'queued',:engine,true,:trace,:period,:pages,clock_timestamp()+make_interval(secs=>cast(:queue as integer)))",args);
+    }
+    /** 필기 작업의 결과를 반영해 끝낸다. 정산은 finish와 같고, 토큰 수와 쪽마다의 AI engineRevision을 결과 밖의 열에 함께 쓴다. */
+    public void finishHandwriting(UUID job,UUID lease,JsonNode response,String failure,int counted,Long inputTokens,Long outputTokens,JsonNode revisions) {
+        var args=new HashMap<String,Object>();args.put("job",job);args.put("lease",lease);args.put("response",response==null?null:response.toString());args.put("failure",failure);args.put("state",failure==null?"succeeded":"failed");args.put("revision",failure==null?1:null);args.put("counted",counted);
+        args.put("input",inputTokens);args.put("output",outputTokens);args.put("revisions",revisions==null?null:revisions.toString());
+        end("status=:state,error_code=:failure,result=cast(:response as jsonb),result_revision=:revision,lease_token=null,lease_until=null,finished_at=clock_timestamp(),input_tokens=cast(:input as bigint),output_tokens=cast(:output as bigint),page_engine_revisions=cast(:revisions as jsonb)",
+            "id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp() and deadline>clock_timestamp()","least(cast(:counted as integer),t.reserved_pages)",args);
+    }
     public boolean reserve(UUID job,UUID lease,UUID attempt) { return write("update conversion_job set attempt=attempt+1,attempt_id=:attempt where id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp() and deadline>clock_timestamp() and attempt<2",Map.of("job",job,"lease",lease,"attempt",attempt))==1; }
     public boolean heartbeat(UUID job,UUID lease) { return write("update conversion_job set lease_until=least(deadline,clock_timestamp()+interval '150 seconds') where id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp() and deadline>clock_timestamp()",Map.of("job",job,"lease",lease))==1; }
+    /** 필기 작업의 heartbeat. 임대를 늘리고 지금의 마감을 돌려준다. 작업이 이 임대의 것이 아니면(취소, 끝남) null이다. */
+    public java.time.Instant extend(UUID job,UUID lease) {
+        var row=one("update conversion_job set lease_until=least(deadline,clock_timestamp()+interval '150 seconds') where id=:job and lease_token=:lease and status='running' and lease_until>clock_timestamp() and deadline>clock_timestamp() returning to_jsonb(deadline)::text",Map.of("job",job,"lease",lease));
+        return row==null?null:java.time.Instant.parse(row.asString());
+    }
     public boolean valid(JsonNode job,UUID lease) { return job!=null && job.path("status").asString().equals("running") && job.path("lease_token").asString().equals(lease.toString()) && java.time.Instant.parse(job.path("lease_until").asString()).isAfter(java.time.Instant.now()) && java.time.Instant.parse(job.path("deadline").asString()).isAfter(java.time.Instant.now()); }
     /** 결과를 반영해 작업을 끝낸다. 끝난 작업이 잡아 둔 쪽은 같은 문장에서 돌려주고 counted(성공한 필기 쪽 수, 잡아 둔 쪽을 넘지 않는다)만 센다. */
     public void finish(UUID job,UUID lease,JsonNode response,String failure,int counted) { var args=new HashMap<String,Object>();args.put("job",job);args.put("lease",lease);args.put("response",response==null?null:response.toString());args.put("failure",failure);args.put("state",failure==null?"succeeded":"failed");args.put("revision",failure==null?1:null);args.put("counted",counted);
