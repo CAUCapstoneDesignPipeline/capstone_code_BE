@@ -28,24 +28,53 @@ public class ReminderSenseRunRepository {
 
     private final EntityManager entityManager;
     private final ObjectMapper mapper;
+    private final javax.sql.DataSource dataSource;
 
-    public ReminderSenseRunRepository(EntityManager entityManager, ObjectMapper mapper) {
+    public ReminderSenseRunRepository(EntityManager entityManager, ObjectMapper mapper, javax.sql.DataSource dataSource) {
         this.entityManager = entityManager;
         this.mapper = mapper;
+        this.dataSource = dataSource;
     }
+
+    private static final String ENQUEUE = """
+            insert into reminder_sense_run(user_id,note_id,job_id,status,queued_at)
+            select n.user_id,n.id,?,'queued',clock_timestamp() from note n where n.user_id=? and n.id=?
+            on conflict(user_id,note_id) do update set job_id=excluded.job_id,run_id=null,status='queued',reason=null,pairs=0,decided=0,
+             input_tokens=null,output_tokens=null,requeues=0,lease_token=null,lease_until=null,queued_at=excluded.queued_at,started_at=null,finished_at=null
+            """;
 
     /**
      * 분석 작업이 일반 결과를 게시하는 트랜잭션에서 그 노트의 행을 대기로 만든다. 행이 이미 있으면(끝났거나 실행 중이어도) 다시 대기로 돌리고 job_id·queued_at을
      * 새로 쓰며 수와 살아 있다는 표시를 비운다(실행 중이던 worker는 표시를 잃어 끝난 기록을 쓰지 못한다).
-     * 노트 행에서 골라 넣으므로 노트가 없으면 0행이고 외래 키 오류가 나지 않는다. 쓴 행 수.
+     * 노트 행에서 골라 넣으므로 노트가 없으면 0행이고 외래 키 오류가 나지 않는다.
+     * <p>
+     * 이 UPSERT는 지금 트랜잭션의 JDBC 연결에서 savepoint 안에 실행한다(분석 완료 트랜잭션용). 실패하면 savepoint까지만 되돌리고
+     * 예외를 던진다. 바깥 트랜잭션은 그대로 커밋할 수 있다: 이 SQL은 JPA(Hibernate)를 거치지 않으므로 실패가 JPA 트랜잭션을 rollback-only로 만들지 않는다.
+     * 트랜잭션 매니저(JpaTransactionManager)가 중첩 트랜잭션을 지원하지 않아 JDBC savepoint를 직접 쓴다. 지금 트랜잭션에 묶인 연결이 아니면 아무것도 하지 않고
+     * IllegalStateException이다(다른 연결로 쓰면 바깥 트랜잭션이 잠근 사용자 행을 기다리며 교착한다).
      */
-    public int enqueue(UUID user, UUID note, UUID job) {
-        return write("""
-                insert into reminder_sense_run(user_id,note_id,job_id,status,queued_at)
-                select n.user_id,n.id,:job,'queued',clock_timestamp() from note n where n.user_id=:user and n.id=:note
-                on conflict(user_id,note_id) do update set job_id=excluded.job_id,run_id=null,status='queued',reason=null,pairs=0,decided=0,
-                 input_tokens=null,output_tokens=null,requeues=0,lease_token=null,lease_until=null,queued_at=excluded.queued_at,started_at=null,finished_at=null
-                """, Map.of("user", user, "note", note, "job", job));
+    public void enqueueInSavepoint(UUID user, UUID note, UUID job) {
+        java.sql.Connection connection = org.springframework.jdbc.datasource.DataSourceUtils.getConnection(dataSource);
+        try {
+            if (!org.springframework.jdbc.datasource.DataSourceUtils.isConnectionTransactional(connection, dataSource)) {
+                throw new IllegalStateException("No transactional connection for reminder sense enqueue");
+            }
+            java.sql.Savepoint savepoint = connection.setSavepoint();
+            try (java.sql.PreparedStatement statement = connection.prepareStatement(ENQUEUE)) {
+                statement.setObject(1, job);
+                statement.setObject(2, user);
+                statement.setObject(3, note);
+                statement.executeUpdate();
+                connection.releaseSavepoint(savepoint);
+            } catch (java.sql.SQLException | RuntimeException failure) {
+                connection.rollback(savepoint);
+                throw failure instanceof RuntimeException runtime ? runtime : new IllegalStateException("Reminder sense enqueue failed", failure);
+            }
+        } catch (java.sql.SQLException failure) {
+            throw new IllegalStateException("Reminder sense enqueue savepoint failed", failure);
+        } finally {
+            org.springframework.jdbc.datasource.DataSourceUtils.releaseConnection(connection, dataSource);
+        }
     }
 
     /**
@@ -116,6 +145,28 @@ public class ReminderSenseRunRepository {
                 update reminder_sense_run set status=:status,reason=cast(:reason as text),pairs=:pairs,decided=:decided,
                  input_tokens=cast(:input as bigint),output_tokens=cast(:output as bigint),finished_at=greatest(clock_timestamp(),started_at),lease_token=null,lease_until=null
                 where user_id=:user and note_id=:note and status='running' and lease_token=:token and lease_until>clock_timestamp()
+                """, p) == 1;
+    }
+
+    /**
+     * 판정을 저장한 트랜잭션에서 닫는다. 그 트랜잭션이 {@link #lockLive}로 이 행을 살아 있는 표시와 함께 잠갔으므로 임대 시각을 다시 보지 않고 토큰만 본다
+     * (잠근 뒤 임대가 막 지나도 그사이 다른 실행자가 이 행을 바꿀 수 없다). 바꿨으면 true다.
+     */
+    public boolean closeLocked(UUID user, UUID note, UUID token, String status, String reason, int pairs, int decided, Long inputTokens, Long outputTokens) {
+        Map<String, Object> p = new HashMap<>();
+        p.put("user", user);
+        p.put("note", note);
+        p.put("token", token);
+        p.put("status", status);
+        p.put("reason", reason);
+        p.put("pairs", pairs);
+        p.put("decided", decided);
+        p.put("input", inputTokens);
+        p.put("output", outputTokens);
+        return write("""
+                update reminder_sense_run set status=:status,reason=cast(:reason as text),pairs=:pairs,decided=:decided,
+                 input_tokens=cast(:input as bigint),output_tokens=cast(:output as bigint),finished_at=greatest(clock_timestamp(),started_at),lease_token=null,lease_until=null
+                where user_id=:user and note_id=:note and status='running' and lease_token=:token
                 """, p) == 1;
     }
 

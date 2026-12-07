@@ -168,12 +168,6 @@ public class ReminderService {
         return new SensePairs(pairs, notes);
     }
 
-    /** {@link #computeSensePairs}를 한 시점의 DB로 읽는다(조회와 같은 REPEATABLE READ). */
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public SensePairs sensePairs(UUID user, UUID noteId) {
-        return computeSensePairs(user, noteId);
-    }
-
     /**
      * 세는 데 쓰는 노트 요약: 분석된 이 사용자의 노트마다 id, 최상위 주제, 시점, 키(노트 id 순). 시점은 기준 설정의 timing.source에 따라
      * 최상위 주제의 수강 학기 순번(학기를 적지 않은 주제와 미분류 노트는 null) 또는 노트 작성 시각(epoch 초)이다. 플래그는 보지 않는다.

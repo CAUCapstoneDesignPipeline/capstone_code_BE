@@ -18,10 +18,19 @@ import com.example.capstone.reminder.domain.ReminderSense;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 다른 뜻 판정 쌍의 계산(ReminderCriteria.sensePairs)과 글 맞추기·해시(ReminderSense)를 DB 없이 본다(#243, docs #77).
- * 기대값 sense-pairs.json은 AI experiments/reminder/criteria.py(5f46833, 판정 경로는 268171a)의 marks(..., decisions=) 경로에 모든 판정을 통과로
- * 기록하는 Decisions를 주어, 기준 일치 고정 입력(notes.json, config.json의 sense.decision.enabled만 true, expected.json의 (노트, 그만 보기) 경우)에서
- * 판정을 물은 쌍을 표시 순서로 받아 적은 것이다. 같은 입력에서 기존 표시(marks)가 expected.json과 같은지도 본다(판정 쌍을 더해도 기존 결과는 그대로다).
+ * 다른 뜻 판정 쌍의 계산(ReminderCriteria.sensePairs)과 글 맞추기·해시·AI 입력 검사(ReminderSense)를 DB 없이 본다(#243, docs #77).
+ * 같은 입력에서 기존 표시(marks)가 expected.json과 같은지도 본다(판정 쌍을 더해도 기존 결과는 그대로다).
+ * <p>
+ * sense-pairs.json을 만든 방법: AI 저장소(5f46833, 판정 경로는 268171a의 criteria.py)를 읽기만 하는 파이썬 스크립트로 만들었다.
+ * <ol>
+ *   <li>이 저장소의 reminder/parity/notes.json과 config.json을 읽고 config의 sense.decision.enabled만 true로, max_marks를 10^6으로 바꾼다.</li>
+ *   <li>criteria.Decisions를 이어받아 lookup(note_id, key, source_id, current_text, source_text, prompt_version)이 받은 값을 (note_id, key)마다 적어 두고
+ *       늘 (1.0, 1.0)을 돌려주는 기록기를 만든다. 모든 판정이 통과이므로 판정 경로의 후보가 곧 판정을 물은 쌍이고 순서는 표시 순서다.</li>
+ *   <li>expected.json의 (noteId, dismissed) 경우마다 criteria.candidates(note, Corpus(notes), config, dismissed, decisions=기록기)를 부르고,
+ *       후보마다 key, label, source.timing, current{start, end, surface}, 기록기가 받은 지금 문장, source{noteId, sentence{start, end, text}}를 적는다
+ *       (기록기가 받은 예전 노트·예전 문장이 후보의 것과 같은지 스크립트가 확인했다).</li>
+ * </ol>
+ * 고정 입력이 바뀌면 같은 방법으로 다시 만든다. 손으로 고치지 않는다.
  */
 class ReminderSenseTest {
     static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -232,5 +241,30 @@ class ReminderSenseTest {
             change.accept(r);
             assertThrows(com.example.capstone.analysis.client.AiCallException.class, () -> schemas.validate("ReminderSenseResponse", r));
         }
+    }
+
+    @Test void AI가_거절하는_제어_문자와_키워드의_큰따옴표를_가린다() {
+        assertTrue(ReminderSense.acceptableText("탭은\t받는다 ẞ ς"));
+        for (String bad : List.of("\u0000", "\u0008", "\u000b", "\u000c", "\u001f", "\u0085", "\u2028", "\u2029")) {
+            assertFalse(ReminderSense.acceptableText("앞" + bad + "뒤"), Integer.toHexString(bad.charAt(0)));
+        }
+        assertTrue(ReminderSense.acceptableKeyword("교착 상태"));
+        assertTrue(ReminderSense.acceptableKeyword("“굽은 따옴표”"));
+        assertFalse(ReminderSense.acceptableKeyword("\"교착\" 상태"));
+        assertFalse(ReminderSense.acceptableKeyword("교착\u2028상태"));
+    }
+
+    @Test void 키워드_겹침은_AI의_casefold와_공백_접기보다_좁지_않게_접는다() {
+        // 파이썬 " ".join(k.split()).casefold()가 같게 보는 것은 같다
+        assertEquals(ReminderSense.foldKeyword("STRASSE"), ReminderSense.foldKeyword("straße"));
+        assertEquals(ReminderSense.foldKeyword("ẞ"), ReminderSense.foldKeyword("ss"));
+        assertEquals(ReminderSense.foldKeyword("ΟΔΟΣ"), ReminderSense.foldKeyword("οδοσ"));
+        assertEquals(ReminderSense.foldKeyword("οδος"), ReminderSense.foldKeyword("ΟΔΟΣ"));
+        assertEquals(ReminderSense.foldKeyword("ﬁle"), ReminderSense.foldKeyword("FILE"));
+        assertEquals(ReminderSense.foldKeyword("Round Robin"), ReminderSense.foldKeyword("  round\u00a0\u3000 robin "));
+        assertEquals("round robin", ReminderSense.foldKeyword(" Round \t Robin "));
+        // 파이썬 casefold는 터키어 ı와 i를 다르게 보지만 여기서는 같게 본다(더 넓게 접어 더 많이 뺀다)
+        assertEquals(ReminderSense.foldKeyword("ı"), ReminderSense.foldKeyword("i"));
+        assertNotEquals(ReminderSense.foldKeyword("교착 상태"), ReminderSense.foldKeyword("교착상태"));
     }
 }

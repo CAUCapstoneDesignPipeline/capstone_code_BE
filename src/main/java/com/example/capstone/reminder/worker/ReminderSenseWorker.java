@@ -43,6 +43,10 @@ public class ReminderSenseWorker {
     private final AtomicBoolean closing = new AtomicBoolean();
     private final AtomicBoolean busy = new AtomicBoolean();
     private final AtomicBoolean scheduled = new AtomicBoolean();
+    /** 선점이 이어서 실패한 횟수와 다음 선점을 시도할 수 있는 때(System.nanoTime). 실패가 이어지면 1초부터 두 배씩, 60초까지 쉰다. */
+    private int claimFailures;
+    private volatile long pausedUntil;
+    static final long MAX_PAUSE_SECONDS = 60;
     private final ExecutorService runner = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon(true).name("reminder-sense-worker").factory());
     private final ScheduledExecutorService heartbeats =
             Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon(true).name("reminder-sense-heartbeat").factory());
@@ -80,11 +84,20 @@ public class ReminderSenseWorker {
             return false;
         }
         try {
+            if (pausedUntil != 0 && System.nanoTime() - pausedUntil < 0) {
+                return false;
+            }
             ReminderSenseService.Claimed run;
             try {
                 run = runs.claim();
+                claimFailures = 0;
+                pausedUntil = 0;
             } catch (RuntimeException failure) {
-                log.warn("다른 뜻 판정 실행을 선점하지 못했다: {}", failure.getClass().getName());
+                // 선점 트랜잭션이 되돌려져 같은 행이 다시 대기로 남는다. poll마다 같은 행을 집고 경고를 쌓지 않게 잠깐 쉰다.
+                claimFailures = Math.min(claimFailures + 1, 30);
+                long pause = Math.min(MAX_PAUSE_SECONDS, 1L << Math.min(claimFailures - 1, 6));
+                pausedUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(pause) | 1;
+                log.warn("다른 뜻 판정 실행을 선점하지 못해 {}초 쉰다: {}", pause, failure.getClass().getName());
                 return false;
             }
             if (run == null) {
@@ -109,6 +122,10 @@ public class ReminderSenseWorker {
             } finally {
                 if (heartbeat != null) {
                     heartbeat.cancel(false);
+                }
+                // 서버가 내려가는 중이라 멈춘 실행은 바로 대기로 되돌린다(이미 닫혔으면 바꾸지 않는다). 선점 직후 current에 넣기 전에 내려가기 시작한 경우도 여기서 되돌린다.
+                if (closing.get()) {
+                    release(run);
                 }
                 current = null;
             }
@@ -154,12 +171,25 @@ public class ReminderSenseWorker {
             Thread.currentThread().interrupt();
         }
         heartbeats.shutdownNow();
-        if (run != null && stopped) {
-            try {
-                runs.release(run);
-            } catch (RuntimeException failure) {
-                log.warn("내려가며 다른 뜻 판정 실행을 대기로 되돌리지 못했다: {} run={}", failure.getClass().getName(), run.runId());
+        // 기다린 뒤 다시 읽는다: 처음 읽을 때 선점 직후라 current가 비어 있었어도 그 실행을 놓치지 않는다. 멈춘 실행은 runOne이 이미 되돌렸고 되돌리기는 여러 번 해도 같다.
+        var latest = current;
+        if (latest != null) {
+            latest.abandon();
+        }
+        if (stopped) {
+            for (var r : new ReminderSenseService.Claimed[] {run, latest}) {
+                if (r != null) {
+                    release(r);
+                }
             }
+        }
+    }
+
+    private void release(ReminderSenseService.Claimed run) {
+        try {
+            runs.release(run);
+        } catch (RuntimeException failure) {
+            log.warn("내려가며 다른 뜻 판정 실행을 대기로 되돌리지 못했다: {} run={}", failure.getClass().getName(), run.runId());
         }
     }
 }

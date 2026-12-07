@@ -137,6 +137,28 @@ class ReminderSenseOffIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0, jdbc.queryForObject("select count(*) from reminder_sense_run", Integer.class));
     }
 
+    /** 같은 확인이 기준 일치 쪽에도 있다(ReminderSenseParityIntegrationTest의 설정을 끈 조회 경우). 여기서는 판정 행이 있을 때의 응답을 직접 본다. */
+    @Test
+    void 설정이_꺼진_조회는_판정을_읽지_않고_표에_판정이_있어도_무시한다() throws Exception {
+        UUID os = topic("운영체제"), db = topic("데이터베이스");
+        UUID old = note("동기화", os, ReminderSenseFlowIntegrationTest.OLD);
+        UUID now = note("트랜잭션과 잠금", db, ReminderSenseFlowIntegrationTest.NOW_LINE + "\n");
+        analyze(old);
+        analyze(now);
+        String before = call("GET", "/api/notes/" + now + "/reminders", null).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        // 6번 기준에 떨어지는 쌍을 통과시키는 판정을 표에 넣어도(켜져 있으면 표시가 생긴다) 꺼진 조회는 그대로다
+        jdbc.update("""
+                insert into reminder_sense_decision(user_id,note_id,keyword_key,source_note_id,sentence_sha256,prompt_version,model,sense,explains)
+                values(?,?,'교착 상태',?,?,'reminder-sense-1','reminder-sense-model',1,1)
+                """, userId, now, old, com.example.capstone.reminder.domain.ReminderSense.hash(ReminderSenseFlowIntegrationTest.NOW_LINE, ReminderSenseFlowIntegrationTest.DEADLOCK));
+        Mockito.clearInvocations(decisions);
+        String after = call("GET", "/api/notes/" + now + "/reminders", null).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertEquals(before, after);
+        assertTrue(json(call("GET", "/api/notes/" + now + "/reminders", null)).path("items").isEmpty());
+        Mockito.verifyNoInteractions(decisions);
+        jdbc.update("delete from reminder_sense_decision");
+    }
+
     private List<String> items(UUID job) {
         return jdbc.queryForList("select kind||':'||coalesce(external_ref,'')||':'||coalesce(value->>'label','') from analysis_graph_item where job_id=? order by 1", String.class, job);
     }

@@ -466,6 +466,77 @@ class ReminderSenseFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(0, sense.received.size());
     }
 
+    // ---------------------------------------------------------------- AI가 거절하는 값, 대기 행 쓰기 실패, 선점 실패
+
+    @Test
+    void AI가_거절하는_값이_든_쌍은_빼고_나머지만_묻는다() throws Exception {
+        // 대소문자를 접으면 같은 두 키워드: 키는 다르지만(strasse·straße) AI는 casefold로 견줘 한 요청 안에서 겹친다고 본다
+        List<String> names = List.of("STRASSE 이론", "Straße 이론", "교착 상태", "기아 상태");
+        UUID a = topic("가 과목"), b = topic("나 과목"), c = topic("다 과목");
+        UUID old = note("용어집", a, "STRASSE 이론은 시험을 위해 지어낸 개념이다.\nStraße 이론은 시험을 위해 지어낸 다른 개념이다.\n" + DEADLOCK + "\n");
+        UUID other = note("기아", c, STARVATION + "\n");
+        UUID now = note("이어서", b, "STRASSE 이론과 Straße 이론을 다시 쓴다.\n" + NOW_LINE + "\n기아 상태도 본다.\n");
+        analyzeFixture(userId, old, names);
+        analyzeFixture(userId, other, names);
+        analyzeFixture(userId, now, names);
+        // 기아 상태의 예전 노트는 분석이 본 제목에 줄 구분자(U+2028)가 있다: AI는 400으로 거절하므로 그 쌍은 묻지 않는다
+        jdbc.update("update analysis_snapshot set title=? where original_note_id=?", "기아\u2028정리", other);
+        enqueue(userId, now);
+        drain();
+        assertEquals(1, sense.received.size());
+        assertEquals(List.of("STRASSE 이론", "교착 상태"), sense.received.getFirst().keywords());
+        assertEquals(List.of("completed", "", "2", "2"), closed(now));
+        assertEquals(Set.of("strasse 이론", "교착 상태"),
+                Set.copyOf(jdbc.queryForList("select keyword_key from reminder_sense_decision where note_id=?", String.class, now)));
+        // 뺀 쌍은 판정 없이 남는다. 겹침으로 뺀 쌍은 앞의 쌍이 판정을 받은 뒤 다음 실행에서 혼자 묻고, 제목이 거절되는 쌍은 계속 묻지 않는다
+        enqueue(userId, now);
+        drain();
+        assertEquals(2, sense.received.size());
+        assertEquals(List.of("Straße 이론"), sense.received.get(1).keywords());
+        assertEquals(List.of("completed", "", "1", "1"), closed(now));
+        assertEquals(0, jdbc.queryForObject("select count(*) from reminder_sense_decision where note_id=? and keyword_key='기아 상태'", Integer.class, now));
+    }
+
+    @Test
+    void 대기_행_쓰기가_실패해도_분석_완료는_그대로_커밋된다() throws Exception {
+        UUID os = topic("운영체제"), db = topic("데이터베이스");
+        UUID old = note("동기화", os, OLD);
+        UUID now = note("트랜잭션과 잠금", db, NOW_LINE + "\n");
+        analyze(old);
+        jdbc.execute("create or replace function reminder_sense_run_fail() returns trigger language plpgsql as $$ begin raise exception 'test failure'; end $$");
+        jdbc.execute("create trigger reminder_sense_run_fail before insert on reminder_sense_run for each row execute function reminder_sense_run_fail()");
+        try {
+            UUID job = analyze(now);    // 작업이 succeeded로 끝나는지 analyze가 본다
+            assertTrue(jdbc.queryForObject("select count(*) from analysis_graph_item where job_id=? and kind='concept'", Integer.class, job) > 0);
+            assertEquals(0, jdbc.queryForObject("select count(*) from reminder_sense_run where note_id=?", Integer.class, now));
+            assertEquals("succeeded", jdbc.queryForObject("select lifecycle_state from analysis_job where id=?", String.class, job));
+        } finally {
+            jdbc.execute("drop trigger reminder_sense_run_fail on reminder_sense_run");
+            jdbc.execute("drop function reminder_sense_run_fail()");
+        }
+        // 다음 분석이 끝나면 다시 대기로 만든다
+        analyze(now);
+        assertEquals(List.of("queued", "0"), run(now));
+    }
+
+    @Test
+    void 선점이_이어서_실패하면_잠깐_쉬고_다시_집는다() throws Exception {
+        Fixture f = fixture();
+        jdbc.execute("create or replace function reminder_sense_run_fail() returns trigger language plpgsql as $$ begin raise exception 'test failure'; end $$");
+        jdbc.execute("create trigger reminder_sense_run_fail before update on reminder_sense_run for each row execute function reminder_sense_run_fail()");
+        try {
+            assertFalse(senseWorker.runOne());
+        } finally {
+            jdbc.execute("drop trigger reminder_sense_run_fail on reminder_sense_run");
+            jdbc.execute("drop function reminder_sense_run_fail()");
+        }
+        assertFalse(senseWorker.runOne());          // 쉬는 동안은 DB를 보지 않는다
+        assertEquals(List.of("queued", "0"), run(f.now()));
+        Thread.sleep(1_100);
+        drain();
+        assertEquals(List.of("completed", "", "1", "1"), closed(f.now()));
+    }
+
     // ---------------------------------------------------------------- 도움 함수
 
     record Fixture(UUID user, String token, UUID old, UUID now) {

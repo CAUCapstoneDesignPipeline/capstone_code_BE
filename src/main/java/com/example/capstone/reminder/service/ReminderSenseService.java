@@ -66,6 +66,7 @@ public class ReminderSenseService {
     private final ReminderSenseRunRepository runs;
     private final ReminderSenseDecisionRepository decisions;
     private final ReminderService reminders;
+    private final com.example.capstone.reminder.repository.ReminderSourceRepository sources;
     private final FeatureFlagService features;
     private final AppUserRepository users;
     private final ReminderCriteria criteria;
@@ -75,12 +76,14 @@ public class ReminderSenseService {
     private final TransactionTemplate write;
     private final TransactionTemplate read;
 
-    public ReminderSenseService(ReminderSenseRunRepository runs, ReminderSenseDecisionRepository decisions, ReminderService reminders, FeatureFlagService features,
+    public ReminderSenseService(ReminderSenseRunRepository runs, ReminderSenseDecisionRepository decisions, ReminderService reminders,
+            com.example.capstone.reminder.repository.ReminderSourceRepository sources, FeatureFlagService features,
             AppUserRepository users, ReminderCriteria criteria, ReminderSenseClient client, ReminderSenseProperties properties, ObjectMapper mapper,
             PlatformTransactionManager transactions) {
         this.runs = runs;
         this.decisions = decisions;
         this.reminders = reminders;
+        this.sources = sources;
         this.features = features;
         this.users = users;
         this.criteria = criteria;
@@ -197,10 +200,8 @@ public class ReminderSenseService {
 
     /** 실행 본체. 물은 쌍의 수를 준다. */
     private int execute(Claimed run) throws InterruptedException {
+        // 판정 사용 설정은 worker가 선점하기 전에 본다(서버가 뜰 때 한 번 읽는 값이라 실행 중에 바뀌지 않는다).
         ReminderCriteriaConfig.SenseDecision setting = criteria.config().senseDecision();
-        if (!setting.enabled()) {
-            return 0;   // worker가 먼저 본다. 설정은 서버가 뜰 때 한 번 읽으므로 여기 오지 않는다.
-        }
         if (!client.permitted()) {
             finish(run, SKIPPED, "UNAVAILABLE", 0, 0, null, null);
             return 0;
@@ -340,7 +341,10 @@ public class ReminderSenseService {
             String keyword = ReminderSense.oneLine(pair.label());
             ObjectNode now = side(current, pair.currentSentence());
             ObjectNode earlier = source == null ? null : side(source, pair.source().text());
-            if (!fits(keyword, TEXT_LIMIT) || now == null || earlier == null || !keywords.add(keyword)) {
+            // AI가 400으로 거절하는 값(길이, 제어 문자, 키워드의 큰따옴표, 접어서 겹치는 키워드)이 든 쌍은 빼서 요청 전체가 거절되지 않게 한다.
+            // 뺀 쌍은 판정 없이 남아 조회가 지금의 계산(6번 기준)으로 정한다.
+            if (!fits(keyword, TEXT_LIMIT) || !ReminderSense.acceptableKeyword(keyword) || now == null || earlier == null
+                    || !keywords.add(ReminderSense.foldKeyword(keyword))) {
                 continue;
             }
             UUID pairId = UUID.randomUUID();
@@ -357,7 +361,8 @@ public class ReminderSenseService {
         String topic = ReminderSense.oneLine(note.topicName() == null ? UNCLASSIFIED : note.topicName());
         String title = ReminderSense.oneLine(note.title() == null ? "" : note.title());
         String text = ReminderSense.fit(sentence);
-        if (!fits(topic, TEXT_LIMIT) || !fits(title, TEXT_LIMIT) || !fits(text, ReminderSense.SENTENCE_LIMIT)) {
+        if (!fits(topic, TEXT_LIMIT) || !fits(title, TEXT_LIMIT) || !fits(text, ReminderSense.SENTENCE_LIMIT)
+                || !ReminderSense.acceptableText(topic) || !ReminderSense.acceptableText(title) || !ReminderSense.acceptableText(text)) {
             return null;
         }
         return mapper.createObjectNode().put("topicName", topic).put("title", title).put("sentence", text);
@@ -394,8 +399,10 @@ public class ReminderSenseService {
     }
 
     /**
-     * 판정을 저장하고 실행을 닫는다(한 트랜잭션). 분석 작업의 게시·노트 삭제와 같은 순서로 사용자 행을 먼저 잠그고 실행 행을 잠근 뒤, 판정 쌍을 다시 계산해
-     * 예전 노트와 해시가 요청 때와 같은 쌍만 저장한다. 표시를 잃었으면 아무것도 쓰지 않고 LeaseLostException이다.
+     * 판정을 저장하고 실행을 닫는다. 판정 쌍의 재계산(요약 조회, 본문 읽기, 정규식)은 잠금 없이 한 시점의 DB로 먼저 하고, 그때 두 노트의 상태(쓰는 분석 snapshot과 지금 본문의 해시)를
+     * 함께 적어 둔다. 그 뒤 한 트랜잭션에서 분석 작업의 게시·노트 삭제와 같은 순서로 사용자 행과 실행 행을 잠그고, 두 노트가 아직 있고 상태가 재계산 때와 같은지만 다시 본다
+     * (두 노트만 읽고 정규식은 돌리지 않는다). 예전 노트와 해시가 요청 때와 같고 두 노트의 상태가 그대로인 쌍만 저장한다(나머지는 STALE).
+     * 표시를 잃었거나 닫지 못하면 아무것도 쓰지 않고(트랜잭션을 되돌린다) LeaseLostException이다.
      */
     private void save(Claimed run, List<Asked> asked, JsonNode response, String promptVersion) {
         JsonNode usage = response.path("usage");
@@ -403,23 +410,40 @@ public class ReminderSenseService {
         Long output = usage.isObject() ? usage.path("outputTokens").asLong() : null;
         String model = response.path("meta").path("model").asString();
         JsonNode list = response.path("decisions");
+        Set<UUID> involved = new HashSet<>();
+        involved.add(run.noteId());
+        asked.forEach(a -> involved.add(UUID.fromString(a.sourceNoteId())));
+        record Checked(Map<String, ReminderCriteria.SensePair> pairs, Map<String, String> states) {
+        }
+        Checked before;
+        try {
+            before = read.execute(s -> {
+                Map<String, ReminderCriteria.SensePair> now = new HashMap<>();
+                reminders.computeSensePairs(run.userId(), run.noteId()).pairs().forEach(p -> now.put(p.key(), p));
+                return new Checked(now, sources.states(run.userId(), involved));
+            });
+        } catch (ReminderCriteria.RegexTimeoutException timeout) {
+            log.warn("다른 뜻 판정을 저장하기 전 다시 계산한 정규식이 시간 상한을 넘었다. run={}", run.runId());
+            finish(run, FAILED, "INTERNAL", asked.size(), 0, input, output);
+            return;
+        }
+        if (run.lost()) {
+            throw new LeaseLostException();
+        }
         write.executeWithoutResult(status -> {
             if (users.lockById(run.userId()).isEmpty() || !runs.lockLive(run.userId(), run.noteId(), run.token())) {
                 throw new LeaseLostException();
             }
-            Map<String, ReminderCriteria.SensePair> now = new HashMap<>();
-            try {
-                reminders.computeSensePairs(run.userId(), run.noteId()).pairs().forEach(p -> now.put(p.key(), p));
-            } catch (ReminderCriteria.RegexTimeoutException timeout) {
-                log.warn("다른 뜻 판정을 저장하기 전 다시 계산한 정규식이 시간 상한을 넘었다. run={}", run.runId());
-                runs.close(run.userId(), run.noteId(), run.token(), FAILED, "INTERNAL", asked.size(), 0, input, output);
-                return;
-            }
+            Map<String, String> states = sources.states(run.userId(), involved);
+            String current = before.states().get(run.noteId().toString());
+            boolean currentSame = current != null && current.equals(states.get(run.noteId().toString()));
             int saved = 0;
             for (int i = 0; i < asked.size(); i++) {
                 Asked a = asked.get(i);
-                ReminderCriteria.SensePair pair = now.get(a.key());
-                if (pair == null || !pair.source().noteId().equals(a.sourceNoteId()) || !pair.sentenceSha256().equals(a.sentenceSha256())) {
+                ReminderCriteria.SensePair pair = before.pairs().get(a.key());
+                String source = before.states().get(a.sourceNoteId());
+                if (!currentSame || pair == null || !pair.source().noteId().equals(a.sourceNoteId()) || !pair.sentenceSha256().equals(a.sentenceSha256())
+                        || source == null || !source.equals(states.get(a.sourceNoteId()))) {
                     continue;   // 문장이 바뀌었거나 노트가 지워졌다
                 }
                 JsonNode d = list.get(i);
@@ -427,7 +451,11 @@ public class ReminderSenseService {
                         d.path("sense").asDouble(), d.path("explains").asDouble());
             }
             boolean stale = saved < asked.size();
-            runs.close(run.userId(), run.noteId(), run.token(), stale ? PARTIAL : COMPLETED, stale ? "STALE" : null, asked.size(), saved, input, output);
+            // 실행 행은 위에서 살아 있는 표시로 잠갔으므로 임대 시각을 다시 보지 않고 닫는다. 닫지 못하면 판정까지 되돌린다.
+            if (!runs.closeLocked(run.userId(), run.noteId(), run.token(), stale ? PARTIAL : COMPLETED, stale ? "STALE" : null, asked.size(), saved, input, output)) {
+                status.setRollbackOnly();
+                throw new LeaseLostException();
+            }
         });
     }
 }
