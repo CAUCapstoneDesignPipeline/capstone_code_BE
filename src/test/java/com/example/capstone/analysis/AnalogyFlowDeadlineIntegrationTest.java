@@ -63,6 +63,7 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     @MockitoBean AnalogyResultRepository analogyResults;
 
     @BeforeEach void reset() {
+        AnalogyFlowIntegrationTest.stubCardAvailability(analogyResults);
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
         jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
         jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
@@ -92,7 +93,10 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void flowStopsAtItsOwnDeadlineAndKeepsTheCardsVerifiedSoFar() throws Exception {
-        note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
+        UUID os=topic("운영체제");
+        for(String marker:List.of("독점","상한","선점","경쟁"))
+            note("B-"+marker,os,AnalogyFlowIntegrationTest.body("개요",marker));
+        drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
         // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
         for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
@@ -129,7 +133,7 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
             assertTrue(future.get(30,TimeUnit.SECONDS));
         }
         var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint duration from analysis_analogy_run where job_id=?",job);
-        assertEquals("completed",row.get("status"),"기다린 시간은 흐름의 5초에 들지 않는다: "+row);assertEquals(2,((Number)row.get("cards")).intValue());
+        assertEquals("completed",row.get("status"),"기다린 시간은 흐름의 5초에 들지 않는다: "+row);assertEquals(1,((Number)row.get("cards")).intValue());
         assertTrue(((Number)row.get("duration")).longValue()>6_000,"durationMs에는 임베딩 차례를 기다린 시간이 들어간다: "+row);
         assertEquals(1,server.analogy.peak.get("/embeddings"));
     }

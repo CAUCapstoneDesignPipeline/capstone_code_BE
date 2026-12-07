@@ -84,6 +84,16 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Autowired EntityManager entityManager;
     @MockitoBean AnalogyResultRepository analogyResults;
 
+    static void stubCardAvailability(AnalogyResultRepository analogyResults) {
+        when(analogyResults.available(any(),any(),anyList())).thenAnswer(call->{
+            List<AnalogyResultRepository.Pair> pairs=call.getArgument(2);
+            var available=new java.util.HashMap<AnalogyResultRepository.Pair,AnalogyResultRepository.Slot>();
+            for(var pair:pairs) available.put(pair,AnalogyResultRepository.Slot.ADD);
+            return available;
+        });
+        when(analogyResults.selectForPublish(any(),anyList())).thenAnswer(call->call.getArgument(1));
+    }
+
     @BeforeEach void reset() {
         server.mode="normal";server.readiness="ready";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
         jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
@@ -96,6 +106,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             on conflict(note_id) do update set note_version=excluded.note_version,body_sha256=excluded.body_sha256,status='ready',attempts=0
             """);
         flag(true,"all");
+        stubCardAvailability(analogyResults);
     }
 
     @Test void disabledAccountMakesNoAnalogyCallsAndWritesNothingNew() throws Exception {
@@ -126,11 +137,11 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         long revision=jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId);
         UUID job=submit(a);run(job);
         assertEquals(revision,jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId),"카드는 그래프 revision을 올리지 않는다");
-        // 대응 작성(mappings·verifications)은 순위 앞의 후보 둘이 한 묶음으로 동시에 돌아 둘 사이의 요청 순서는 정해지지 않는다.
+        // 같은 상대 노트에서 두 문단을 골라도 대응 작성과 검사는 대표 후보 하나에만 보낸다.
         var sent=server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList();
         assertEquals(List.of("/analogy/hypotheses","/embeddings","/analogy/rankings"),sent.subList(0,3));
-        assertEquals(List.of("/analogy/mappings","/analogy/mappings","/verifications/analogies","/verifications/analogies"),sent.subList(3,sent.size()).stream().sorted().toList());
-        List<AnalogyCard> cards=published(job);assertEquals(2,cards.size());
+        assertEquals(List.of("/analogy/mappings","/verifications/analogies"),sent.subList(3,sent.size()));
+        List<AnalogyCard> cards=published(job);assertEquals(1,cards.size());
         String aBody=body(a),bBody=body(b);
         for(AnalogyCard card:cards) {
             assertEquals(a,card.a().noteId());assertEquals(b,card.b().noteId());assertTrue(card.similarity()>0);
@@ -144,7 +155,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             }
         }
         var run=run(job,"status","reason","queries","candidates","attempts","cards");
-        assertEquals(List.of("completed","null","2","2","2","2"),run);
+        assertEquals(List.of("completed","null","2","2","1","1"),run);
         assertNotNull(jdbc.queryForObject("select input_tokens from analysis_analogy_run where job_id=?",Long.class,job));
         var operations=new HashSet<>(jdbc.queryForList("select operation from analysis_stage where job_id=? and stage_key like 'analogy:%'",String.class,job));
         assertEquals(Set.of("ANALOGY_HYPOTHESES","EMBEDDINGS","ANALOGY_RANKINGS","ANALOGY_MAPPINGS","ANALOGY_VERIFICATIONS"),operations);
@@ -189,7 +200,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void stopsAtThreePassedCards() throws Exception {
-        UUID a=pair("독점","상한","선점","경쟁");
+        UUID a=distinctCounterparts("독점","상한","선점","경쟁");
         UUID job=submit(a);run(job);
         assertEquals(3,published(job).size());assertEquals(3,count("/analogy/mappings"));
         assertEquals(List.of("completed","3","3"),run(job,"status","attempts","cards"));
@@ -203,7 +214,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("completed","6","0"),run(job,"status","attempts","cards"));
     }
     @Test void skipsWhenTheNoteAlreadyHasThreeOpenCardsAndFillsOnlyTheFreeSlots() throws Exception {
-        UUID a=pair("독점","상한");
+        UUID a=distinctCounterparts("독점","상한");
         when(analogyResults.openCardCount(userId,a)).thenReturn(3);
         UUID job=submit(a);run(job);
         assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains));
@@ -253,7 +264,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertTrue(output.getOut().contains("java.lang.IllegalStateException job="+job),"카드 저장 실패의 종류와 작업 id를 남긴다");
         assertFalse(output.getOut().contains("card storage down"));
         // 저장소의 SQL이 실패해 Hibernate가 트랜잭션을 rollback-only로 표시해도 기존 결과는 게시된다.
-        org.mockito.Mockito.reset(analogyResults);
+        org.mockito.Mockito.reset(analogyResults);stubCardAvailability(analogyResults);
         doAnswer(invocation->{ entityManager.createNativeQuery("insert into analysis_analogy_run(job_id) values(null)").executeUpdate();return null; }).when(analogyResults).publish(any(),any());
         job=submit(a);run(job);
         assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,job));
@@ -272,7 +283,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID waiting=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(Map.of("title","W","body","기다리는 노트")),otherBearer).andExpect(status().isCreated())).path("id").asString());
         UUID other=UUID.fromString(json(call("POST","/api/notes/"+waiting+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
         assertTrue(analogyWorker.runOne());
-        assertEquals(List.of("completed","null","2"),run(job,"status","reason","cards"));
+        assertEquals(List.of("completed","null","1"),run(job,"status","reason","cards"));
         assertEquals("pending",jdbc.queryForObject("select status from analysis_job where id=?",String.class,other),"기다리던 작업은 그대로 기다린다");
         run(other);
     }
@@ -284,7 +295,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/rankings")) jdbc.update("update note set analysis_rerequested=true where id=?",waiting); };
         UUID job=submit(a);run(job);
         assertEquals(2,count("/analogy/rankings"),"503 뒤 양보하지 않고 다시 보낸다");
-        assertEquals(List.of("completed","null","2"),run(job,"status","reason","cards"));
+        assertEquals(List.of("completed","null","1"),run(job,"status","reason","cards"));
         assertEquals(2,jdbc.queryForObject("select attempts from analysis_stage where job_id=? and operation='ANALOGY_RANKINGS'",Integer.class,job));
     }
 
@@ -338,7 +349,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             try { newer[0]=submit(a); } catch(Exception e) { throw new IllegalStateException(e); }
         };
         UUID job=submit(a);assertTrue(worker.runOne());assertTrue(analogyWorker.runOne());
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));assertEquals(2,published(job).size());
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));assertEquals(1,published(job).size());
         assertEquals("pending",jdbc.queryForObject("select status from analysis_job where id=?",String.class,newer[0]));
         // 새 작업이 실패해도 그렇다. 접수만 된 작업은 실패로 끝내 두고, 보관한 대응 결과를 지워 대응 작성을 다시 부르게 한다.
         var accepted=work.claim();assertEquals(newer[0],accepted.id());work.fail(accepted,"UNAVAILABLE");
@@ -352,7 +363,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         };
         UUID later=submit(a);assertTrue(worker.runOne());assertTrue(analogyWorker.runOne());
         assertEquals("failed",jdbc.queryForObject("select status from analysis_job where id=?",String.class,failed[0]));
-        assertEquals(List.of("completed","2"),run(later,"status","cards"));assertEquals(2,published(later).size());
+        assertEquals(List.of("completed","1"),run(later,"status","cards"));assertEquals(1,published(later).size());
         assertEquals(0,jdbc.queryForObject("select count(*) from analysis_analogy_run where job_id=?",Integer.class,failed[0]),"실패한 작업에는 추천 실행이 없다");
     }
     @Test void onlyTheNewestQueuedRunOfANoteIsKept() throws Exception {
@@ -385,12 +396,12 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         verify(analogyResults,never()).publish(any(),any());
         server.analogy.blockPath=null;
         assertTrue(analogyWorker.runOne(),"다음 선점이 끊긴 실행을 대기로 되돌려 이어 돈다");
-        assertEquals(List.of("completed","1","2"),run(job,"status","requeues","cards"));
-        assertEquals(2,published(job).size());
+        assertEquals(List.of("completed","1","1"),run(job,"status","requeues","cards"));
+        assertEquals(1,published(job).size());
         // 끝난 단계(가상 대응, 그 글의 임베딩, 고르기)는 보관한 결과를 써 AI를 다시 부르지 않는다. 응답을 남기지 못한 대응 작성만 다시 부른다.
         assertEquals(1,count("/analogy/hypotheses"));assertEquals(1,count("/analogy/rankings"));assertEquals(1,embeddings());
-        assertEquals(4,count("/analogy/mappings"));assertEquals(2,count("/verifications/analogies"));
-        assertEquals(List.of(2,2),jdbc.queryForList("select attempts from analysis_stage where job_id=? and operation='ANALOGY_MAPPINGS' order by stage_key",Integer.class,job),
+        assertEquals(2,count("/analogy/mappings"));assertEquals(1,count("/verifications/analogies"));
+        assertEquals(List.of(2),jdbc.queryForList("select attempts from analysis_stage where job_id=? and operation='ANALOGY_MAPPINGS' order by stage_key",Integer.class,job),
                 "단계 기록은 같은 작업·같은 키에 시도를 하나 더 올린다");
     }
     @Test void aRunRequeuedBeyondTheLimitFailsWithInternal() throws Exception {
@@ -492,7 +503,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             server.analogy.release.countDown();
             assertTrue(future.get(30,TimeUnit.SECONDS));
         } finally { server.analogy.release.countDown(); }
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
         assertEquals("ready",jdbc.queryForObject("select status from note_paragraph_index where note_id=?",String.class,a));
     }
     @Test void whileTheAiIsNotReadyTheQueueIsKeptAndRunsWhenItIsBack() throws Exception {
@@ -503,7 +514,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals("queued",run(job,"status").getFirst());
         server.readiness="ready";
         assertTrue(analogyWorker.runOne());
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
     }
     @Test void whileTheAiIsOffQueuedAndLapsedRunsAreClosedButALiveOneIsLeft() throws Exception {
         UUID a=pair("독점");
@@ -537,7 +548,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("queued","0","null"),run(job,"status","requeues","lease_token"));
         verify(analogyResults,never()).publish(any(),any());
         assertTrue(analogyWorker.runOne(),"다음 프로세스는 표시가 끊기기를 기다리지 않고 바로 이어 돈다");
-        assertEquals(List.of("completed","0","2"),run(job,"status","requeues","cards"));
+        assertEquals(List.of("completed","0","1"),run(job,"status","requeues","cards"));
     }
     @Test void anEmbeddingRetransmissionWaitsWhileAGeneralAnalysisRuns() throws Exception {
         UUID a=pair("독점","상한");
@@ -563,7 +574,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             assertTrue(future.get(30,TimeUnit.SECONDS));
         }
         assertTrue(resent.get()-released>0,"재전송은 일반 분석이 끝난 뒤에 나간다");
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
         assertEquals(2,jdbc.queryForObject("select attempts from analysis_stage where job_id=? and operation='EMBEDDINGS'",Integer.class,job));
     }
 
@@ -586,8 +597,8 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             server.analogy.release.countDown();
             assertTrue(future.get(30,TimeUnit.SECONDS));
         } finally { server.analogy.release.countDown(); }
-        assertEquals(List.of("completed","2"),run(job,"status","cards"),"도는 중에 꺼지면 끝까지 돌려 카드를 저장한다");
-        assertEquals(2,published(job).size());
+        assertEquals(List.of("completed","1"),run(job,"status","cards"),"도는 중에 꺼지면 끝까지 돌려 카드를 저장한다");
+        assertEquals(1,published(job).size());
     }
     @Test void deletingTheRequestedNoteClosesItsQueuedAndRunningRunsWithoutCards() throws Exception {
         UUID a=pair("독점","상한");
@@ -635,7 +646,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals("completed",run(mine,"status").getFirst());assertEquals("completed",run(theirs,"status").getFirst());
         for(UUID job:List.of(mine,theirs)) {
             UUID owner=jdbc.queryForObject("select user_id from analysis_job where id=?",UUID.class,job);
-            List<AnalogyCard> cards=published(job);assertEquals(2,cards.size());
+            List<AnalogyCard> cards=published(job);assertEquals(1,cards.size());
             for(AnalogyCard card:cards) for(UUID note:List.of(card.a().noteId(),card.b().noteId()))
                 assertEquals(owner,jdbc.queryForObject("select user_id from note where id=?",UUID.class,note));
             for(JsonNode request:server.requests) {
@@ -657,13 +668,13 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID a=note("A",network,body("개요","독점","상한")),b=note("B",os,body("개요","독점","상한"));
         drainIdle();
         UUID first=submit(a);run(first);
-        List<AnalogyCard> before=published(first);assertEquals(2,before.size());
+        List<AnalogyCard> before=published(first);assertEquals(1,before.size());
         server.paths.clear();server.requests.clear();clearInvocations(analogyResults);
         UUID second=submit(a);run(second);
         assertTrue(server.paths.stream().noneMatch(ANALOGY_PATHS::contains),server.paths.toString());
         assertEquals(0,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:%'",Integer.class,second));
         assertEquals(before,published(second));
-        assertEquals(List.of("completed","0","2"),run(second,"status","attempts","cards"),"보관한 결과를 다시 쓴 것은 시도로 세지 않는다");
+        assertEquals(List.of("completed","0","1"),run(second,"status","attempts","cards"),"보관한 결과를 다시 쓴 것은 시도로 세지 않는다");
         // A의 한 문단만 고친다. A만 다시 나누고, 글이 그대로인 문단과 B는 임베딩을 다시 만들지 않는다.
         var bParagraphs=jdbc.queryForList("select id::text from note_paragraph where note_id=? order by ordinal",String.class,b);
         String unchanged=jdbc.queryForObject("select body from note_paragraph where note_id=? and ordinal=0",String.class,a);
@@ -761,7 +772,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             catch(Exception e) { throw new IllegalStateException(e); }
         };
         UUID job=submit(a);run(job);
-        assertEquals(2,count("/verifications/analogies"),"흐름은 그대로 끝까지 돈다");
+        assertEquals(1,count("/verifications/analogies"),"흐름은 그대로 끝까지 돈다");
         verify(analogyResults,never()).publish(any(),any());
         assertEquals(List.of("completed","0"),run(job,"status","cards"));
     }
@@ -772,11 +783,11 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID job=submit(a);run(job);
         var sent=server.paths.stream().filter(p->ANALOGY_PATHS.contains(p) || p.equals("/embeddings")).toList();
         assertEquals(List.of("/analogy/hypotheses","/analogy/rankings"),sent.subList(0,2),"가상 대응 글이 없으니 임베딩 없이 기준 순위로 고르기를 부른다");
-        assertEquals(List.of("/analogy/mappings","/analogy/mappings","/verifications/analogies","/verifications/analogies"),sent.subList(2,sent.size()).stream().sorted().toList());
+        assertEquals(List.of("/analogy/mappings","/verifications/analogies"),sent.subList(2,sent.size()));
         assertEquals(2,server.requests.stream().filter(r->r.has("queries")).mapToInt(r->r.path("queries").size()).sum());
-        assertEquals(2,published(job).size());
+        assertEquals(1,published(job).size());
         for(AnalogyCard card:published(job)) assertTrue(card.similarity()>0.9,"검색 유사도는 두 문단 임베딩의 코사인이다: "+card.similarity());
-        assertEquals(List.of("completed","2","2"),run(job,"status","queries","cards"));
+        assertEquals(List.of("completed","2","1"),run(job,"status","queries","cards"));
     }
 
     @Test void tooManyCandidateParagraphsStopTheFlowWithInputLimitBeforeAnyLlmCall() throws Exception {
@@ -925,7 +936,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         } finally { server.analogy.release.countDown(); }
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
         assertEquals(2,embeddings());assertEquals(1,server.analogy.peak.get("/embeddings"));
-        assertEquals(List.of("completed","2","2"),run(job,"status","queries","cards"));
+        assertEquals(List.of("completed","2","1"),run(job,"status","queries","cards"));
     }
 
     @Test void flowEndingConditionsStillIndexTheNoteButNeverCallTheHypothesisModel() throws Exception {
@@ -968,7 +979,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void mappingsRunInTwoConcurrentBatchesAndKeepTheCardsAndOrderOfOneAtATime() throws Exception {
-        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        UUID a=distinctCounterparts("독점","상한","선점","경쟁","기록","복구");
         reverseCompletionOrder();
         // 순위 0은 대응이 없고(none) 순위 2는 검사에서 떨어진다. 하나씩 돌리면 순위 4에서 카드 셋이 차서 5는 부르지 않는다.
         server.analogy.mappingFor=request->rank(request)==0?"none":"card";
@@ -984,7 +995,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void secondBatchOfMappingsIsNotSentWhenTheFirstBatchFillsTheFreeSlots() throws Exception {
-        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        UUID a=distinctCounterparts("독점","상한","선점","경쟁","기록","복구");
         reverseCompletionOrder();
         UUID job=submit(a);run(job);
         assertEquals(List.of("독점 절","상한 절","선점 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList());
@@ -993,7 +1004,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void resultsOfCandidatesAfterTheFilledSlotsAreDiscardedEvenIfTheyFinishFirst() throws Exception {
-        UUID a=pair("독점","상한","선점","경쟁","기록","복구");
+        UUID a=distinctCounterparts("독점","상한","선점","경쟁","기록","복구");
         when(analogyResults.openCardCount(userId,a)).thenReturn(2);       // 빈자리 하나
         reverseCompletionOrder();
         UUID job=submit(a);run(job);
@@ -1002,7 +1013,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void aFailedCandidateKeepsTheCardsAheadOfItAndDropsTheOnesBehind() throws Exception {
-        UUID a=pair("독점","상한","선점");
+        UUID a=distinctCounterparts("독점","상한","선점");
         // 순위 1의 대응 작성이 계약 위반 응답이다. 순위 0은 통과하고 순위 2도 통과하지만 순위 1 뒤라 넣지 않는다.
         server.analogy.failureFor=(path,request)->path.equals("/analogy/mappings") && rank(request)==1?"422":null;
         UUID job=submit(a);run(job);
@@ -1012,7 +1023,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void whenSeveralCandidatesFailANewerAnalysisWinsOverAnOrdinaryFailure() throws Exception {
-        UUID a=pair("독점","상한","선점");
+        UUID a=distinctCounterparts("독점","상한","선점");
         // 순위 1은 계약 위반 응답이고, 순위 2는 순위 0의 검사 요청이 닿은 뒤에 응답이 오면서 그 노트의 더 새 작업이 성공해 검사 앞에서 멈춘다.
         var firstVerifying=new CountDownLatch(1);
         server.analogy.failureFor=(path,request)->{
@@ -1031,29 +1042,40 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test void aCandidateThatCannotBePreparedStopsTheBatchThereAndKeepsTheCardsAheadOfIt() throws Exception {
-        UUID a=pair("독점","상한","선점");
+        UUID a=distinctCounterparts("독점","상한","선점");
         // 순위 2(선점)의 후보 문단 구간이 본문 밖을 가리키게 해 그 후보를 준비하다가 예외가 나게 한다(DB 읽기 실패를 흉내 내는 가장 가까운 방법이다).
-        UUID b=jdbc.queryForObject("select id from note where user_id=? and title='B'",UUID.class,userId);
-        assertEquals(1,jdbc.update("update note_paragraph set end_offset=end_offset+100000 where note_id=? and ordinal=2",b));
+        UUID b=jdbc.queryForObject("select id from note where user_id=? and title='B-선점'",UUID.class,userId);
+        assertEquals(1,jdbc.update("update note_paragraph set end_offset=end_offset+100000 where note_id=?",b));
         UUID job=submit(a);run(job);
         assertEquals(List.of("독점 절","상한 절"),published(job).stream().map(AnalogyFlowIntegrationTest::section).toList(),"준비에 실패한 후보 앞 순위의 카드는 남는다");
         assertEquals(List.of("partial","INTERNAL","2"),run(job,"status","reason","cards"));
         assertEquals(2,count("/analogy/mappings"));
     }
 
-    @Test void candidatesWithTheSameMemoKeyAreNotRunTogetherAndTheLaterOneReusesTheEarlierResult() throws Exception {
+    @Test void candidatesForTheSameCounterpartDoNotUseAnotherAttemptAfterTheFirstPasses() throws Exception {
         // 두 질의 문단과 두 후보 문단의 글이 모두 같아 두 후보의 보관 키가 같다. 고르기는 서로 다른 후보를 1위로 준다.
         UUID a=pair("독점","독점");
         server.analogy.rotateRankings=true;
         UUID job=submit(a);run(job);
-        assertEquals(2,published(job).size());
-        assertEquals(1,count("/analogy/mappings"),"같은 키는 한 묶음에서 함께 부르지 않고 앞의 결과를 보관한 뒤 다음 묶음에서 쓴다");
+        assertEquals(1,published(job).size());
+        assertEquals(1,count("/analogy/mappings"),"같은 상대 노트에서 먼저 통과한 카드가 있으면 다시 쓰지 않는다");
         assertEquals(1,count("/verifications/analogies"));
-        assertEquals(List.of("completed","1","2"),run(job,"status","attempts","cards"));
+        assertEquals(List.of("completed","1","1"),run(job,"status","attempts","cards"));
+    }
+
+    @Test void theNextParagraphPairIsTriedWhenTheFirstMappingIsDeclined() throws Exception {
+        UUID a=pair("독점","상한","선점");
+        var attempted=new java.util.concurrent.atomic.AtomicInteger();
+        server.analogy.mappingFor=request->attempted.incrementAndGet()==1?"none":"card";
+        UUID job=submit(a);run(job);
+        assertEquals(2,count("/analogy/mappings"));
+        assertEquals(1,count("/verifications/analogies"));
+        assertEquals(1,published(job).size());
+        assertEquals(List.of("completed","2","1"),run(job,"status","attempts","cards"));
     }
 
     @Test void aCandidateWithAMappedMemoOnlyVerifiesAndDoesNotUseAnAttempt() throws Exception {
-        UUID a=pair("독점","상한","선점");
+        UUID a=distinctCounterparts("독점","상한","선점");
         // 첫 분석: 순위 1의 검사가 계약 위반 응답이라 그 후보는 대응 작성만 보관된다(mapped). 순위 0·2는 통과해 보관된다.
         server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && rank(request)==1?"422":null;
         UUID first=submit(a);run(first);
@@ -1109,6 +1131,12 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     /** 두 주제에 같은 표지 단어의 절을 가진 노트 A·B를 만들고 색인을 채운 뒤 A를 준다. */
     private UUID pair(String... markers) throws Exception {
         UUID a=note("A",topic("네트워크"),body("개요",markers));note("B",topic("운영체제"),body("개요",markers));
+        drainIdle();server.paths.clear();server.requests.clear();
+        return a;
+    }
+    private UUID distinctCounterparts(String... markers) throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요",markers)),os=topic("운영체제");
+        for(String marker:markers) note("B-"+marker,os,body("개요",marker));
         drainIdle();server.paths.clear();server.requests.clear();
         return a;
     }

@@ -24,7 +24,7 @@ final class AnalogySql {
      * 근거가 살아 있는지(intact)도 그 결과 기준이다.
      */
     static final String MEMBERS="a_members as(select distinct on(r.claim_id) r.id,r.user_id,r.claim_id,r.recommendation_revision,r.revision,r.conclusion,r.created_at,"
-            +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.a_text_sha256,g.b_text_sha256,g.difference,"+INTACT+" intact"
+            +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.a_text_sha256,g.b_text_sha256,g.difference,g.similarity,"+INTACT+" intact"
             +" from analysis_result r join analysis_analogy g on g.result_id=r.id and g.user_id=r.user_id"
             +" where r.user_id=:user and r.kind='analogy' and r.derivation_status='conclusion' and r.soundness='sound' and r.review_status<>'rejected'"
             +" order by r.claim_id,r.created_at desc,r.id desc)";
@@ -65,4 +65,20 @@ final class AnalogySql {
         """;
     /** 답할 수 있는 카드: 최종 답이 없고(답하지 않았거나 이해가 안 됨만 남김) 근거가 살아 있다. a는 a_answered다. */
     static final String OPEN="(a.action is null or a.action='confused') and r.intact";
+
+    /** 먼저 방향 없는 노트 쌍의 대표를 고르고, 그 대표들의 저장 방향(B)을 기준으로 상대 노트의 상한을 적용한다. */
+    static final String OPEN_GROUPS=MEMBERS+","+ANSWERED+"""
+        ,a_pairs as (
+          select r.*,a.action,row_number() over (
+            partition by least(r.a_note_id,r.b_note_id),greatest(r.a_note_id,r.b_note_id)
+            order by r.similarity desc,r.claim_id) pair_rank
+          from a_members r left join a_answered a on a.claim_id=r.claim_id
+          where """+OPEN+"""
+        ),a_open as (
+          select * from (
+            select p.*,row_number() over (partition by p.b_note_id order by p.similarity desc,p.claim_id) counterpart_rank
+            from a_pairs p where p.pair_rank=1
+          ) ranked where counterpart_rank<=:counterpartLimit
+        )
+        """;
 }
