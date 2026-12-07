@@ -81,5 +81,12 @@ class HandwritingOffIntegrationTest extends ApiIntegrationSupport {
         jdbc.update("update conversion_job set status='cancelled' where id=?", job);
         var plain = json(call("POST", "/api/conversions", "{\"fileId\":\"" + file + "\",\"idempotencyKey\":\"plain\"}").andExpect(status().isAccepted()));
         assertEquals(List.of("id", "fileId", "status", "conversionRevision", "resultRevision", "errorCode"), List.copyOf(plain.propertyNames()));
+        // 켜 둔 글자 층 worker가 이 작업을 끝낼 때까지 기다린다. 시험이 끝난 뒤 worker가 원본을 읽으며 저장소 폴더를 다시 만들지 않게 한다.
+        String status = "queued";
+        for (int i = 0; i < 100 && List.of("queued", "running").contains(status); i++) {
+            Thread.sleep(100);
+            status = jdbc.queryForObject("select status from conversion_job where idempotency_key='plain' and user_id=?", String.class, userId);
+        }
+        assertFalse(List.of("queued", "running").contains(status), status);
     }
 }

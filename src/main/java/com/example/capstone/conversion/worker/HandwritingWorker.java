@@ -115,22 +115,28 @@ public class HandwritingWorker {
             work=Files.createDirectory(storage.workRoot().resolve(name),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             try(var verified=storage.open(attempt.objectKey(),attempt.contentSha256(),attempt.byteSize())) { /* 크기와 해시를 확인했다 */ }
             Path source=storage.path(attempt.objectKey());
-            Page[] pages=pages(attempt,lease,source,work,lost);
+            Trace trace=new Trace();
+            Page[] pages=pages(attempt,lease,source,work,lost,trace);
             if(pages==null || lost.get() || closing.get())return;
             var assembled=HandwritingPages.assemble(mapper,pages,attempt.pageCount());
             Long in=null,out=null;var revisions=mapper.createArrayNode();
             boolean known=attempt.number()==1;long input=0,output=0;
             for(int n=1;n<=attempt.pageCount();n++) {
-                Page p=pages[n];if(p==null || !p.answered())continue;
+                Page p=pages[n];if(p==null)continue;
+                // 버린 쪽(모델 회사 불일치 등)도 AI가 토큰 수를 돌려줬으면 비용이 든 것이라 더한다.
+                if(p.usageKnown()) { input+=p.inputTokens();output+=p.outputTokens(); }
+                if(!p.answered())continue;
                 revisions.addObject().put("page",n).put("engineRevision",p.engineRevision());
-                if(!p.usageKnown())known=false;else { input+=p.inputTokens();output+=p.outputTokens(); }
+                if(!p.usageKnown())known=false;
             }
             if(known) { in=input;out=output; }
             service.finish(attempt,lease,assembled.draft(),assembled.failure(),in,out,revisions.isEmpty()?null:revisions);
+            report(id,pages,attempt.pageCount(),trace,assembled.failure());
         } catch(ConversionService.Lost lostLease) { /* 다른 소유자의 상태를 덮어쓰지 않는다. */ }
         catch(Exception failure) {
             if(failure instanceof InterruptedException)Thread.currentThread().interrupt();
             if(attempt!=null && !closing.get() && !lost.get()) {
+                log.warn("필기 변환 작업이 예외로 끝났다. job={} reason={}",id,failure.getClass().getSimpleName());
                 try { service.finish(attempt,lease,null,"CONVERSION_FAILED",null,null,null); } catch(RuntimeException ignored) { /* 임대가 끝나면 다음 시도나 마감이 정리한다 */ }
             }
         } finally {
@@ -141,7 +147,7 @@ public class HandwritingWorker {
     }
 
     /** 쪽들을 차례로 그리고 보낸다. 취소되었거나(임대를 잃음) 서버가 멈추는 중이면 null이다. 칸 0은 쓰지 않는다. */
-    private Page[] pages(Attempt attempt,UUID lease,Path source,Path work,AtomicBoolean lost) throws InterruptedException {
+    private Page[] pages(Attempt attempt,UUID lease,Path source,Path work,AtomicBoolean lost,Trace trace) throws InterruptedException {
         int count=attempt.pageCount();Page[] pages=new Page[count+1];
         Map<Integer,Future<Page>> inflight=new LinkedHashMap<>();
         AtomicReference<String> stopAll=new AtomicReference<>();
@@ -173,7 +179,7 @@ public class HandwritingWorker {
                 try { image=renderer.render(source,attempt.mediaType(),n,work,remaining(deadline)); }
                 catch(PageRenderer.Failed failed) { done(pages,Page.failed(n,"CONVERSION_FAILED"),attempt,lease,finished);continue; }
                 int page=n;
-                inflight.put(n,calls.submit(()->call(attempt,lease,page,image,stopAll,deadline)));
+                inflight.put(n,calls.submit(()->call(attempt,lease,page,image,stopAll,deadline,trace)));
             }
             // 남은 호출을 마감 30초 전까지 기다린다. 그때까지 끝나지 않은 쪽은 끊고 TIMEOUT이다.
             while(!inflight.isEmpty()) {
@@ -211,7 +217,7 @@ public class HandwritingWorker {
      * 쪽 하나의 AI 호출. 다시 보낼 수 있는 오류(429, 500, 502 MODEL_PROVIDER_ERROR, 503, 504)면 같은 호출 id·같은 본문으로 한 번 더 보낸다(쪽마다 두 번까지).
      * 보내기 직전마다 작업의 호출 수와 서버의 지출을 올린다. 404·405(옛 AI)·401·403과 예산 소진은 남은 쪽도 보내지 않게 stopAll을 세운다.
      */
-    private Page call(Attempt attempt,UUID lease,int page,PageRenderer.Image image,AtomicReference<String> stopAll,AtomicReference<Instant> deadline) {
+    private Page call(Attempt attempt,UUID lease,int page,PageRenderer.Image image,AtomicReference<String> stopAll,AtomicReference<Instant> deadline,Trace trace) {
         UUID pageCallId=UUID.randomUUID();byte[] body;
         try { body=ai.body(attempt.trace(),attempt.aiAttempt(),pageCallId,page,image.mediaType(),image.bytes()); }
         catch(AiCallException invalid) { return Page.failed(page,"CONVERSION_FAILED"); }
@@ -224,7 +230,7 @@ public class HandwritingWorker {
             // 분석 AI의 운영 차단(release 승인, 중지 파일)에 걸리면 이 쪽과 남은 쪽을 보내지 않는다.
             if(!ai.permitted()) { stopAll.compareAndSet(null,"UNAVAILABLE");return Page.failed(page,"UNAVAILABLE"); }
             switch(service.reserveCall(attempt.job(),lease)) {
-                case SEND -> { }
+                case SEND -> trace.calls().incrementAndGet();
                 default -> { stopAll.compareAndSet(null,"UNAVAILABLE");return Page.failed(page,"UNAVAILABLE"); }
             }
             ConversionAiClient.Reply reply;
@@ -232,7 +238,7 @@ public class HandwritingWorker {
             catch(ConversionAiClient.Timeout late) { return Page.failed(page,"TIMEOUT"); }
             catch(ConversionAiClient.Unreachable down) { return Page.failed(page,"UNAVAILABLE"); }
             catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return Page.failed(page,"TIMEOUT"); }
-            int status=reply.status();
+            int status=reply.status();trace.statuses().put(page,status);
             if(status==200)return accept(attempt,page,pageCallId,reply.json());
             boolean retry;
             switch(status) {
@@ -259,33 +265,61 @@ public class HandwritingWorker {
     /** 200 응답을 검사해 쪽 결과로 바꾼다. 어긋나면 그 쪽은 INVALID_OUTPUT이고 글을 쓰지 않는다. */
     private Page accept(Attempt attempt,int page,UUID pageCallId,JsonNode json) {
         if(json==null || !ai.validResponse(json))return Page.failed(page,"INVALID_OUTPUT");
+        // 스키마에 맞는 답이면 토큰 수를 믿을 수 있다. 아래에서 버리는 쪽도 토큰은 작업에 더한다(비용이 들었다).
+        var usage=json.path("usage");boolean known=usage.isObject();
+        long in=known?usage.path("inputTokens").asLong():0,out=known?usage.path("outputTokens").asLong():0;
+        Page rejected=new Page(page,"failed","INVALID_OUTPUT",null,List.of(),null,in,out,known);
         var context=json.path("context");
         if(!same(context.path("jobId"),attempt.trace()) || !same(context.path("attemptId"),attempt.aiAttempt()) || !same(context.path("pageCallId"),pageCallId)
-                || context.path("page").asInt()!=page || !"handwriting".equals(json.path("route").asString()))return Page.failed(page,"INVALID_OUTPUT");
+                || context.path("page").asInt()!=page || !"handwriting".equals(json.path("route").asString()))return rejected;
         String provider=json.path("meta").path("provider").asString();
         if(!provider.equals(config.externalProvider())) {
             // 사용자에게 알린 회사와 다른 곳으로 쪽이 나갔다는 뜻이다. 운영자가 알 수 있게 남긴다(작업·쪽 번호와 회사 식별자만).
             log.warn("필기 변환: AI 응답의 모델 회사가 설정과 다르다. 그 쪽의 글을 쓰지 않는다. job={} page={} configured={} actual={}",attempt.job(),page,safe(config.externalProvider()),safe(provider));
-            return Page.failed(page,"INVALID_OUTPUT");
+            return rejected;
         }
         String engine=json.path("engineRevision").asString("");
-        if(engine.isBlank())return Page.failed(page,"INVALID_OUTPUT");
+        if(engine.isBlank())return rejected;
         String markdown=json.path("markdown").asString("");
         // 저장할 수 없는 문자(짝 없는 서로게이트, U+0000)가 든 쪽은 그 쪽만 버린다. 작업 전체가 결과 검사에서 버려지지 않게 한다.
-        if(!storable(markdown))return Page.failed(page,"INVALID_OUTPUT");
+        if(!storable(markdown))return rejected;
         markdown=Normalizer.normalize(markdown,Normalizer.Form.NFC);
-        if(HandwritingPages.length(markdown)>HandwritingPages.MAX_MARKDOWN_CHARS)return Page.failed(page,"INVALID_OUTPUT");
+        if(HandwritingPages.length(markdown)>HandwritingPages.MAX_MARKDOWN_CHARS)return rejected;
         List<Unknown> unknown=new ArrayList<>();
         for(var item:json.path("unreadable")) {
             String reason=item.path("reason").asString(""),hint=item.path("hint").asString("");
-            if(!storable(reason) || !storable(hint))return Page.failed(page,"INVALID_OUTPUT");
+            if(!storable(reason) || !storable(hint))return rejected;
             // 계약 상한(쪽당 200개, 이유 40자, 자리 설명 200자)으로 자른다. AI가 이미 지키지만 결과 전체 크기를 BE가 직접 묶는다.
             if(unknown.size()<HandwritingPages.MAX_UNKNOWN_PER_PAGE)unknown.add(new Unknown(HandwritingPages.cut(reason,40),HandwritingPages.cut(hint,200)));
         }
-        var usage=json.path("usage");boolean known=usage.isObject();
-        long in=known?usage.path("inputTokens").asLong():0,out=known?usage.path("outputTokens").asLong():0;
         if(markdown.isBlank())return new Page(page,"unreadable","NO_TEXT",null,List.of(),engine,in,out,known);
         return new Page(page,"converted",null,markdown,unknown,engine,in,out,known);
+    }
+
+    /** 작업 하나의 시도에서 로그에 남길 것: 쪽마다 마지막 HTTP 상태와 보낸 호출 수. 쪽 내용은 담지 않는다. */
+    record Trace(Map<Integer,Integer> statuses,java.util.concurrent.atomic.AtomicInteger calls) {
+        Trace() { this(new ConcurrentHashMap<>(),new java.util.concurrent.atomic.AtomicInteger()); }
+    }
+
+    /**
+     * 작업이 끝날 때 남기는 로그. 실패한 쪽은 오류 코드와 HTTP 상태의 묶음마다 한 줄(쪽 번호는 앞의 10개까지와 개수)이라 같은 오류가 60쪽 되풀이돼도 줄이 늘지 않는다.
+     * 그 뒤 요약 한 줄(옮긴 쪽, 실패한 쪽, 호출 수). 내부 작업 id만 적고 AI로 보낸 추적 id, 쪽 내용, 사용자 정보는 적지 않는다.
+     */
+    void report(UUID job,Page[] pages,int count,Trace trace,String failure) {
+        Map<String,List<Integer>> failed=new java.util.TreeMap<>();int converted=0,unreadable=0,failures=0;
+        for(int n=1;n<=count;n++) {
+            Page p=n<pages.length?pages[n]:null;
+            String status=p==null?"failed":p.status();String code=p==null?"TIMEOUT":p.errorCode();
+            if("converted".equals(status))converted++;
+            else if("unreadable".equals(status))unreadable++;
+            else { failures++;Integer http=trace.statuses().get(n);failed.computeIfAbsent(code+" "+(http==null?"-":http),k->new ArrayList<>()).add(n); }
+        }
+        for(var entry:failed.entrySet()) {
+            String[] key=entry.getKey().split(" ");List<Integer> list=entry.getValue();
+            log.warn("필기 변환 쪽 실패: job={} code={} http={} count={} pages={}",job,key[0],key[1],list.size(),list.subList(0,Math.min(10,list.size())));
+        }
+        if(failure!=null || failures>0)log.warn("필기 변환 작업 끝: job={} result={} converted={} unreadable={} failed={} calls={}",job,failure==null?"succeeded":"failed:"+failure,converted,unreadable,failures,trace.calls().get());
+        else log.info("필기 변환 작업 끝: job={} result=succeeded converted={} unreadable={} failed=0 calls={}",job,converted,unreadable,trace.calls().get());
     }
 
     /** jsonb와 공개 응답에 담을 수 있는 글인가(짝 없는 서로게이트와 U+0000이 없다). */

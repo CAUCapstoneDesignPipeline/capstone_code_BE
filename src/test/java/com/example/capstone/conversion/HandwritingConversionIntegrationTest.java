@@ -261,6 +261,25 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of(), workFolders());
     }
 
+    @Test void 쪽_실패는_오류_코드마다_한_줄이고_작업이_끝나면_요약_한_줄이다() throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HandwritingWorker.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start(); logger.addAppender(appender);
+        try {
+            ai.handler = r -> r.page() == 5 ? error(504, "MODEL_TIMEOUT", 0) : error(503, "SERVICE_UNAVAILABLE", 0);
+            UUID job = startId(pdfFile(5), "logs");
+            assertTrue(worker.runOne());
+            var lines = appender.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+            var failures = lines.stream().filter(l -> l.startsWith("필기 변환 쪽 실패")).toList();
+            assertEquals(List.of("필기 변환 쪽 실패: job=" + job + " code=TIMEOUT http=504 count=1 pages=[5]",
+                    "필기 변환 쪽 실패: job=" + job + " code=UNAVAILABLE http=503 count=4 pages=[1, 2, 3, 4]"), failures);
+            assertEquals(List.of("필기 변환 작업 끝: job=" + job + " result=failed:UNAVAILABLE converted=0 unreadable=0 failed=5 calls=10"),
+                    lines.stream().filter(l -> l.startsWith("필기 변환 작업 끝")).toList());
+            String trace = jdbc.queryForObject("select trace_id::text from conversion_job where id=?", String.class, job);
+            assertTrue(lines.stream().noneMatch(l -> l.contains(trace) || l.contains(userId.toString())), "추적 id와 사용자 정보는 남기지 않는다");
+        } finally { logger.detachAppender(appender); }
+    }
+
     @Test void 모든_쪽이_빈_쪽이면_NO_TEXT다() throws Exception {
         ai.handler = r -> ok(r, "", true, "google");
         UUID job = startId(pdfFile(2), "blank");
@@ -300,6 +319,8 @@ class HandwritingConversionIntegrationTest extends ApiIntegrationSupport {
             assertEquals(List.of("1:failed:INVALID_OUTPUT", "2:converted:-"), statuses(result));
             assertFalse(result.path("markdown").asString().contains("다른 회사"));
             assertTrue(appender.list.stream().anyMatch(e -> e.getFormattedMessage().contains("actual=openai") && e.getFormattedMessage().contains("configured=google")));
+            // 버린 쪽도 AI가 돌려준 토큰은 작업에 더한다(1001 + 1002)
+            assertEquals("2003:400", jdbc.queryForObject("select input_tokens||':'||output_tokens from conversion_job where id=?", String.class, job));
         } finally { logger.detachAppender(appender); }
     }
 
