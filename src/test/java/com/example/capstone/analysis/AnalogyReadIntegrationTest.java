@@ -330,6 +330,138 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         call("GET","/api/recommendation-jobs/"+targetJob,null,otherBearer).andExpect(status().isNotFound());
     }
 
+    // ---- 노트 쌍 대표의 되살아남 · 빈자리 · 게시 선별 (실제 SQL) ----
+
+    @Test void 같은_노트_쌍의_카드_둘_중_높은_쪽만_보이고_최종_답을_받아야_낮은_쪽이_나온다() throws Exception {
+        resurface("understood",true);
+        resurface("known",true);
+        resurface("confused",false);
+    }
+
+    private void resurface(String action,boolean surfaces) throws Exception {
+        N x=newNote("쌍 X "+action,null,E_BODY),y=newNote("쌍 Y "+action,null,S_BODY);
+        String highIdea="높은 카드 "+action,lowIdea="낮은 카드 "+action;
+        String jobId=analyze(x.id(),List.of(scoredCard(x,y,"high",highIdea,0.9),scoredCard(x,y,"low",lowIdea,0.5)),null);
+        UUID high=storedAnalogyClaim(highIdea),low=storedAnalogyClaim(lowIdea);
+        Set<String> both=Set.of(high.toString(),low.toString());
+        assertEquals(Set.of(high.toString()),visibleOf(both,json(call("GET","/api/recommendations",null)).path("recommendations")),action);
+        assertEquals(Set.of(high.toString()),visibleOf(both,job(jobId).path("recommendations")),action);
+        assertEquals(1,count(x.id()));assertEquals(1,count(y.id()));
+
+        feedback(high,action);
+        Set<String> expected=surfaces?Set.of(low.toString()):Set.of(high.toString());
+        assertEquals(expected,visibleOf(both,json(call("GET","/api/recommendations",null)).path("recommendations")),action);
+        assertEquals(expected,visibleOf(both,job(jobId).path("recommendations")),action);
+        assertEquals(1,count(x.id()),action);assertEquals(1,count(y.id()),action);
+    }
+
+    @Test void available은_새_쌍은_ADD_같은_주장은_글이_바뀔_때만_REPLACE로_돌려준다() throws Exception {
+        N x=newNote("빈자리 X",null,E_BODY),y=newNote("빈자리 Y",null,S_BODY),z=newNote("빈자리 Z",null,S_BODY);
+        AnalogyCard stored=scoredCard(x,y,"r","대표 카드",0.8);
+        analyze(x.id(),List.of(stored),null);
+        // 카드가 없는 노트 쌍
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(z,"n"),0.8)));
+        // 이미 대표인 주장: 글이 그대로면 다시 쓰지 않고, 글이 바뀌면 같은 자리를 바꾼다
+        assertNull(slot(x,new AnalogyResultRepository.Pair(stored.a(),stored.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(changed(x,"r"),stored.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(stored.a(),changed(y,"r"),0.8)));
+    }
+
+    @Test void available은_대표보다_유사도가_낮은_다른_주장은_거르고_높으면_대표를_바꾼다() throws Exception {
+        N x=newNote("유사도 X",null,E_BODY),y=newNote("유사도 Y",null,S_BODY);
+        analyze(x.id(),List.of(scoredCard(x,y,"r","기존 대표",0.8)),null);
+        assertNull(slot(x,new AnalogyResultRepository.Pair(side(x,"q"),side(y,"q"),0.5)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(side(x,"q"),side(y,"q"),0.95)));
+    }
+
+    @Test void available은_유사도가_같으면_주장_id가_낮은_후보만_대표를_바꾼다() throws Exception {
+        N x=newNote("동률 X",null,E_BODY),y=newNote("동률 Y",null,S_BODY);
+        analyze(x.id(),List.of(scoredCard(x,y,"r","동률 대표",0.7)),null);
+        String representative=storedAnalogyClaim("동률 대표").toString();
+        AnalogyResultRepository.Pair lower=null,higher=null;
+        for(int i=0;i<64 && (lower==null || higher==null);i++) {
+            var pair=new AnalogyResultRepository.Pair(side(x,"t"+i),side(y,"t"+i),0.7);
+            if(pair.claim(userId).toString().compareTo(representative)<0) { if(lower==null) lower=pair; }
+            else if(higher==null) higher=pair;
+        }
+        assertNotNull(lower);assertNotNull(higher);
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,lower));
+        assertNull(slot(x,higher));
+    }
+
+    @Test void available은_최종_답이_있는_주장은_거르고_이해가_안_됨만_있으면_다시_쓴다() throws Exception {
+        N x=newNote("답 X",null,E_BODY),y=newNote("답 Y",null,S_BODY),u=newNote("답 U",null,S_BODY);
+        AnalogyCard finalCard=scoredCard(x,y,"f","최종 답 카드",0.8),confusedCard=scoredCard(x,u,"c","이해가 안 됨 카드",0.8);
+        analyze(x.id(),List.of(finalCard,confusedCard),null);
+        feedback(storedAnalogyClaim("최종 답 카드"),"understood");
+        feedback(storedAnalogyClaim("이해가 안 됨 카드"),"confused");
+        assertNull(slot(x,new AnalogyResultRepository.Pair(changed(x,"f"),finalCard.b(),0.8)));
+        assertNull(slot(x,new AnalogyResultRepository.Pair(finalCard.a(),finalCard.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(changed(x,"c"),confusedCard.b(),0.8)));
+        // 최종 답을 받은 쌍은 대표가 없어져 다른 문단 쌍이 빈자리로 들어간다
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"g"),side(y,"g"),0.1)));
+    }
+
+    @Test void 상대_노트가_세_장을_채웠으면_후보를_거르고_fullCounterparts에_넣되_자기_쌍이_있으면_뺀다() throws Exception {
+        N y=newNote("가득 Y",null,S_BODY),z=newNote("가득 Z",null,S_BODY),x=newNote("가득 X",null,E_BODY);
+        N[] others=new N[3];
+        for(int i=0;i<3;i++) {
+            others[i]=newNote("가득 P"+i,null,E_BODY);
+            analyze(others[i].id(),List.of(scoredCard(others[i],y,"k","가득 카드"+i,0.8-i*0.1)),null);
+        }
+        assertEquals(3,count(y.id()));
+        // 다른 노트 x에서는 y에 자리가 없다. 아직 찬 상대가 아닌 z는 ADD다.
+        assertNull(slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(y,"n"),0.99)));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(z,"n"),0.99)));
+        assertTrue(fullCounterparts(x.id()).contains(y.id()));
+        assertFalse(fullCounterparts(x.id()).contains(z.id()));
+        // 세 장 가운데 하나가 이 노트의 쌍이면 그 쌍을 바꿀 수 있어 가득 찬 상대가 아니다.
+        assertFalse(fullCounterparts(others[0].id()).contains(y.id()));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(others[0],new AnalogyResultRepository.Pair(side(others[0],"n"),side(y,"n"),0.99)));
+        assertNull(slot(others[0],new AnalogyResultRepository.Pair(side(others[0],"n"),side(y,"n"),0.1)));
+    }
+
+    @Test void selectForPublish는_교체는_모두_더하기는_빈자리만큼_앞에서부터_남긴다() throws Exception {
+        N n=newNote("게시 N",null,E_BODY),y1=newNote("게시 Y1",null,S_BODY),y2=newNote("게시 Y2",null,S_BODY),y3=newNote("게시 Y3",null,S_BODY),y4=newNote("게시 Y4",null,S_BODY);
+        analyze(n.id(),List.of(scoredCard(n,y1,"e1","기존 1",0.5),scoredCard(n,y2,"e2","기존 2",0.6)),null);
+        assertEquals(2,count(n.id()));
+        AnalogyCard add1=scoredCard(n,y3,"a3","추가 1",0.7),replace=scoredCard(n,y1,"r1","교체",0.9),add2=scoredCard(n,y4,"a4","추가 2",0.7);
+        List<AnalogyCard> candidates=List.of(add1,replace,add2);
+        var pairs=candidates.stream().map(c->new AnalogyResultRepository.Pair(c.a(),c.b(),c.similarity())).toList();
+        var slots=tx.execute(x->analogyResults.available(userId,n.id(),pairs));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slots.get(pairs.get(0)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slots.get(pairs.get(1)));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slots.get(pairs.get(2)));
+        assertEquals(List.of(add1,replace),selected(n.id(),candidates));
+
+        // 빈자리 계산 뒤에 그 카드의 주장이 최종 답을 받으면 게시에서 뺀다.
+        N m=newNote("게시 M",null,E_BODY),w=newNote("게시 W",null,S_BODY);
+        AnalogyCard first=scoredCard(m,w,"q","답받을 카드",0.8);
+        analyze(m.id(),List.of(first),null);
+        AnalogyCard rewritten=new AnalogyCard(changed(m,"q"),first.b(),first.idea(),first.difference(),first.similarity(),first.items());
+        assertEquals(List.of(rewritten),selected(m.id(),List.of(rewritten)));
+        feedback(storedAnalogyClaim("답받을 카드"),"known");
+        assertEquals(List.of(),selected(m.id(),List.of(rewritten)));
+    }
+
+    private AnalogyResultRepository.Slot slot(N note,AnalogyResultRepository.Pair pair) {
+        return tx.execute(x->analogyResults.available(userId,note.id(),List.of(pair))).get(pair);
+    }
+    private Set<UUID> fullCounterparts(UUID note) { return tx.execute(x->analogyResults.fullCounterparts(userId,note)); }
+    private AnalogyCard.Side changed(N n,String key) {
+        return new AnalogyCard.Side(n.id(),0,List.of(n.title()),n.title()+"|"+key+"|0",AiResponseValidator.hash(n.body()+key+"바뀜"));
+    }
+    private List<AnalogyCard> selected(UUID note,List<AnalogyCard> cards) throws Exception {
+        ready();
+        String job=json(call("POST","/api/notes/"+note+"/recommendation-jobs",null).andExpect(status().isAccepted())).path("id").asString();
+        Work claimed=work.claim();assertEquals(UUID.fromString(job),claimed.id());
+        try { return tx.execute(x->analogyResults.selectForPublish(claimed,cards)); }
+        finally { work.complete(claimed,new PipelineOutput(List.of(),List.of(),List.of())); }
+    }
+    private static Set<String> visibleOf(Set<String> claims,JsonNode cards) {
+        return analogyIds(cards).stream().filter(claims::contains).collect(Collectors.toSet());
+    }
+
     private static Set<String> analogyIds(JsonNode cards) {
         return cards.valueStream().filter(card->card.path("kind").asString().equals("analogy"))
                 .map(card->card.path("id").asString()).collect(Collectors.toSet());

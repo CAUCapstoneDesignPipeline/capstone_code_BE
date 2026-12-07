@@ -26,6 +26,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.domain.AnalogyCard;
+import com.example.capstone.analysis.repository.AnalogyResultRepository;
 import com.example.capstone.analysis.service.AnalysisWorkService;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
 import com.example.capstone.analysis.worker.AnalogyWorker;
@@ -58,6 +60,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     @Autowired AnalogyWorker analogyWorker;
     @Autowired AiPipelineConfiguration configuration;
     @Autowired AnalysisWorkService work;
+    @Autowired AnalogyResultRepository analogyResults;
 
     @BeforeEach void reset() {
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
@@ -106,7 +109,8 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
             assertEquals(analogy.path("headingPathA"),analogy.path("headingPathB"),"합성 AI는 같은 표지 단어의 절끼리 고른다");
             headings.add(analogy.path("headingPathA").toString());
         }
-        assertTrue(Set.of("[\"독점 절\"]","[\"상한 절\"]").containsAll(headings));
+        // 두 문단 쌍의 유사도가 같으면 주장 id가 낮은 쪽이 대표라, 후보 둘의 주장 id를 직접 계산해 보이는 절을 정확히 확인한다.
+        assertEquals(Set.of(representativeHeading(a,b)),headings);
         // 저장 행은 흐름이 넘긴 위치 키·글 해시 그대로다.
         for(var row:jdbc.queryForList("select a_note_id,a_position_key,a_text_sha256,b_note_id,b_position_key,b_text_sha256 from analysis_analogy where job_id=?",job)) {
             assertEquals(a,row.get("a_note_id"));assertEquals(b,row.get("b_note_id"));
@@ -557,6 +561,20 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     private void editBody(UUID id,String title,String body) throws Exception {
         int version=jdbc.queryForObject("select version from note where id=?",Integer.class,id);
         call("PUT","/api/notes/"+id,mapper.writeValueAsString(Map.of("title",title,"body",body,"version",version))).andExpect(status().isOk());
+    }
+    /** 같은 표지 단어의 절끼리 짝지은 후보 가운데 주장 id가 가장 낮은 쌍의 제목 경로. 유사도가 같을 때 대표가 되는 쪽이다. */
+    private String representativeHeading(UUID a,UUID b) {
+        String best=null,heading=null;
+        for(String marker:List.of("독점","상한")) {
+            var sideA=paragraphSide(a,marker+" 절");var sideB=paragraphSide(b,marker+" 절");
+            String claim=new AnalogyResultRepository.Pair(sideA,sideB,1.0).claim(userId).toString();
+            if(best==null || claim.compareTo(best)<0) { best=claim;heading="[\""+marker+" 절\"]"; }
+        }
+        return heading;
+    }
+    private AnalogyCard.Side paragraphSide(UUID note,String heading) {
+        var row=jdbc.queryForMap("select position_key,text_sha256,heading_path::text path from note_paragraph where note_id=? and heading_path->>-1=?",note,heading);
+        return new AnalogyCard.Side(note,0,List.of(heading),(String)row.get("position_key"),(String)row.get("text_sha256"));
     }
     private UUID lastOther;
     private UUID other() { return lastOther; }
