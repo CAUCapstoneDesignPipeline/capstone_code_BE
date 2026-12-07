@@ -63,6 +63,13 @@ public class ReminderSourceRepository {
             order by n.id
             """.formatted(USABLE);
 
+    /** 고른 노트마다 쓰는 분석 snapshot의 id와 지금 본문의 SHA-256(판정 저장 직전의 확인). 본문은 읽지만 개념 항목과 주제는 읽지 않는다. */
+    private static final String STATES = "with " + LATEST.formatted("", "and s.original_note_id in (:notes)") + """
+            select jsonb_build_object('noteId',n.id,'snapshotId',l.snapshot_id,'bodySha',encode(sha256(convert_to(n.body,'UTF8')),'hex'))::text
+            from latest l join note n on n.id=l.note_id and n.user_id=:user
+            order by n.id
+            """;
+
     private final EntityManager entityManager;
     private final ObjectMapper mapper;
 
@@ -90,6 +97,21 @@ public class ReminderSourceRepository {
             return List.of();
         }
         return rows(NOTES, Map.of("user", user, "notes", notes));
+    }
+
+    /**
+     * 고른 노트의 상태: 노트 id 문자열 → "쓰는 분석 snapshot id:지금 본문의 SHA-256". 지워졌거나 쓸 분석이 없는 노트는 빠진다.
+     * 판정 쌍의 두 문장은 이 두 값(분석 snapshot과, 예전 문장이 남아 있는지 보는 지금 본문)에서만 나오므로 상태가 같으면 쌍의 해시도 같다.
+     */
+    public Map<String, String> states(UUID user, Collection<UUID> notes) {
+        Map<String, String> out = new java.util.HashMap<>();
+        if (notes.isEmpty()) {
+            return out;
+        }
+        for (JsonNode row : rows(STATES, Map.of("user", user, "notes", notes))) {
+            out.put(row.path("noteId").asString(), row.path("snapshotId").asString() + ":" + row.path("bodySha").asString());
+        }
+        return out;
     }
 
     private List<JsonNode> rows(String sql, Map<String, ?> parameters) {
