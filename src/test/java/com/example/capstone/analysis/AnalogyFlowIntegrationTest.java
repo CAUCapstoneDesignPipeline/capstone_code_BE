@@ -301,7 +301,8 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             catch(Exception e) { throw new IllegalStateException(e); }
         };
         UUID job=submit(a);assertTrue(worker.runOne());
-        assertEquals("superseded",jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,job));
+        // 작업은 흐름 앞에서 이미 게시됐다. 그 뒤 노트가 바뀌면 흐름만 멈추고 카드를 붙이지 않는다.
+        assertEquals("succeeded",jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,job));
         assertEquals(1,count("/analogy/mappings"));assertEquals(0,count("/verifications/analogies"));
         verify(analogyResults,never()).publish(any(),any());
         assertEquals(List.of("partial","SUPERSEDED","0"),run(job,"status","reason","cards"));
@@ -353,26 +354,23 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(2,jdbc.queryForObject("select count(*) from analogy_memo where user_id=? and stage='hypothesis' and vectors is not null",Integer.class,userId));
     }
 
-    @Test void heartbeatKeepsTheLeaseWhileTheFlowRuns() throws Exception {
+    @Test void theJobIsPublishedBeforeTheFlowRunsAndTheCardsAreAttachedAfterwards() throws Exception {
         UUID a=pair("독점");
         server.analogy.blockPath="/analogy/mappings";server.analogy.entered=new CountDownLatch(1);server.analogy.release=new CountDownLatch(1);
         UUID job=submit(a);
         try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
             var future=executor.submit(worker::runOne);
             assertTrue(server.analogy.entered.await(20,TimeUnit.SECONDS));
-            Instant before=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
-            // heartbeat는 10초마다다. 정해진 시간만큼 자지 않고, 느린 환경을 생각해 30초까지 lease가 늘어나기를 기다린다.
-            Instant after=before;
-            for(long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);!after.isAfter(before) && System.nanoTime()-until<0;) {
-                Thread.sleep(200);
-                after=jdbc.queryForObject("select lease_until from analysis_job where id=?",java.sql.Timestamp.class,job).toInstant();
-            }
+            // 흐름이 대응을 쓰는 동안 작업은 이미 끝났다(분석 시간에 흐름 시간이 들지 않는다). 카드는 아직 붙지 않았다.
+            assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
+            assertEquals(1,jdbc.queryForObject("select count(*) from analysis_job where id=? and finished_at is not null",Integer.class,job));
+            verify(analogyResults,never()).publish(any(),any());
             server.analogy.release.countDown();
             assertTrue(future.get(30,TimeUnit.SECONDS));
-            assertTrue(after.isAfter(before),before+" -> "+after);
         } finally { server.analogy.release.countDown(); }
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
         assertEquals(1,published(job).size());
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
     }
 
     @Test void idleFillIndexesOnlyEnabledAccountsOneCallAtATimeAndYields() throws Exception {

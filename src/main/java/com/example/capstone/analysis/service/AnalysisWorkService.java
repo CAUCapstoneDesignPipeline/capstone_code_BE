@@ -109,25 +109,13 @@ public class AnalysisWorkService {
                 AiResponseValidator.hash(request.toString()),result.body(),result.attempts(),result.durationMs());
         if(!repository.lockValid(work.userId(),work.id(),work.leaseToken())) throw new LeaseLostException();
     }
-    @Transactional public void complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output) { publish(work,output,List.of()); }
-    /**
-     * 비슷한 개념 카드(docs #55)를 기존 결과와 같은 트랜잭션에 게시한다. 작업을 게시했으면 true, 대체·취소돼 게시하지 않았으면 false다.
-     * 카드가 없으면 complete(work,output)과 같다. 카드 저장이 실패하면 AnalogyPublishException으로 이 트랜잭션 전체를 되돌린다.
-     * 호출자는 카드 없이 다시 게시한다. savepoint로 카드만 되돌리지 않는 이유: 실패한 native 쿼리는 Hibernate가 트랜잭션을
-     * rollback-only로 표시해 savepoint로 되돌려도 커밋이 실패하고 기존 결과까지 잃는다.
-     */
-    @Transactional public boolean complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output,List<com.example.capstone.analysis.domain.AnalogyCard> cards) {
-        return publish(work,output,cards);
-    }
-    private boolean publish(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output,List<com.example.capstone.analysis.domain.AnalogyCard> cards) {
+    /** 작업의 결과를 게시하고 작업을 끝낸다. 게시했으면 true, 대체·취소돼 게시하지 않았으면 false다. 비슷한 개념 카드는 {@link #publishAnalogies}로 따로 붙인다. */
+    @Transactional public boolean complete(Work work,com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput output) {
         users.lockById(work.userId()).orElseThrow();
         if(!repository.lockValid(work.userId(),work.id(),work.leaseToken())) throw new LeaseLostException();
         if(!repository.inputsCurrent(work.userId(),work.id())) { repository.supersede(work.userId(),work.id(),work.leaseToken());return false; }
         if(!permitted(work)) { repository.cancelJob(work.id());return false; }
         results.publish(work,output);
-        if(!cards.isEmpty()) {
-            try { analogies.publish(work,cards); } catch(RuntimeException failure) { throw new AnalogyPublishException(failure); }
-        }
         if(!permitted(work) || !repository.inputsCurrent(work.userId(),work.id())) throw new LeaseLostException();
         if(!repository.lockRuntimeCurrent(work.id()) || !gate.stillAllowed())throw new LeaseLostException();
         if(!output.graphItems().isEmpty()) repository.advanceGraph(work.userId());
@@ -135,6 +123,34 @@ public class AnalysisWorkService {
         if(!repository.finish(work.id(),work.leaseToken(),"succeeded",null)) throw new LeaseLostException();
         repository.succeeded(work.userId(),work.noteId());
         externalKnowledge.enqueue(work.userId(),work.id(),work.noteId());
+        return true;
+    }
+    /*
+     * 비슷한 개념 추천(docs #55)은 작업을 게시한 뒤에 돈다. 분석 시간에 흐름 시간(AI 호출 여러 번)이 더해지지 않게 하기 위해서다.
+     * 끝난 작업에는 lease가 없으므로 아래 셋은 lease 대신 게시한 작업이 그대로인지(입력 노트가 바뀌지 않았고, 더 새 분석이 앞 결과를 밀어내지 않았는지)를 본다.
+     */
+    /** 게시한 작업의 입력이 그대로인지. 아니면 흐름은 대체된 것으로 멈춘다. */
+    @Transactional public boolean analogyCurrent(Work work) {
+        users.lockById(work.userId()).orElseThrow();
+        return permitted(work) && repository.publishedCurrent(work.userId(),work.id());
+    }
+    @Transactional public void reserveAnalogyAttempt(Work work,String key,String operation,JsonNode request) {
+        if(!analogyCurrent(work) || !repository.lockRuntimeCurrent(work.id()) || !gate.stillAllowed()) throw new LeaseLostException();
+        if(!repository.reserve(UUID.fromString(request.path("context").path("stageExecutionId").asString()),work.userId(),work.id(),key,operation,AiResponseValidator.hash(request.toString())))
+            throw new com.example.capstone.analysis.client.AiCallException(com.example.capstone.analysis.client.AiCallException.Reason.UNAVAILABLE);
+    }
+    @Transactional public void analogyCheckpoint(Work work,String key,String operation,JsonNode request,AiHttpClient.CallResult result) {
+        if(!analogyCurrent(work) || !repository.lockRuntimeCurrent(work.id()) || !gate.stillAllowed()) throw new LeaseLostException();
+        repository.checkpoint(UUID.fromString(request.path("context").path("stageExecutionId").asString()),work.userId(),work.id(),key,operation,
+                AiResponseValidator.hash(request.toString()),result.body(),result.attempts(),result.durationMs());
+    }
+    /**
+     * 게시한 작업에 비슷한 개념 카드를 붙인다. 붙였으면 true, 작업이 그새 대체·취소됐으면 false다.
+     * 카드 저장이 실패하면 예외가 나가고 이 트랜잭션(카드)만 되돌아간다. 작업의 결과는 이미 따로 커밋했다.
+     */
+    @Transactional public boolean publishAnalogies(Work work,List<com.example.capstone.analysis.domain.AnalogyCard> cards) {
+        if(!analogyCurrent(work) || !repository.lockRuntimeCurrent(work.id()) || !gate.stillAllowed()) return false;
+        analogies.publish(work,cards);
         return true;
     }
     @Transactional public void retireDisabled(Work work) {
@@ -148,6 +164,4 @@ public class AnalysisWorkService {
     }
     private boolean permitted(Work work) { return gate.allowed() && repository.runtimeCurrent(work.id()) && (!work.inputPolicy().startsWith("policy:") || configuration.configured()); }
     public static final class LeaseLostException extends RuntimeException { public LeaseLostException() { super("Analysis lease or input changed"); } }
-    /** 비슷한 개념 카드 저장 실패. 기존 결과와 함께 되돌렸으므로 카드 없이 다시 게시한다. */
-    public static final class AnalogyPublishException extends RuntimeException { public AnalogyPublishException(RuntimeException cause) { super("Analogy cards were not stored",cause); } }
 }

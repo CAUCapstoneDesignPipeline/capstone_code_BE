@@ -54,35 +54,36 @@ public class AnalysisWorker {
             var heartbeat=heartbeats.scheduleAtFixedRate(()->{
                 try { if(!work.heartbeat(claimed)) lost.set(true); } catch(RuntimeException failure) { lost.set(true); }
             },10,10,TimeUnit.SECONDS);
-            AnalogyFlow.Outcome analogy=null;int published=AnalogyFlow.NOT_PUBLISHED;
+            boolean completed=false;
             try {
                 if(!work.current(claimed,pipeline.getObject().policyFingerprint())) return true;
                 var output=pipeline.getObject().run(claimed);
                 if(closing.get()) return true;
-                // 기존 두 흐름이 끝난 뒤 비슷한 개념 추천. 꺼진 계정이면 null이고, 켜진 계정에서도 어떤 실패도 던지지 않는다.
-                analogy=analogyFlow.run(claimed);
-                if(closing.get()) { analogy=null;return true; }
-                if(!lost.get() && activation.configured()) {
-                    if(analogy==null) work.complete(claimed,output);
-                    else published=complete(claimed,output,analogy);
-                }
+                if(!lost.get() && activation.configured()) completed=work.complete(claimed,output);
                 else work.fail(claimed,"CANCELLED");
             } catch(AnalysisWorkService.LeaseLostException stale) {
                 // 비활성 epoch만 취소한다. 다른 lease/input 소유자의 결과는 건드리지 않는다.
                 work.retireDisabled(claimed);
             } catch(AiCallException failure) { work.fail(claimed,failure.reason().name()); }
             catch(RuntimeException failure) { work.fail(claimed,"INTERNAL"); }
-            finally { heartbeat.cancel(false);if(analogy!=null) analogyFlow.record(claimed,analogy,published); }
+            finally { heartbeat.cancel(false); }
+            // 기존 두 흐름의 결과를 먼저 게시해 작업을 끝낸 뒤 비슷한 개념 추천을 돌리고 카드는 따로 붙인다. 분석 시간에 흐름 시간이 더해지지 않는다.
+            // 꺼진 계정이면 null이고, 켜진 계정에서도 어떤 실패도 던지지 않는다. 흐름은 기다리는 다른 분석이 생기면 다음 AI 호출 앞에서 양보한다.
+            if(completed && !closing.get()) analogy(claimed);
             return true;
         } finally { busy.set(false); }
     }
-    /** 카드 저장이 실패하면 그 트랜잭션은 기존 결과까지 되돌아갔으므로 카드 없이 다시 게시한다. 게시한 카드 수 또는 AnalogyFlow의 NOT_PUBLISHED·CARDS_FAILED. */
-    private int complete(AnalysisPipeline.Work claimed,AnalysisPipeline.PipelineOutput output,AnalogyFlow.Outcome analogy) {
-        try { return work.complete(claimed,output,analogy.cards())?analogy.cards().size():AnalogyFlow.NOT_PUBLISHED; }
-        catch(AnalysisWorkService.AnalogyPublishException failed) {
-            log.warn("비슷한 개념 카드를 저장하지 못해 카드 없이 게시한다: {} job={}",failed.getCause()==null?failed.getClass().getName():failed.getCause().getClass().getName(),claimed.id());
-            return work.complete(claimed,output,java.util.List.of())?AnalogyFlow.CARDS_FAILED:AnalogyFlow.NOT_PUBLISHED;
-        }
+    private void analogy(AnalysisPipeline.Work claimed) {
+        AnalogyFlow.Outcome analogy=analogyFlow.run(claimed);
+        if(analogy==null) return;
+        int published=AnalogyFlow.NOT_PUBLISHED;
+        try {
+            if(analogy.cards().isEmpty()) published=0;
+            else if(!closing.get() && work.publishAnalogies(claimed,analogy.cards())) published=analogy.cards().size();
+        } catch(RuntimeException failed) {
+            log.warn("비슷한 개념 카드를 저장하지 못했다: {} job={}",failed.getClass().getName(),claimed.id());
+            published=AnalogyFlow.CARDS_FAILED;
+        } finally { analogyFlow.record(claimed,analogy,published); }
     }
     @PreDestroy void close() { closing.set(true);heartbeats.shutdownNow(); }
 }

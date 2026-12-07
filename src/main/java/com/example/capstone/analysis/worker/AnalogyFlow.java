@@ -48,8 +48,8 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 import com.example.capstone.global.feature.service.FeatureFlagService;
 
 /**
- * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). worker가 기존 두 흐름(공유 키워드 경로, R1·R2 도출)이 끝난 뒤
- * 같은 작업 안에서 부르고, 검사를 통과한 카드는 작업 게시와 함께 게시된다.
+ * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). worker가 기존 두 흐름(공유 키워드 경로, R1·R2 도출)의 결과를
+ * 게시해 작업을 끝낸 뒤 부르고, 검사를 통과한 카드는 그 작업에 따로 붙인다(AnalysisWorkService.publishAnalogies). 분석 시간에 흐름 시간이 더해지지 않는다.
  * <ol>
  * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
  * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다.</li>
@@ -58,7 +58,7 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
  * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
  * 꺼진 계정은 플래그 조회 하나 뒤 아무것도 하지 않는다. 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
- * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 다른 분석 작업의 대기, 작업의 대체·lease를 확인한다. 색인·단계 결과 보관은 작업 게시와 따로 커밋한다.
+ * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 다른 분석 작업의 대기, 게시한 작업의 대체(입력 노트가 바뀌었는지)를 확인한다. 색인·단계 결과 보관은 작업 게시와 따로 커밋한다.
  */
 @Component
 public class AnalogyFlow {
@@ -67,7 +67,7 @@ public class AnalogyFlow {
     static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
     /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
     static final int PAGE=512;
-    /** record의 published 값: 작업이 게시되지 않음, 카드 저장만 실패. */
+    /** record의 published 값: 작업이 대체돼 카드를 붙이지 않음, 카드 저장 실패. */
     public static final int NOT_PUBLISHED=-1,CARDS_FAILED=-2;
     static final String UNASSIGNED="미분류";
     private final FeatureFlagService features;
@@ -91,7 +91,7 @@ public class AnalogyFlow {
         this.results=results;this.work=work;this.client=client;this.validator=validator;this.configuration=configuration;this.mapper=mapper;this.transaction=transaction;
     }
 
-    /** 끝난 모양(DeveloperAnalogyRun). cards는 검사를 통과한 카드이고 게시는 작업 게시와 함께 한다. 토큰은 AI가 알려 주지 않았으면 null이다. */
+    /** 끝난 모양(DeveloperAnalogyRun). cards는 검사를 통과한 카드이고 worker가 게시한 작업에 따로 붙인다. 토큰은 AI가 알려 주지 않았으면 null이다. */
     public record Outcome(String status,String reason,int queries,int candidates,int attempts,List<AnalogyCard> cards,
             Long inputTokens,Long outputTokens,Instant started,Instant finished) {
         public Outcome { cards=List.copyOf(cards); }
@@ -107,8 +107,8 @@ public class AnalogyFlow {
     }
 
     /**
-     * 실행 기록을 작업당 한 행으로 남긴다(작업 게시와 따로 커밋). published는 게시한 카드 수, 작업이 게시되지 않았으면 NOT_PUBLISHED,
-     * 기존 결과만 게시되고 카드 저장이 실패했으면 CARDS_FAILED다. 기록이 실패해도 던지지 않는다.
+     * 실행 기록을 작업당 한 행으로 남긴다(작업 게시와 따로 커밋). published는 붙인 카드 수, 작업이 그새 대체돼 붙이지 않았으면 NOT_PUBLISHED,
+     * 카드 저장이 실패했으면 CARDS_FAILED다(작업의 결과는 이미 게시됐다). 기록이 실패해도 던지지 않는다.
      */
     public void record(Work job,Outcome outcome,int published) {
         try {
@@ -560,14 +560,14 @@ public class AnalogyFlow {
             String stage="analogy:"+key;
             ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((job.id()+":"+stage).getBytes(StandardCharsets.UTF_8)).toString());
             guard();
-            if(!work.current(job)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
+            if(!work.analogyCurrent(job)) throw new AnalogyStop(AnalogyStop.SUPERSEDED);
             String hash=AiResponseValidator.hash(request.toString());
             JsonNode previous=work.checkpoint(job,stage,hash);
             if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
             // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·양보를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
-            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAttempt(job,stage,operation.name(),request); },this::guard);
+            var result=client.call(operation,request,deadline,()->{ guard();work.reserveAnalogyAttempt(job,stage,operation.name(),request); },this::guard);
             meta(profile,result.body());
-            work.checkpoint(job,stage,operation.name(),request,result);
+            work.analogyCheckpoint(job,stage,operation.name(),request,result);
             JsonNode usage=result.body().path("usage");
             if(usage.isObject()) { input.addAndGet(usage.path("inputTokens").asLong());output.addAndGet(usage.path("outputTokens").asLong());measured.set(true); }
             return result.body();

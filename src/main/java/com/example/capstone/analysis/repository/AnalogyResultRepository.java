@@ -35,11 +35,11 @@ public class AnalogyResultRepository {
     }
 
     /**
-     * 작업의 결과 게시와 같은 트랜잭션 안에서 부른다. 카드마다 analysis_result(kind=analogy)와 analysis_analogy,
+     * 작업을 게시한 뒤 카드만 붙이는 트랜잭션(AnalysisWorkService.publishAnalogies) 안에서 부른다. 카드마다 analysis_result(kind=analogy)와 analysis_analogy,
      * analysis_analogy_item 행을 쓴다. 지문·주장·내용 해시와 recommendation_revision은 여기서 정한다.
      * 같은 지문의 앞 결과와 내용(공통 발상, 다른 점, 대응 항목의 이름과 근거 구간)이 다르면 revision을 올리고 같으면 그대로 둔다.
      * 저장할 수 없는 카드(DB 제약에 어긋나거나 한쪽 노트가 이미 지워짐)와 같은 지문의 중복 카드는 건너뛴다. 한 카드 때문에
-     * 작업의 결과 게시 전체가 실패하지 않게 하기 위해서다. 근거 문장과 노트 본문의 대조는 흐름이 저장 전에 한다.
+     * 다른 카드까지 저장되지 않는 일을 막기 위해서다. 근거 문장과 노트 본문의 대조는 흐름이 저장 전에 한다.
      */
     public void publish(Work work, List<AnalogyCard> cards) {
         Set<String> seen=new HashSet<>();

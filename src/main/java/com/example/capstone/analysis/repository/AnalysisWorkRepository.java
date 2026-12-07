@@ -152,6 +152,19 @@ public class AnalysisWorkRepository {
            and exists(select 1 from analysis_job j join app_user u on u.id=j.user_id where j.id=:job and j.user_id=:user and j.graph_revision=u.graph_revision))::text
           """,Map.of("user",user,"job",job)).asBoolean();
     }
+    /**
+     * 게시를 마친 작업의 입력이 그대로인지. 비슷한 개념 추천은 작업을 게시한 뒤에 돌므로 lease 대신 이것을 본다.
+     * 게시가 그래프 revision을 올리므로 {@link #inputsCurrent}와 달리 그래프 revision은 보지 않는다(카드는 문단 글에만 기댄다).
+     */
+    public boolean publishedCurrent(UUID user,UUID job) {
+        return db.one("""
+          select to_jsonb(exists(select 1 from analysis_job j where j.id=:job and j.user_id=:user and j.lifecycle_state='succeeded'
+            and j.runtime_epoch=(select epoch from analysis_runtime_fence where singleton))
+           and not exists(select 1 from analysis_snapshot s left join note n on n.id=s.note_id and n.user_id=s.user_id
+            where s.job_id=:job and s.user_id=:user and (n.id is null or s.freshness<>'current' or n.input_revision<>s.input_revision
+            or n.version<>s.note_version or n.body<>s.body)))::text
+          """,Map.of("user",user,"job",job)).asBoolean();
+    }
     public boolean finish(UUID job,UUID token,String state,String failure) {
         var p=new LinkedHashMap<String,Object>();p.put("job",job);p.put("token",token);p.put("state",state);p.put("failure",failure);
         return db.write("""
