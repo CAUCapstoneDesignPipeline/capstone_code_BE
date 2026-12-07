@@ -292,6 +292,58 @@ public final class ReminderCriteria {
         return found.stream().map(r -> pairs.get(r.mark().key())).toList();
     }
 
+    /**
+     * 저장된 판정을 쓰는 표시(api/rules.md "전에 배운 내용 알림"의 계산 차례, criteria.py marks(..., decisions=)의 3b 경로).
+     * 판정 사용 설정이 꺼져 있거나 stored가 비어 있으면 {@link #marks(Note, Corpus, Map, Set)}와 같다(판정 경로가 없다).
+     * 켜져 있으면 key마다 먼저 6번 기준 없이 고른 가장 좋은 예전 노트(판정 쌍)를 구해, 그 쌍에 쓸 수 있는 판정({@link ReminderSense#usable})이 있으면
+     * 그 key는 판정만으로 정한다: 두 확률이 문턱 이상이면 그 쌍이 후보이고 아니면 그 key는 표시하지 않는다(다른 예전 노트로 넘어가지 않는다).
+     * 쓸 수 있는 판정이 없으면 그 key는 6번 기준을 적용한 지금의 계산 그대로다. 정렬과 상한은 {@link #marks(Note, Corpus, Map, Set)}와 같다.
+     * stored는 이 사용자·이 노트의 판정만 담는다({@link ReminderSense#byPair}). details에는 {@link #senseSources}가 고른 노트가 본문까지 있어야 한다.
+     * 정규식은 이 호출 하나에서 {@link #REGEX_LIMIT} 안에 끝나야 한다(넘으면 {@link RegexTimeoutException}).
+     */
+    public List<Mark> marks(Note note, Corpus corpus, Map<String, Note> details, Set<String> dismissed, Map<List<String>, ReminderSense.Decision> stored) {
+        ReminderCriteriaConfig.SenseDecision setting = config.senseDecision();
+        if (!setting.enabled() || stored.isEmpty()) {
+            return marks(note, corpus, details, dismissed);
+        }
+        corpus.require(note.id());
+        Budget budget = new Budget(System.nanoTime() + REGEX_LIMIT.toNanos());
+        Set<String> currentKeys = senseKeys(note.concepts().stream().map(Concept::key).toList(), corpus);
+        Map<String, List<Pattern>> definitions = new HashMap<>();
+        Map<String, Index> indexes = new HashMap<>();
+        Current current = new Current(note);
+        List<Ranked> found = new ArrayList<>();
+        for (Concept concept : note.concepts()) {
+            String key = concept.key();
+            if (!passesKey(key, corpus, dismissed) || concept.mentions().isEmpty()) {
+                continue;
+            }
+            Best best = best(note, key, Set.of(), false, corpus, details, indexes, definitions, budget);   // 판정을 물은 쌍
+            if (best == null) {
+                continue;   // 6번 기준을 더해도 예전 노트가 생기지 않는다
+            }
+            Mention first = concept.mentions().stream().sorted(MENTION_ORDER).findFirst().orElseThrow();
+            SensePair pair = new SensePair(key, concept.label(), first, current.sentence(first), best.timing(), best.source(), best.score(), best.mentions());
+            ReminderSense.Decision decision = ReminderSense.usable(pair, stored, setting.promptVersion());
+            Mark mark;
+            if (decision == null) {
+                Best now = best(note, key, currentKeys, true, corpus, details, indexes, definitions, budget);   // 쓸 수 있는 판정이 없다: 지금의 계산
+                if (now == null) {
+                    continue;
+                }
+                mark = new Mark(key, concept.label(), now.timing(), first, now.source(), now.score(), now.mentions());
+            } else if (ReminderSense.passes(decision, setting)) {
+                mark = pair.mark();
+            } else {
+                continue;   // 판정이 거른 key는 다른 예전 노트로 넘어가지 않는다
+            }
+            int[] prefix = config.rankCurrent().isEmpty() ? NO_PREFIX : rankPrefix(current.view(concept));
+            found.add(new Ranked(prefix, mark));
+        }
+        found.sort(RANKED_ORDER);
+        return found.subList(0, Math.min(found.size(), config.maxMarks())).stream().map(Ranked::mark).toList();
+    }
+
     /** 수강 학기의 순번: termYear × 4 + (first 0, summer 1, second 2, winter 3). 둘 중 하나라도 없으면 null(학기를 적지 않은 주제). */
     public static Long termOrdinal(Integer termYear, String term) {
         if (termYear == null || term == null) {

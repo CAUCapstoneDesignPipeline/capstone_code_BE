@@ -22,12 +22,14 @@ import com.example.capstone.note.service.NoteService;
 import com.example.capstone.reminder.domain.ReminderCriteria;
 import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
 import com.example.capstone.reminder.domain.ReminderKeyword;
+import com.example.capstone.reminder.domain.ReminderSense;
 import com.example.capstone.reminder.dto.request.ReminderDismissalRequest;
 import com.example.capstone.reminder.dto.request.ReminderEventRequest;
 import com.example.capstone.reminder.dto.response.NoteRemindersResponse;
 import com.example.capstone.reminder.dto.response.ReminderResponse;
 import com.example.capstone.reminder.repository.ReminderDismissalRepository;
 import com.example.capstone.reminder.repository.ReminderEventRepository;
+import com.example.capstone.reminder.repository.ReminderSenseDecisionRepository;
 import com.example.capstone.reminder.repository.ReminderSourceRepository;
 import com.example.capstone.user.repository.AppUserRepository;
 
@@ -47,9 +49,10 @@ public class ReminderService {
     private final ReminderEventRepository events;
     private final ReminderSourceRepository sources;
     private final ReminderCriteria criteria;
+    private final ReminderSenseDecisionRepository decisions;
 
     public ReminderService(FeatureFlagService features, AppUserRepository users, NoteService notes, ReminderDismissalRepository dismissals,
-            ReminderEventRepository events, ReminderSourceRepository sources, ReminderCriteria criteria) {
+            ReminderEventRepository events, ReminderSourceRepository sources, ReminderCriteria criteria, ReminderSenseDecisionRepository decisions) {
         this.features = features;
         this.users = users;
         this.notes = notes;
@@ -57,6 +60,7 @@ public class ReminderService {
         this.events = events;
         this.sources = sources;
         this.criteria = criteria;
+        this.decisions = decisions;
     }
 
     /**
@@ -77,15 +81,21 @@ public class ReminderService {
             return NoteRemindersResponse.empty(noteId);   // 분석된 적이 없다
         }
         Set<String> dismissed = new HashSet<>(dismissals.keywordKeys(user));
+        // 판정 사용 설정이 꺼져 있으면 저장된 판정을 읽지 않는다(아래 계산은 판정을 모르던 때와 같다). 켜져 있으면 이 사용자·이 노트의 판정만 읽는다.
+        Map<List<String>, ReminderSense.Decision> stored = criteria.config().senseDecision().enabled()
+                ? ReminderSense.byPair(decisions.forNote(user, noteId)) : Map.of();
         Set<UUID> wanted = new HashSet<>();
         wanted.add(noteId);
-        criteria.sources(current, corpus, dismissed).forEach(id -> wanted.add(UUID.fromString(id)));
+        // 판정이 있으면 6번 기준 없이 고른 예전 노트의 본문까지 읽는다
+        (stored.isEmpty() ? criteria.sources(current, corpus, dismissed) : criteria.senseSources(current, corpus, dismissed))
+                .forEach(id -> wanted.add(UUID.fromString(id)));
         Map<String, SourceNote> records = new LinkedHashMap<>();
         Map<String, ReminderCriteria.Note> details = new LinkedHashMap<>();
         load(user, wanted, all, records, details);
         List<ReminderCriteria.Mark> marks;
         try {
-            marks = criteria.marks(details.get(current), corpus, details, dismissed);
+            marks = stored.isEmpty() ? criteria.marks(details.get(current), corpus, details, dismissed)
+                    : criteria.marks(details.get(current), corpus, details, dismissed, stored);
         } catch (ReminderCriteria.RegexTimeoutException timeout) {
             // 노트 본문은 남기지 않는다
             log.warn("전에 배운 내용 알림의 정규식이 시간 상한을 넘어 표시 없이 답했다. note={}", noteId);
