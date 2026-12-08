@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -186,10 +188,10 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         analyze(e.id(),List.of(card(e,s,"p1",IDEA+" 다시 쓴 문장",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"선점",S2))),null);
         assertEquals(3,cards(e.id()).get(0).path("revision").asInt());
 
-        // 다른 문단 위치는 다른 카드, 다른 종류(새 결론)와도 id가 섞이지 않는다
+        // 문단 위치가 다르면 주장은 별개로 남지만 답 대기 목록에는 노트 쌍의 대표 한 장만 나온다.
         analyze(e.id(),List.of(card(e,s,"p2",IDEA,DIFFERENCE,items.toArray(AnalogyCard.Item[]::new))),null);
-        JsonNode both=json(call("GET","/api/recommendations",null)).path("recommendations");assertEquals(2,both.size());
-        assertNotEquals(both.get(0).path("id").asString(),both.get(1).path("id").asString());
+        assertEquals(1,json(call("GET","/api/recommendations",null)).path("recommendations").size());
+        assertEquals(2,jdbc.queryForObject("select count(distinct claim_id) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
     }
 
     @Test void 노트를_지우거나_근거_문장을_고치면_근거_소실로_처리한다() throws Exception {
@@ -246,7 +248,10 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         // 비슷한 개념 카드만 있는 작업도 RECOMMENDED다
         String only=analyze(e.id(),List.of(card(e,s,"k0",IDEA+"0",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
         assertEquals("RECOMMENDED",job(only).path("outcome").asString());assertEquals(1,job(only).path("recommendations").size());
-        for(int i=1;i<4;i++) analyze(e.id(),List.of(card(e,s,"k"+i,IDEA+i,DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),null);
+        for(int i=1;i<4;i++) {
+            N other=newNote("상대 "+i,null,S_BODY);
+            analyze(e.id(),List.of(scoredCard(e,other,"k"+i,IDEA+i,0.7)),null);
+        }
         String last=analyze(e.id(),List.of(),w->{ var out=new ArrayList<JsonNode>();for(int i=0;i<7;i++) out.add(result(w,List.of(e.id(),s.id()),"결론"+i));return out; });
         JsonNode cards=job(last).path("recommendations");
         assertEquals(8,cards.size());
@@ -286,6 +291,199 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         assertEquals(2,count(n0.id()));
     }
 
+    @Test void 노트_쌍과_상대_노트_상한을_세_조회와_빈자리에_같이_적용한다() throws Exception {
+        N target=newNote("상대",null,S_BODY);
+        N a=newNote("원본 A",null,E_BODY),b=newNote("원본 B",null,E_BODY);
+        N c=newNote("원본 C",null,E_BODY),d=newNote("원본 D",null,E_BODY);
+        analyze(target.id(),List.of(scoredCard(a,target,"reverse","역방향 약한 카드",0.1)),null);
+        analyze(a.id(),List.of(scoredCard(a,target,"first","동률 1",0.9),scoredCard(a,target,"second","동률 2",0.9)),null);
+        analyze(b.id(),List.of(scoredCard(b,target,"b","두 번째 쌍",0.8)),null);
+        analyze(c.id(),List.of(scoredCard(c,target,"c","세 번째 쌍",0.7)),null);
+        String overflowJob=analyze(d.id(),List.of(scoredCard(d,target,"d","네 번째 쌍",0.6)),null);
+        String targetJob=analyze(target.id(),List.of(),null);
+        String winner=List.of(storedAnalogyClaim("동률 1").toString(),storedAnalogyClaim("동률 2").toString()).stream().min(String::compareTo).orElseThrow();
+        Set<String> shown=Set.of(winner,storedAnalogyClaim("두 번째 쌍").toString(),storedAnalogyClaim("세 번째 쌍").toString());
+
+        assertEquals(shown,analogyIds(json(call("GET","/api/recommendations",null)).path("recommendations")));
+        assertEquals(shown,analogyIds(job(targetJob).path("recommendations")));
+        assertTrue(analogyIds(job(overflowJob).path("recommendations")).isEmpty());
+        JsonNode graph=json(call("GET","/api/graph/bridges",null));
+        assertEquals(3,graph.path("summary").path("pending").asInt());
+        assertEquals(Set.of(a.id().toString(),b.id().toString(),c.id().toString()), otherPendingNotes(graph,target.id()));
+        assertEquals(3,count(target.id()));
+        assertEquals(1,count(a.id()));
+        assertEquals(0,count(d.id()));
+
+        // 목록에서 숨은 기존 카드에 남긴 답과, 이후 대표 카드에 남긴 답을 각각 보존한다.
+        UUID old=storedAnalogyClaim("역방향 약한 카드");
+        feedback(old,"confused");
+        assertEquals(shown,analogyIds(json(call("GET","/api/recommendations",null)).path("recommendations")));
+        feedback(old,"known");
+        feedback(storedAnalogyClaim("두 번째 쌍"),"understood");
+        graph=json(call("GET","/api/graph/bridges",null));
+        assertEquals(Set.of(a.id().toString(),c.id().toString(),d.id().toString()),otherPendingNotes(graph,target.id()));
+        assertEquals(Set.of(old.toString(),storedAnalogyClaim("두 번째 쌍").toString()),analogyIds(graph.path("bridges")));
+        assertEquals(3,count(target.id()));
+        assertEquals(0,count(b.id()));
+        assertEquals(1,count(d.id()));
+        assertTrue(json(call("GET","/api/recommendations",null,otherBearer)).path("recommendations").isEmpty());
+        call("GET","/api/recommendation-jobs/"+targetJob,null,otherBearer).andExpect(status().isNotFound());
+    }
+
+    // ---- 노트 쌍 대표의 되살아남 · 빈자리 · 게시 선별 (실제 SQL) ----
+
+    @Test void 같은_노트_쌍의_카드_둘_중_높은_쪽만_보이고_최종_답을_받아야_낮은_쪽이_나온다() throws Exception {
+        resurface("understood",true);
+        resurface("known",true);
+        resurface("confused",false);
+    }
+
+    private void resurface(String action,boolean surfaces) throws Exception {
+        N x=newNote("쌍 X "+action,null,E_BODY),y=newNote("쌍 Y "+action,null,S_BODY);
+        String highIdea="높은 카드 "+action,lowIdea="낮은 카드 "+action;
+        String jobId=analyze(x.id(),List.of(scoredCard(x,y,"high",highIdea,0.9),scoredCard(x,y,"low",lowIdea,0.5)),null);
+        UUID high=storedAnalogyClaim(highIdea),low=storedAnalogyClaim(lowIdea);
+        Set<String> both=Set.of(high.toString(),low.toString());
+        assertEquals(Set.of(high.toString()),visibleOf(both,json(call("GET","/api/recommendations",null)).path("recommendations")),action);
+        assertEquals(Set.of(high.toString()),visibleOf(both,job(jobId).path("recommendations")),action);
+        assertEquals(1,count(x.id()));assertEquals(1,count(y.id()));
+
+        feedback(high,action);
+        Set<String> expected=surfaces?Set.of(low.toString()):Set.of(high.toString());
+        assertEquals(expected,visibleOf(both,json(call("GET","/api/recommendations",null)).path("recommendations")),action);
+        assertEquals(expected,visibleOf(both,job(jobId).path("recommendations")),action);
+        assertEquals(1,count(x.id()),action);assertEquals(1,count(y.id()),action);
+    }
+
+    @Test void available은_새_쌍은_ADD_같은_주장은_글이_바뀔_때만_REPLACE로_돌려준다() throws Exception {
+        N x=newNote("빈자리 X",null,E_BODY),y=newNote("빈자리 Y",null,S_BODY),z=newNote("빈자리 Z",null,S_BODY);
+        AnalogyCard stored=scoredCard(x,y,"r","대표 카드",0.8);
+        analyze(x.id(),List.of(stored),null);
+        // 카드가 없는 노트 쌍
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(z,"n"),0.8)));
+        // 이미 대표인 주장: 글이 그대로면 다시 쓰지 않고, 글이 바뀌면 같은 자리를 바꾼다
+        assertNull(slot(x,new AnalogyResultRepository.Pair(stored.a(),stored.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(changed(x,"r"),stored.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(stored.a(),changed(y,"r"),0.8)));
+    }
+
+    @Test void available은_대표보다_유사도가_낮은_다른_주장은_거르고_높으면_대표를_바꾼다() throws Exception {
+        N x=newNote("유사도 X",null,E_BODY),y=newNote("유사도 Y",null,S_BODY);
+        analyze(x.id(),List.of(scoredCard(x,y,"r","기존 대표",0.8)),null);
+        assertNull(slot(x,new AnalogyResultRepository.Pair(side(x,"q"),side(y,"q"),0.5)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(side(x,"q"),side(y,"q"),0.95)));
+    }
+
+    @Test void available은_유사도가_같으면_주장_id가_낮은_후보만_대표를_바꾼다() throws Exception {
+        N x=newNote("동률 X",null,E_BODY),y=newNote("동률 Y",null,S_BODY);
+        analyze(x.id(),List.of(scoredCard(x,y,"r","동률 대표",0.7)),null);
+        String representative=storedAnalogyClaim("동률 대표").toString();
+        AnalogyResultRepository.Pair lower=null,higher=null;
+        for(int i=0;i<64 && (lower==null || higher==null);i++) {
+            var pair=new AnalogyResultRepository.Pair(side(x,"t"+i),side(y,"t"+i),0.7);
+            if(pair.claim(userId).toString().compareTo(representative)<0) { if(lower==null) lower=pair; }
+            else if(higher==null) higher=pair;
+        }
+        assertNotNull(lower);assertNotNull(higher);
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,lower));
+        assertNull(slot(x,higher));
+    }
+
+    @Test void available은_최종_답이_있는_주장은_거르고_이해가_안_됨만_있으면_다시_쓴다() throws Exception {
+        N x=newNote("답 X",null,E_BODY),y=newNote("답 Y",null,S_BODY),u=newNote("답 U",null,S_BODY);
+        AnalogyCard finalCard=scoredCard(x,y,"f","최종 답 카드",0.8),confusedCard=scoredCard(x,u,"c","이해가 안 됨 카드",0.8);
+        analyze(x.id(),List.of(finalCard,confusedCard),null);
+        feedback(storedAnalogyClaim("최종 답 카드"),"understood");
+        feedback(storedAnalogyClaim("이해가 안 됨 카드"),"confused");
+        assertNull(slot(x,new AnalogyResultRepository.Pair(changed(x,"f"),finalCard.b(),0.8)));
+        assertNull(slot(x,new AnalogyResultRepository.Pair(finalCard.a(),finalCard.b(),0.8)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(x,new AnalogyResultRepository.Pair(changed(x,"c"),confusedCard.b(),0.8)));
+        // 최종 답을 받은 쌍은 대표가 없어져 다른 문단 쌍이 빈자리로 들어간다
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"g"),side(y,"g"),0.1)));
+    }
+
+    @Test void 상대_노트가_세_장을_채웠으면_후보를_거르고_fullCounterparts에_넣되_자기_쌍이_있으면_뺀다() throws Exception {
+        N y=newNote("가득 Y",null,S_BODY),z=newNote("가득 Z",null,S_BODY),x=newNote("가득 X",null,E_BODY);
+        N[] others=new N[3];
+        for(int i=0;i<3;i++) {
+            others[i]=newNote("가득 P"+i,null,E_BODY);
+            analyze(others[i].id(),List.of(scoredCard(others[i],y,"k","가득 카드"+i,0.8-i*0.1)),null);
+        }
+        assertEquals(3,count(y.id()));
+        // 다른 노트 x에서는 y에 자리가 없다. 아직 찬 상대가 아닌 z는 ADD다.
+        assertNull(slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(y,"n"),0.99)));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slot(x,new AnalogyResultRepository.Pair(side(x,"n"),side(z,"n"),0.99)));
+        assertTrue(fullCounterparts(x.id()).contains(y.id()));
+        assertFalse(fullCounterparts(x.id()).contains(z.id()));
+        // 세 장 가운데 하나가 이 노트의 쌍이면 그 쌍을 바꿀 수 있어 가득 찬 상대가 아니다.
+        assertFalse(fullCounterparts(others[0].id()).contains(y.id()));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slot(others[0],new AnalogyResultRepository.Pair(side(others[0],"n"),side(y,"n"),0.99)));
+        assertNull(slot(others[0],new AnalogyResultRepository.Pair(side(others[0],"n"),side(y,"n"),0.1)));
+    }
+
+    @Test void selectForPublish는_교체는_모두_더하기는_빈자리만큼_앞에서부터_남긴다() throws Exception {
+        N n=newNote("게시 N",null,E_BODY),y1=newNote("게시 Y1",null,S_BODY),y2=newNote("게시 Y2",null,S_BODY),y3=newNote("게시 Y3",null,S_BODY),y4=newNote("게시 Y4",null,S_BODY);
+        analyze(n.id(),List.of(scoredCard(n,y1,"e1","기존 1",0.5),scoredCard(n,y2,"e2","기존 2",0.6)),null);
+        assertEquals(2,count(n.id()));
+        AnalogyCard add1=scoredCard(n,y3,"a3","추가 1",0.7),replace=scoredCard(n,y1,"r1","교체",0.9),add2=scoredCard(n,y4,"a4","추가 2",0.7);
+        List<AnalogyCard> candidates=List.of(add1,replace,add2);
+        var pairs=candidates.stream().map(c->new AnalogyResultRepository.Pair(c.a(),c.b(),c.similarity())).toList();
+        var slots=tx.execute(x->analogyResults.available(userId,n.id(),pairs));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slots.get(pairs.get(0)));
+        assertEquals(AnalogyResultRepository.Slot.REPLACE,slots.get(pairs.get(1)));
+        assertEquals(AnalogyResultRepository.Slot.ADD,slots.get(pairs.get(2)));
+        assertEquals(List.of(add1,replace),selected(n.id(),candidates));
+
+        // 빈자리 계산 뒤에 그 카드의 주장이 최종 답을 받으면 게시에서 뺀다.
+        N m=newNote("게시 M",null,E_BODY),w=newNote("게시 W",null,S_BODY);
+        AnalogyCard first=scoredCard(m,w,"q","답받을 카드",0.8);
+        analyze(m.id(),List.of(first),null);
+        AnalogyCard rewritten=new AnalogyCard(changed(m,"q"),first.b(),first.idea(),first.difference(),first.similarity(),first.items());
+        assertEquals(List.of(rewritten),selected(m.id(),List.of(rewritten)));
+        feedback(storedAnalogyClaim("답받을 카드"),"known");
+        assertEquals(List.of(),selected(m.id(),List.of(rewritten)));
+    }
+
+    private AnalogyResultRepository.Slot slot(N note,AnalogyResultRepository.Pair pair) {
+        return tx.execute(x->analogyResults.available(userId,note.id(),List.of(pair))).get(pair);
+    }
+    private Set<UUID> fullCounterparts(UUID note) { return tx.execute(x->analogyResults.fullCounterparts(userId,note)); }
+    private AnalogyCard.Side changed(N n,String key) {
+        return new AnalogyCard.Side(n.id(),0,List.of(n.title()),n.title()+"|"+key+"|0",AiResponseValidator.hash(n.body()+key+"바뀜"));
+    }
+    private List<AnalogyCard> selected(UUID note,List<AnalogyCard> cards) throws Exception {
+        ready();
+        String job=json(call("POST","/api/notes/"+note+"/recommendation-jobs",null).andExpect(status().isAccepted())).path("id").asString();
+        Work claimed=work.claim();assertEquals(UUID.fromString(job),claimed.id());
+        try { return tx.execute(x->analogyResults.selectForPublish(claimed,cards)); }
+        finally { work.complete(claimed,new PipelineOutput(List.of(),List.of(),List.of())); }
+    }
+    private static Set<String> visibleOf(Set<String> claims,JsonNode cards) {
+        return analogyIds(cards).stream().filter(claims::contains).collect(Collectors.toSet());
+    }
+
+    private static Set<String> analogyIds(JsonNode cards) {
+        return cards.valueStream().filter(card->card.path("kind").asString().equals("analogy"))
+                .map(card->card.path("id").asString()).collect(Collectors.toSet());
+    }
+
+    private static Set<String> otherPendingNotes(JsonNode graph,UUID target) {
+        String note=target.toString();
+        return graph.path("pendingNotes").valueStream()
+                .flatMap(pair->java.util.stream.Stream.of(pair.path("a").path("noteId"),pair.path("b").path("noteId")))
+                .map(JsonNode::asString).filter(id->!id.equals(note)).collect(Collectors.toSet());
+    }
+
+    private AnalogyCard scoredCard(N a,N b,String position,String idea,double similarity) {
+        AnalogyCard card=card(a,b,position,idea,DIFFERENCE,item(a,"버스",E1,b,"CPU",S1),item(a,"프레임",E2,b,"time quantum",S2));
+        return new AnalogyCard(card.a(),card.b(),card.idea(),card.difference(),similarity,card.items());
+    }
+
+    private UUID storedAnalogyClaim(String idea) {
+        return jdbc.queryForObject("select claim_id from analysis_result where user_id=? and kind='analogy' and conclusion=?",
+                UUID.class,userId,idea);
+    }
+
     // ---- 답하기 · 챗봇 · 그래프 ----
 
     @Test void 답하기_세_가지와_충돌은_기존_추천과_같은_규칙이고_검토_이벤트는_후보_API에_보이지_않는다() throws Exception {
@@ -294,7 +492,7 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
                 card(e,s,"k",IDEA+"앎",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
                 card(e,s,"c",IDEA+"모름",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
                 w->List.of(result(w,List.of(e.id(),s.id()),"새 결론")));
-        UUID understood=cardById(e.id(),IDEA+"이해"),known=cardById(e.id(),IDEA+"앎"),confused=cardById(e.id(),IDEA+"모름");
+        UUID understood=storedAnalogyClaim(IDEA+"이해"),known=storedAnalogyClaim(IDEA+"앎"),confused=storedAnalogyClaim(IDEA+"모름");
         String conflict=feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"understood")+"/"+feedbackStatus(understood,"known");
         assertEquals("204/204/409",conflict);
         // 비슷한 개념 카드의 답은 recommendation_feedback에만 남고 검토 이벤트·검토 상태는 바뀌지 않는다
@@ -411,7 +609,7 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         analyze(e.id(),List.of(card(e,s,"g1",IDEA+"이해",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
                 card(e,s,"g2",IDEA+"대기",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
                 w->List.of(result(w,List.of(e.id(),c.id()),"새 결론 이해"),result(w,List.of(e.id(),c.id()),"새 결론 대기")));
-        UUID analogyAnswered=cardById(e.id(),IDEA+"이해");
+        UUID analogyAnswered=storedAnalogyClaim(IDEA+"이해");
         UUID conclusionAnswered=json(call("GET","/api/recommendations",null)).path("recommendations").valueStream().filter(x->x.path("conclusion").asString().equals("새 결론 이해")).map(x->UUID.fromString(x.path("id").asString())).findFirst().orElseThrow();
         feedback(analogyAnswered,"understood");feedback(conclusionAnswered,"understood");
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()));
@@ -439,7 +637,7 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
                 card(e,s,"a2",IDEA+"2",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2)),
                 card(e,s,"a3",IDEA+"3",DIFFERENCE,item(e,"버스",E1,s,"CPU",S1),item(e,"프레임 길이 상한",E2,s,"time quantum",S2))),
                 w->List.of(result(w,List.of(e.id(),s.id()),"새 결론1"),result(w,List.of(e.id(),s.id()),"새 결론2"),result(w,List.of(e.id(),s.id()),"새 결론3")));
-        feedback(cardById(e.id(),IDEA+"1"),"understood");feedback(cardById(e.id(),IDEA+"2"),"known");
+        feedback(storedAnalogyClaim(IDEA+"1"),"understood");feedback(storedAnalogyClaim(IDEA+"2"),"known");
         UUID conclusion=conclusionId("새 결론1");feedback(conclusion,"understood");
         Map<String,Integer> counts=new LinkedHashMap<>();
         for(JsonNode item:json(call("GET","/api/recommendations",null)).path("recommendations")) counts.put(item.path("kind").asString()+":"+item.path("conclusion").asString(),item.path("answeredSameNotes").asInt());
@@ -472,7 +670,7 @@ class AnalogyReadIntegrationTest extends McpIntegrationSupport {
         var same=new AnalogyCard.Item[] {item(d,"CPU",S1,e,"버스",E1),item(d,"time quantum",S2,e,"프레임 길이 상한",E2)};
         String dJob=analyze(d.id(),List.of(card(d,e,"z1",IDEA+"이해",DIFFERENCE,same),card(d,e,"z2",IDEA+"앎",DIFFERENCE,same),card(d,s,"z3",IDEA+"모름",DIFFERENCE,item(d,"가",S1,s,"나",S1),item(d,"다",S2,s,"라",S2)),
                 card(d,e,"z4",IDEA+"대기",DIFFERENCE,same)),null);
-        UUID analogyUnderstood=cardById(d.id(),IDEA+"이해"),analogyKnown=cardById(d.id(),IDEA+"앎"),analogyConfused=cardById(d.id(),IDEA+"모름");
+        UUID analogyUnderstood=storedAnalogyClaim(IDEA+"이해"),analogyKnown=storedAnalogyClaim(IDEA+"앎"),analogyConfused=storedAnalogyClaim(IDEA+"모름");
         feedback(analogyUnderstood,"understood");feedback(analogyKnown,"known");feedback(analogyConfused,"confused");
         // 비슷한 개념 답이 새 결론의 답보다 오래됐다: 받아들인 지식을 상한 뒤에 거르면 limit 1 자리를 차지한다
         jdbc.update("update recommendation_feedback f set created_at=now()-interval '2 days' from analysis_result r where r.id=f.result_id and r.kind='analogy' and f.action='understood'");

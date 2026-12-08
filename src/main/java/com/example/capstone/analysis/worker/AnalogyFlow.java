@@ -36,7 +36,10 @@ import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.config.AnalogyProperties;
 import com.example.capstone.analysis.domain.AnalogyCard;
 import com.example.capstone.analysis.repository.AnalogyMemoRepository;
+import com.example.capstone.analysis.repository.AnalogyRecommendationRepository;
 import com.example.capstone.analysis.repository.AnalogyResultRepository;
+import com.example.capstone.analysis.repository.AnalogyResultRepository.Pair;
+import com.example.capstone.analysis.repository.AnalogyResultRepository.Slot;
 import com.example.capstone.analysis.repository.NoteParagraphRepository;
 import com.example.capstone.analysis.repository.NoteParagraphRepository.CandidateNote;
 import com.example.capstone.analysis.repository.NoteParagraphRepository.Position;
@@ -69,7 +72,7 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 public class AnalogyFlow {
     private static final Logger log=LoggerFactory.getLogger(AnalogyFlow.class);
     /** 계약의 상한: 한 요청의 문단·질의, 질의마다 후보, 후보 글, 주제 이름, 다른 주제 수, 대응 작성 시도, 노트당 답 대기 카드. */
-    static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=3;
+    static final int BATCH=8,TOP=50,PICK_TEXT=700,TOPIC=50,OTHER_TOPICS=30,ATTEMPTS=6,CARDS=AnalogyRecommendationRepository.CARD_LIMIT;
     /** 대응 작성을 한 묶음에서 동시에 돌리는 시도 수(보관한 결과를 쓰는 pick은 시도가 아니라 세지 않는다). */
     static final int CONCURRENT_ATTEMPTS=3;
     /** 후보 임베딩을 한 번에 읽는 문단 수(대략). 한 노트의 문단은 나누지 않는다. */
@@ -115,7 +118,10 @@ public class AnalogyFlow {
     }
     /** similarity는 후보 문단 id마다 검색 유사도다. */
     private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
-    private record Pick(Para query,Para candidate,double similarity) { }
+    private record CounterpartScore(UUID note,float similarity) { }
+    private record Pick(Para query,Para candidate,double similarity) {
+        CounterpartScore counterpartScore() { return new CounterpartScore(candidate.noteId(),(float)similarity); }
+    }
     /** 카드 후보 하나의 준비: 다른 노트 본문, 보관 키와 그 보관 결과(없으면 state는 빈 문자열). */
     private record Draft(Pick pick,JsonNode other,String key,JsonNode memo,String state) {
         /** 대응 작성을 새로 부르는 pick인가(card가 attempts를 올리는 경우와 같다). */
@@ -256,46 +262,65 @@ public class AnalogyFlow {
                 Para candidate=chosen.get(r.query().id());
                 if(candidate!=null) picks.add(new Pick(r.query(),candidate,r.similarity().get(candidate.id())));
             }
-            picks.sort(Comparator.comparingDouble((Pick p)->-p.similarity()).thenComparingInt(p->p.query().ordinal()));
-            // 같은 후보 문단은 유사도가 가장 높은 질의에만 쓴다.
-            var used=new HashSet<UUID>();var unique=new ArrayList<Pick>();
-            for(Pick pick:picks) if(used.add(pick.candidate().id())) unique.add(pick);
-            // 이미 정리된 쌍(최종 답이 있음, 또는 근거가 살아 있고 두 문단 글이 그대로인 답 대기 카드)은 대응을 쓰지 않는다.
-            // 시도 6번과 빈자리를 쓰지 않고, 그 답 대기 카드는 그대로 남아 계속 보인다.
-            Map<AnalogyResultRepository.Pair,AnalogyResultRepository.Prior> prior=read(()->results.prior(user,unique.stream().map(this::pair).toList()));
-            var todo=unique.stream().filter(pick->prior.get(pair(pick))!=AnalogyResultRepository.Prior.SETTLED).toList();
+            var pairs=new HashMap<Pick,Pair>();
+            var firstQuery=new HashMap<CounterpartScore,Integer>();
+            for(Pick pick:picks) {
+                pairs.put(pick,pair(pick));
+                firstQuery.merge(pick.counterpartScore(),pick.query().ordinal(),Math::min);
+            }
+            // 유사도가 같은 질의끼리 비교한다. 노트 쌍 사이는 그 점수의 첫 질의 순이고, 같은 쌍 안은 주장 id 순이다.
+            picks.sort(Comparator.comparingDouble((Pick p)->-(float)p.similarity())
+                    .thenComparingInt(p->firstQuery.get(p.counterpartScore()))
+                    .thenComparing(p->pairs.get(p).claim(user).toString()));
+            // 같은 후보 문단을 골랐다면 앞의 질의만 쓴다.
+            var usedParagraphs=new HashSet<UUID>();
+            picks.removeIf(pick->!usedParagraphs.add(pick.candidate().id()));
+            Map<Pair,Slot> available=read(()->results.available(user,id,picks.stream().map(pairs::get).toList()));
+            var todo=picks.stream().filter(pick->available.containsKey(pairs.get(pick))).toList();
+            // 같은 상대 노트는 한 묶음에서 한 번만 시도한다. 앞 후보가 통과하면 뒤의 문단 후보는 건너뛴다.
+            var acceptedNotes=new HashSet<UUID>();
             // 순위 앞에서부터 묶음으로 돌린다. 묶음은 대응 작성을 새로 부르는 pick이 3개(남은 시도 수가 더 적으면 그만큼)가 되는 데서 끊고, 그 앞뒤의 보관한 결과를 쓰는 pick은
             // 같은 묶음에 든다. 묶음 안은 동시에 돌아도 pick마다 결과가 서로 독립이고(같은 글의 쌍은 앞 묶음에 보관된 뒤 읽도록 끊는다), 앞 묶음이 끝난 뒤에야 다음 묶음의
-            // 상태(보관 결과·남은 시도)를 읽으며, 결과는 순위 순서로 받아 빈자리가 차면 그 뒤 pick의 결과는 버린다. 그래서 하나씩 돌릴 때와 같은 카드가 같은 순서로 남고,
+            // 상태(보관 결과·남은 시도)를 읽는다. 결과는 순위 순서로 받으며, 빈자리가 찬 뒤에는 대표 교체만 처리한다.
             // 시도는 묶음마다 남은 수 안이라 합계가 6을 넘지 않는다. 빈자리가 차서 버린 pick의 호출은 이미 나간 것이라 attempts에는 센다.
             int fresh=0,at=0;
-            while(at<todo.size() && fresh<slots && attempts.get()<ATTEMPTS) {
-                var wave=new ArrayList<Draft>();var keys=new HashSet<String>();int room=Math.min(CONCURRENT_ATTEMPTS,ATTEMPTS-attempts.get()),needed=0;
+            while(at<todo.size() && attempts.get()<ATTEMPTS) {
+                var wave=new ArrayList<Draft>();var keys=new HashSet<String>();var waveNotes=new HashSet<UUID>();int room=Math.min(CONCURRENT_ATTEMPTS,ATTEMPTS-attempts.get()),needed=0;
                 RuntimeException broken=null;
+                Slot brokenSlot=null;
                 for(;at<todo.size() && needed<room;at++) {
+                    Pick pick=todo.get(at);UUID counterpart=pick.candidate().noteId();
+                    Slot slot=available.get(pairs.get(pick));
+                    if(acceptedNotes.contains(counterpart) || slot==Slot.ADD && fresh>=slots) continue;
+                    if(waveNotes.contains(counterpart)) break;
                     Draft draft;
-                    // 준비(노트·보관 결과 읽기)가 실패하면 거기서 묶음을 끊는다. 앞 순위 pick은 그대로 돌려 카드를 남기고, 빈자리가 차지 않았고 앞선 실패가 없으면 그 뒤에 던진다.
-                    try { draft=draft(todo.get(at)); } catch(RuntimeException failure) { broken=failure;break; }
+                    // 준비가 실패한 후보 앞까지 실행한다. 그 뒤에도 실패한 후보를 처리할 자리라면 예외를 던진다.
+                    try { draft=draft(pick); } catch(RuntimeException failure) { broken=failure;brokenSlot=slot;break; }
                     if(draft==null) continue;        // 그 사이 바뀐 노트
                     if(!keys.add(draft.key())) break;
+                    waveNotes.add(counterpart);
                     wave.add(draft);
                     if(draft.attempt()) needed++;
                 }
                 List<Made> made=made(wave);
-                for(int i=0;i<wave.size() && fresh<slots;i++) {
+                for(int i=0;i<wave.size();i++) {
+                    Pick pick=wave.get(i).pick();
+                    Slot slot=available.get(pairs.get(pick));
+                    if(slot==Slot.ADD && fresh>=slots) continue;
                     RuntimeException failure=made.get(i).failure();
                     if(failure!=null) {
                         // 이 pick 앞의 카드는 남기고 뒤 순위의 결과는 넣지 않는다. 실패가 여럿이면 all()과 같이 lease 잃음 > 대체 > 그 밖(순위의 첫 실패) 순이다.
                         for(Made later:made.subList(i,made.size())) if(later.failure()!=null && AnalogyFlow.rank(later.failure())>AnalogyFlow.rank(failure)) failure=later.failure();
                         throw failure;
                     }
-                    // 글이 바뀐 답 대기 카드를 다시 쓴 것은 같은 카드라 빈자리를 쓰지 않는다.
+                    // 노트 쌍에 이미 표시되는 카드를 바꾸면 빈자리를 쓰지 않는다.
                     if(made.get(i).card()!=null) {
                         cards.add(made.get(i).card());
-                        if(prior.get(pair(wave.get(i).pick()))!=AnalogyResultRepository.Prior.OPEN) fresh++;
+                        acceptedNotes.add(pick.candidate().noteId());
+                        if(slot==Slot.ADD) fresh++;
                     }
                 }
-                if(broken!=null && fresh<slots) throw broken;
+                if(broken!=null && (brokenSlot==Slot.REPLACE || fresh<slots)) throw broken;
             }
         }
         /** 노트의 최상위 주제 이름과 견줄 후보 노트. */
@@ -303,11 +328,16 @@ public class AnalogyFlow {
             JsonNode root=read(()->paragraphs.root(user,id));
             UUID rootId=root==null?null:UUID.fromString(root.path("id").asString());
             String topicName=root==null?UNASSIGNED:AnalogyText.cut(root.path("name").asString(),TOPIC);
-            List<CandidateNote> notes=read(()->paragraphs.candidateNotes(user,id,rootId,properties.segmentProfile(),index.embeddingProfile()));
+            List<CandidateNote> notes=read(()->{
+                List<CandidateNote> indexed=paragraphs.candidateNotes(user,id,rootId,properties.segmentProfile(),index.embeddingProfile());
+                if(indexed.isEmpty()) return indexed;
+                Set<UUID> full=results.fullCounterparts(user,id);
+                return indexed.stream().filter(candidate->!full.contains(candidate.noteId())).toList();
+            });
             return new Scope(topicName,notes,notes.stream().mapToInt(CandidateNote::paragraphs).sum());
         }
-        private AnalogyResultRepository.Pair pair(Pick pick) {
-            return new AnalogyResultRepository.Pair(side(job.noteId(),pick.query()),side(pick.candidate().noteId(),pick.candidate()));
+        private Pair pair(Pick pick) {
+            return new Pair(side(job.noteId(),pick.query()),side(pick.candidate().noteId(),pick.candidate()),pick.similarity());
         }
         private AnalogyCard.Side side(UUID noteId,Para paragraph) {
             return new AnalogyCard.Side(noteId,0,paragraph.headingPath(),paragraph.positionKey(),paragraph.textSha256());

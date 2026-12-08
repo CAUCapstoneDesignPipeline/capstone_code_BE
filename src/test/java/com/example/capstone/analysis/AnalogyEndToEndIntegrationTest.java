@@ -26,6 +26,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
+import com.example.capstone.analysis.domain.AnalogyCard;
+import com.example.capstone.analysis.repository.AnalogyResultRepository;
 import com.example.capstone.analysis.service.AnalysisWorkService;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
 import com.example.capstone.analysis.worker.AnalogyWorker;
@@ -58,6 +60,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     @Autowired AnalogyWorker analogyWorker;
     @Autowired AiPipelineConfiguration configuration;
     @Autowired AnalysisWorkService work;
+    @Autowired AnalogyResultRepository analogyResults;
 
     @BeforeEach void reset() {
         server.mode="normal";server.requests.clear();server.paths.clear();server.analogy.reset();server.analogyReady=true;
@@ -86,8 +89,8 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertEquals("RECOMMENDED",view.path("outcome").asString());
         List<String> kinds=view.path("recommendations").valueStream().map(c->c.path("kind").asString()).toList();
         assertTrue(kinds.contains("conclusion"),kinds.toString());
-        assertEquals(kinds.indexOf("analogy"),kinds.size()-2,"새 결론 카드 뒤에 비슷한 개념 카드 두 장: "+kinds);
-        List<JsonNode> cards=analogies(view);assertEquals(2,cards.size());
+        assertEquals(kinds.indexOf("analogy"),kinds.size()-1,"새 결론 카드 뒤에 비슷한 개념 카드 한 장: "+kinds);
+        List<JsonNode> cards=analogies(view);assertEquals(1,cards.size());
         String aBody=body(a),bBody=body(b);
         Set<String> headings=new HashSet<>();
         for(JsonNode card:cards) {
@@ -106,37 +109,39 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
             assertEquals(analogy.path("headingPathA"),analogy.path("headingPathB"),"합성 AI는 같은 표지 단어의 절끼리 고른다");
             headings.add(analogy.path("headingPathA").toString());
         }
-        assertEquals(Set.of("[\"독점 절\"]","[\"상한 절\"]"),headings);
+        // 두 문단 쌍의 유사도가 같으면 주장 id가 낮은 쪽이 대표라, 후보 둘의 주장 id를 직접 계산해 보이는 절을 정확히 확인한다.
+        assertEquals(Set.of(representativeHeading(a,b)),headings);
         // 저장 행은 흐름이 넘긴 위치 키·글 해시 그대로다.
         for(var row:jdbc.queryForList("select a_note_id,a_position_key,a_text_sha256,b_note_id,b_position_key,b_text_sha256 from analysis_analogy where job_id=?",job)) {
             assertEquals(a,row.get("a_note_id"));assertEquals(b,row.get("b_note_id"));
             assertEquals(row.get("a_position_key"),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,a,row.get("a_text_sha256")));
             assertEquals(row.get("b_position_key"),jdbc.queryForObject("select position_key from note_paragraph where note_id=? and text_sha256=?",String.class,b,row.get("b_text_sha256")));
         }
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
         // 외부 지식 대기열에는 새 결론 카드만 들어간다.
         assertTrue(jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.job_id=?",Integer.class,job)>0);
         assertEquals(0,jdbc.queryForObject("select count(*) from recommendation_external_knowledge k join analysis_result r on r.id=k.result_id where r.kind='analogy'",Integer.class));
 
-        // 목록: 두 카드가 답 대기로 나오고 주제는 최상위 주제다.
-        UUID first=UUID.fromString(cards.get(0).path("id").asString()),second=UUID.fromString(cards.get(1).path("id").asString());
+        // 목록의 대표 카드는 작업 조회와 같고 주제는 최상위 주제다.
+        UUID first=UUID.fromString(cards.getFirst().path("id").asString());
         Map<String,JsonNode> listed=new LinkedHashMap<>();
         for(JsonNode item:json(call("GET","/api/recommendations",null).andExpect(status().isOk())).path("recommendations"))
             if(item.path("kind").asString().equals("analogy")) listed.put(item.path("id").asString(),item);
-        assertEquals(Set.of(first.toString(),second.toString()),listed.keySet());
+        assertEquals(Set.of(first.toString()),listed.keySet());
         for(JsonNode item:listed.values()) {
             assertEquals("pending",item.path("status").asString());
             assertEquals(network.toString(),item.path("topicA").path("id").asString());assertEquals(os.toString(),item.path("topicB").path("id").asString());
         }
-        // 답하기: 이해함은 그래프 v2의 연결이 되고, 이해가 안 됨은 답 대기로 남는다.
-        assertEquals(204,feedback(first,"understood"));assertEquals(204,feedback(second,"confused"));
+        // 이해가 안 됨은 답 대기로 남고, 이해함은 그래프 v2의 연결이 된다.
+        assertEquals(204,feedback(first,"confused"));
+        assertEquals(List.of(first.toString()),analogies(json(call("GET","/api/recommendations",null))).stream().map(x->x.path("id").asString()).toList());
+        assertEquals(204,feedback(first,"understood"));
         assertEquals(409,feedback(first,"known"));
         JsonNode graph=json(call("GET","/api/graph/bridges",null).andExpect(status().isOk()));
         JsonNode bridge=graph.path("bridges").valueStream().filter(x->x.path("id").asString().equals(first.toString())).findFirst().orElseThrow();
         assertEquals("analogy",bridge.path("kind").asString());assertEquals("understood",bridge.path("status").asString());assertFalse(bridge.path("evidenceLost").asBoolean());
         assertTrue(bridge.path("crossTopic").asBoolean());assertSpan(aBody,bridge.path("a").path("evidence"));
-        assertEquals("confused",graph.path("bridges").valueStream().filter(x->x.path("id").asString().equals(second.toString())).findFirst().orElseThrow().path("status").asString());
-        assertEquals(List.of(second.toString()),analogies(json(call("GET","/api/recommendations",null))).stream().map(x->x.path("id").asString()).toList());
+        assertTrue(analogies(json(call("GET","/api/recommendations",null))).isEmpty());
     }
 
     @Test void 분석_작업은_추천보다_먼저_완료돼_일반_결과가_보이고_카드는_추천_실행이_끝난_뒤에_따로_게시된다() throws Exception {
@@ -163,32 +168,32 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
             server.analogy.release.countDown();
             assertTrue(future.get(30,java.util.concurrent.TimeUnit.SECONDS));
         } finally { server.analogy.release.countDown(); }
-        assertEquals(List.of("completed","2"),run(job,"status","cards"));
-        assertEquals(2,analogies(job(job)).size(),"카드는 추천 실행이 끝난 뒤에 게시된다");
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
+        assertEquals(1,analogies(job(job)).size(),"카드는 추천 실행이 끝난 뒤에 게시된다");
         assertEquals("completed",job(job).path("analogyStatus").asString());
-        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='analogy'",Integer.class,job),"카드는 그 작업의 결과로 붙는다");
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where job_id=? and kind='analogy'",Integer.class,job),"카드는 그 작업의 결과로 붙는다");
     }
 
     @Test void 같은_노트를_다시_분석해도_카드_id가_유지되고_반대쪽_노트에서_찾아도_같은_카드다() throws Exception {
         UUID a=pair("독점","상한"),b=other();
         UUID first=submit(a);run(first);
-        Set<String> ids=ids(analogies(job(first)));assertEquals(2,ids.size());
+        Set<String> ids=ids(analogies(job(first)));assertEquals(1,ids.size());
         server.paths.clear();
         UUID second=submit(a);run(second);
         assertEquals(ids,ids(analogies(job(second))));
         assertEquals(0,count("/analogy/mappings"));
         assertEquals(List.of("completed","0","0"),run(second,"status","attempts","cards"),"답 대기 카드가 살아 있고 글이 그대로인 쌍은 다시 쓰지 않는다");
-        assertEquals(2,analogyRows());
+        assertEquals(1,analogyRows());
         // B를 분석하면 같은 문단 쌍이라 같은 카드이고, A·B는 요청한 노트(B) 기준으로 돈다.
         UUID third=submit(b);run(third);
         List<JsonNode> flipped=analogies(job(third));
         assertEquals(ids,ids(flipped));
         for(JsonNode card:flipped) assertEquals(b.toString(),card.path("evidenceA").path("noteId").asString());
-        assertEquals(2,analogyRows());
+        assertEquals(1,analogyRows());
     }
 
     @Test void 최종_답을_받은_쌍은_다시_쓰지_않고_빈자리도_차지하지_않으며_답_대기_카드는_그대로_남는다() throws Exception {
-        UUID a=pair("독점","상한","선점","경쟁");
+        UUID a=distinctCounterparts("개요","독점","상한","선점","경쟁");
         UUID first=submit(a);run(first);
         assertEquals(List.of("completed","3","3"),run(first,"status","attempts","cards"));
         Map<String,UUID> byHeading=byHeading(analogies(job(first)));
@@ -209,15 +214,12 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
     }
 
     @Test void 근거가_바뀐_쌍은_다시_쓰고_글만_바뀐_답_대기_카드도_다시_쓰되_같은_카드다() throws Exception {
-        UUID a=pair("독점","상한"),b=other();
+        UUID a=distinctCounterparts("개요","독점","상한");
         UUID first=submit(a);run(first);
         Map<String,UUID> before=byHeading(analogies(job(first)));
-        // B의 독점 절 첫 줄(근거)을 고치고, 마지막 절(상한) 끝에 줄을 더한다(그 절의 근거는 그대로).
-        String original=body(b);
-        assertTrue(original.endsWith("규칙을 길게 풀어 쓴다.\n"));
-        String edited=original.replace("첫째 줄은 독점에 관한 시험 설명이다.","첫째 줄은 독점을 고쳐 쓴 시험 설명이다.")+"셋째 줄은 끝에 덧붙인 설명이다.\n";
-        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,b);
-        call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",edited,"version",version))).andExpect(status().isOk());
+        UUID exclusive=counterpart("독점"),limit=counterpart("상한");
+        editBody(exclusive,"B-독점",body(exclusive).replace("첫째 줄은 독점에 관한 시험 설명이다.","첫째 줄은 독점을 고쳐 쓴 시험 설명이다."));
+        editBody(limit,"B-상한",body(limit)+"셋째 줄은 끝에 덧붙인 설명이다.\n");
         assertEquals(1,analogies(job(first)).size(),"근거를 잃은 카드는 보이지 않는다");
         drainIdle();
         server.paths.clear();
@@ -226,8 +228,8 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertEquals(List.of("completed","2"),run(second,"status","cards"));
         List<JsonNode> cards=analogies(job(second));
         assertEquals(before,byHeading(cards),"같은 문단 위치라 카드 id가 유지된다");
-        String bBody=body(b);
         for(JsonNode card:cards) {
+            String bBody=body(UUID.fromString(card.path("evidenceB").path("noteId").asString()));
             assertSpan(bBody,card.path("evidenceB"));
             for(JsonNode mapping:card.path("analogy").path("mappings")) assertSpan(bBody,mapping.path("evidenceB"));
         }
@@ -236,10 +238,42 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertEquals(2,jdbc.queryForObject("select count(distinct claim_id) from analysis_result where kind='analogy' and user_id=?",Integer.class,userId));
     }
 
+    @Test void 상대_노트가_가득_차면_대응을_쓰지_않고_답이_들어오면_빈자리를_다시_쓴다() throws Exception {
+        UUID network=topic("네트워크"),os=topic("운영체제");
+        UUID target=note("상대",os,AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));
+        var sources=new ArrayList<UUID>();
+        for(String marker:List.of("독점","상한","선점","경쟁"))
+            sources.add(note("원본 "+marker,network,AnalogyFlowIntegrationTest.body("개요",marker)));
+        drainIdle();
+
+        UUID firstCard=null;
+        for(UUID source:sources.subList(0,3)) {
+            UUID job=submit(source);run(job);
+            JsonNode card=analogies(job(job)).getFirst();
+            assertEquals(target.toString(),card.path("evidenceB").path("noteId").asString());
+            if(firstCard==null) firstCard=UUID.fromString(card.path("id").asString());
+        }
+        server.paths.clear();
+        UUID blocked=submit(sources.getLast());run(blocked);
+        assertEquals(List.of("skipped","NO_CANDIDATES","0"),run(blocked,"status","reason","attempts"));
+        assertEquals(0,count("/analogy/hypotheses"));
+        assertEquals(0,count("/analogy/rankings"));
+        assertEquals(0,count("/analogy/mappings"));
+        assertEquals(0,count("/verifications/analogies"));
+        assertTrue(analogies(job(blocked)).isEmpty());
+        assertEquals(3,analogyRows());
+
+        assertEquals(204,feedback(firstCard,"known"));
+        UUID reopened=submit(sources.getLast());run(reopened);
+        assertEquals(1,count("/analogy/mappings"));
+        assertEquals(1,analogies(job(reopened)).size());
+        assertEquals(4,analogyRows(),"기존에 답한 카드는 남는다");
+    }
+
     @Test void 새_분석이_흐름을_건너뛰거나_실패해도_앞_분석의_답_대기_카드는_계속_보인다() throws Exception {
         UUID a=pair("A>B","독점","상한");
         UUID first=submit(a);run(first);
-        Set<String> ids=ids(analogies(job(first)));assertEquals(2,ids.size());
+        Set<String> ids=ids(analogies(job(first)));assertEquals(1,ids.size());
         List<UUID> conclusions=jdbc.queryForList("select id from analysis_result where job_id=? and kind<>'analogy'",UUID.class,first);
         assertFalse(conclusions.isEmpty());
         // AI가 이 기능의 profile을 준비하지 않아 건너뜀
@@ -273,15 +307,13 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         UUID failed=submit(a);run(failed);
         assertEquals(List.of("failed","UNAVAILABLE"),run(failed,"status","reason"));
         assertEquals(ids,ids(analogies(job(failed))));
-        assertEquals(2,analogies(json(call("GET","/api/recommendations",null))).size());
+        assertEquals(1,analogies(json(call("GET","/api/recommendations",null))).size());
         for(String id:ids) assertEquals(204,feedback(UUID.fromString(id),"confused"),"그 카드에 답할 수 있다");
         assertFalse(configuration.quarantined());
     }
 
     @Test void 꺼진_계정의_응답은_흐름이_남긴_행이_없을_때와_글자_그대로_같다() throws Exception {
-        UUID network=topic("네트워크"),os=topic("운영체제");
-        UUID a=note("A",network,AnalogyFlowIntegrationTest.body("A>B","독점","상한","선점")),b=note("B",os,AnalogyFlowIntegrationTest.body("B>C","독점","상한","선점"));
-        drainIdle();
+        UUID a=distinctCounterparts("A>B","독점","상한","선점"),b=counterpart("선점");
         UUID first=submit(a);run(first);
         List<JsonNode> cards=analogies(job(first));assertEquals(3,cards.size());
         assertEquals(204,feedback(UUID.fromString(cards.get(0).path("id").asString()),"understood"));
@@ -340,7 +372,7 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         assertTrue(analogies(queued).isEmpty());
         assertTrue(analogyWorker.runOne());
         JsonNode done=job(job);
-        assertEquals("completed",done.path("analogyStatus").asString());assertEquals(ON_KEYS,fields(done));assertEquals(2,analogies(done).size());
+        assertEquals("completed",done.path("analogyStatus").asString());assertEquals(ON_KEYS,fields(done));assertEquals(1,analogies(done).size());
         // MCP 도구는 켜져 있어도 이 필드를 주지 않는다.
         assertFalse(callTool("get_recommendations",Map.of("jobId",job.toString())).toString().contains("analogyStatus"));
         // 추천 실행 기록이 없는 작업에는 키가 없다(카드는 남아 있어도).
@@ -516,6 +548,33 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         lastOther=note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body(linked?"B>C":"개요",all));
         drainIdle();server.paths.clear();server.requests.clear();
         return a;
+    }
+    private UUID distinctCounterparts(String head,String... markers) throws Exception {
+        UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body(head,markers)),os=topic("운영체제");
+        for(String marker:markers) note("B-"+marker,os,AnalogyFlowIntegrationTest.body("B>C",marker));
+        drainIdle();server.paths.clear();server.requests.clear();
+        return a;
+    }
+    private UUID counterpart(String marker) {
+        return jdbc.queryForObject("select id from note where user_id=? and title=?",UUID.class,userId,"B-"+marker);
+    }
+    private void editBody(UUID id,String title,String body) throws Exception {
+        int version=jdbc.queryForObject("select version from note where id=?",Integer.class,id);
+        call("PUT","/api/notes/"+id,mapper.writeValueAsString(Map.of("title",title,"body",body,"version",version))).andExpect(status().isOk());
+    }
+    /** 같은 표지 단어의 절끼리 짝지은 후보 가운데 주장 id가 가장 낮은 쌍의 제목 경로. 유사도가 같을 때 대표가 되는 쪽이다. */
+    private String representativeHeading(UUID a,UUID b) {
+        String best=null,heading=null;
+        for(String marker:List.of("독점","상한")) {
+            var sideA=paragraphSide(a,marker+" 절");var sideB=paragraphSide(b,marker+" 절");
+            String claim=new AnalogyResultRepository.Pair(sideA,sideB,1.0).claim(userId).toString();
+            if(best==null || claim.compareTo(best)<0) { best=claim;heading="[\""+marker+" 절\"]"; }
+        }
+        return heading;
+    }
+    private AnalogyCard.Side paragraphSide(UUID note,String heading) {
+        var row=jdbc.queryForMap("select position_key,text_sha256,heading_path::text path from note_paragraph where note_id=? and heading_path->>-1=?",note,heading);
+        return new AnalogyCard.Side(note,0,List.of(heading),(String)row.get("position_key"),(String)row.get("text_sha256"));
     }
     private UUID lastOther;
     private UUID other() { return lastOther; }

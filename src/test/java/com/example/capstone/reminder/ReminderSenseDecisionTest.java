@@ -138,12 +138,12 @@ class ReminderSenseDecisionTest {
         SensePair[] pairs = pairsOfBusiestNote(id);
         assertTrue(pairs.length > 5, "고정 입력에 판정 쌍이 여섯 개 넘는 노트가 있다: " + pairs.length);
         SensePair target = pairs[0];
-        double[][] passing = {{0.3, 0.3}, {0.31, 0.31}, {1.0, 1.0}};
+        double[][] passing = {{0.9, 0.9}, {0.91, 0.91}, {1.0, 1.0}};
         for (double[] p : passing) {
             List<Mark> got = marks(on, id[0], Set.of(), stored(decision(target, p[0], p[1])));
             assertTrue(got.stream().anyMatch(m -> m.key().equals(target.key())), p[0] + "," + p[1]);
         }
-        double[][] failing = {{0.29, 0.9}, {0.9, 0.29}, {0.0, 0.0}, {0.2999999, 0.3}};
+        double[][] failing = {{0.89, 0.95}, {0.95, 0.89}, {0.0, 0.0}, {0.8999999, 0.9}};
         for (double[] p : failing) {
             List<Mark> got = marks(on, id[0], Set.of(), stored(decision(target, p[0], p[1])));
             assertTrue(got.stream().noneMatch(m -> m.key().equals(target.key())), p[0] + "," + p[1]);

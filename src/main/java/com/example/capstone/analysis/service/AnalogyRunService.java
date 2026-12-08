@@ -155,7 +155,10 @@ public class AnalogyRunService {
             // 분석 작업의 게시와 같이 비활성화 응답이 이 게시 뒤에 선형화되게 공유 잠금을 얻고 마지막으로 확인한다.
             work.lockRuntime();
             if(!gate.stillAllowed()) { status="failed";reason="UNAVAILABLE";cards=List.of(); }
-            else try { analogies.publish(run.work(),cards); } catch(RuntimeException failure) { throw new AnalogyPublishException(failure); }
+            else try {
+                cards=analogies.selectForPublish(run.work(),cards);
+                if(!cards.isEmpty()) analogies.publish(run.work(),cards);
+            } catch(RuntimeException failure) { throw new AnalogyPublishException(failure); }
         }
         Instant finished=skipped?outcome.started():outcome.finished();
         runs.close(run.jobId(),run.userId(),run.token(),status,reason,outcome.queries(),outcome.candidates(),outcome.attempts(),cards.size(),

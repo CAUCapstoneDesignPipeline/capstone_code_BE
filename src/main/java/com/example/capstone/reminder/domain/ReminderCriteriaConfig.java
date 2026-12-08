@@ -68,7 +68,7 @@ public record ReminderCriteriaConfig(
                           "definition_patterns": ["{K}\\\\s*(은|는|이란|란)\\\\s", "{K}\\\\s*[:：]"]},
              "score": {"min": 0, "cap": 5, "weights": {"title": 0.0, "heading": 0.0, "definition": 0.0, "mentions": 0.0, "bold": 0.0}},
              "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0,
-                       "decision": {"enabled": false, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}},
+                       "decision": {"enabled": false, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}},
              "rank": {"current": []}}
             """;
 

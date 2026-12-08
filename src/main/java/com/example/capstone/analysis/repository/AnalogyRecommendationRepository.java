@@ -15,33 +15,31 @@ import tools.jackson.databind.JsonNode;
  */
 @Repository
 public class AnalogyRecommendationRepository {
-    /** 한 작업 조회가 돌려주는 비슷한 개념 카드 수 상한. 노트가 근거인 답 대기 카드의 상한이기도 하다. */
+    /** 한 작업 조회의 카드 상한이자 상대 노트(B)가 등장하는 답 대기 카드의 상한. */
     public static final int CARD_LIMIT=3;
     private final AnalysisStore db;
     public AnalogyRecommendationRepository(AnalysisStore db) { this.db=db; }
 
     private static String open(String extraWhere) {
-        return "with "+AnalogySql.MEMBERS+","+AnalogySql.ANSWERED+"""
-          select jsonb_build_object('id',r.claim_id,'resultId',r.id,'status',coalesce(a.action,'pending'),'revision',r.recommendation_revision,
-            'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords','[]'::jsonb,"""+AnalogySql.CARD+")::text from a_members r"+AnalogySql.NOTE_JOINS+"""
-           left join a_answered a on a.claim_id=r.claim_id
-          where """+AnalogySql.OPEN+extraWhere+" order by r.created_at desc,r.claim_id limit :limit";
+        return "with "+AnalogySql.OPEN_GROUPS+"""
+          select jsonb_build_object('id',r.claim_id,'resultId',r.id,'status',coalesce(r.action,'pending'),'revision',r.recommendation_revision,
+            'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords','[]'::jsonb,"""+AnalogySql.CARD+")::text from a_open r"+AnalogySql.NOTE_JOINS+extraWhere+" order by r.created_at desc,r.claim_id limit :limit";
     }
     /** 사용자가 지금 답할 수 있는 카드. 가장 새 결과가 나온 순(같으면 주장 id 순)이며 최대 {@link RecommendationRepository#OPEN_LIMIT}개다. */
     public List<JsonNode> open(UUID user) {
-        return db.rows(open(""),Map.of("user",user,"limit",RecommendationRepository.OPEN_LIMIT));
+        return db.rows(open(""),Map.of("user",user,"limit",RecommendationRepository.OPEN_LIMIT,"counterpartLimit",CARD_LIMIT));
     }
     /** {@link #open} 가운데 이 노트가 근거 a나 b인 카드. 같은 순서로 최대 limit개. */
     public List<JsonNode> openFor(UUID user,UUID note,int limit) {
-        return db.rows(open(" and (r.a_note_id=:note or r.b_note_id=:note)"),Map.of("user",user,"note",note,"limit",limit));
+        return db.rows(open(" where (r.a_note_id=:note or r.b_note_id=:note)"),Map.of("user",user,"note",note,"limit",limit,"counterpartLimit",CARD_LIMIT));
     }
-    /** 이 노트가 근거(a 또는 b)인 카드 가운데 최종 답이 없고 근거가 살아 있는 것의 수. 이해가 안 됨만 남긴 카드도 센다. */
+    /** 이 노트가 근거(a 또는 b)인 대표 답 대기 카드 수. 이해가 안 됨만 남긴 카드도 센다. */
     public int openCount(UUID user,UUID note) {
         return openCount(db,user,note);
     }
     static int openCount(AnalysisStore db,UUID user,UUID note) {
-        JsonNode row=db.one("with "+AnalogySql.MEMBERS+","+AnalogySql.ANSWERED+" select jsonb_build_object('count',count(*))::text from a_members r left join a_answered a on a.claim_id=r.claim_id"
-                +" where "+AnalogySql.OPEN+" and (r.a_note_id=:note or r.b_note_id=:note)",Map.of("user",user,"note",note));
+        JsonNode row=db.one("with "+AnalogySql.OPEN_GROUPS+" select jsonb_build_object('count',count(*))::text from a_open r"
+                +" where r.a_note_id=:note or r.b_note_id=:note",Map.of("user",user,"note",note,"counterpartLimit",CARD_LIMIT));
         return row==null?0:row.path("count").asInt();
     }
     /**
