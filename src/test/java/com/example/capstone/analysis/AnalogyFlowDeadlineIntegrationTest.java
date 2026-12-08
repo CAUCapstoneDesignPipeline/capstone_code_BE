@@ -38,7 +38,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 2초로 줄여 호출 시간 초과를 짧게 확인하고, 흐름 마감(flowLimit)은 5초로 줄인다.
- * 흐름 마감은 추천 worker가 돌리기 시작할 때부터 세고(분석 작업의 마감과 무관하다, docs #69), 일반 분석이 도는 동안 임베딩 차례를 기다린 시간만큼 늦춘다.
+ * 흐름 마감은 추천 worker가 돌리기 시작할 때부터 세고(분석 작업의 마감과 무관하다, docs #69), 임베딩 차례를 기다린 시간과 임베딩 요청이 걸린 시간만큼 늦춘다(docs #85,
+ * 그 시험은 AnalogyFlowEmbeddingTimeIntegrationTest).
  * 호출 시간 초과를 보는 시험의 앞 단계는 합성 응답이라 흐름 마감에 닿지 않고, 느린 응답(0.8초)은 호출 제한보다 충분히 짧게 둔다.
  * 어느 경우에도 작업은 이미 성공해 기존 결과가 게시돼 있고 AI 격리가 일어나지 않는다.
  */
@@ -98,8 +99,9 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
             note("B-"+marker,os,AnalogyFlowIntegrationTest.body("개요",marker));
         drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
-        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
-        for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
+        // LLM 단계는 호출마다 1초(호출 제한 2초보다 짧다). 임베딩 시간은 흐름 마감에서 빠지므로 임베딩은 늦추지 않고 LLM 단계만 늦춘다.
+        // 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
+        for(String path:List.of("/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:1000");
         server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && !request.path("a").path("quote").asString().contains("독점")?"sleep:3000":null;
         UUID job=submit(a);run(job);
         var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint-5000 late from analysis_analogy_run where job_id=?",job);
