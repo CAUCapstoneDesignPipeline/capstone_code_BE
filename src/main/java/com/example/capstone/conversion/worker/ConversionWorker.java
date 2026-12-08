@@ -39,7 +39,11 @@ public class ConversionWorker {
                         JsonNode response=wire.validate(future.get(timeout,TimeUnit.MILLISECONDS),request,job.path("engine_revision").asString());
                         if(!closing.get() && !lost.get())service.finish(user,id,lease,request,response,null);return true;
                     } catch(TimeoutException timeout) { failure="TIMEOUT"; }
-                    catch(ExecutionException exception) { if(exception.getCause() instanceof DocumentConverter.Retryable)failure="UNAVAILABLE";else {failure="CONVERSION_FAILED";break;} }
+                    catch(ExecutionException exception) {
+                        if(exception.getCause() instanceof DocumentConverter.Retryable)failure="UNAVAILABLE";
+                        else if(exception.getCause() instanceof DocumentConverter.Failure known) { failure=known.code();break; }
+                        else {failure="CONVERSION_FAILED";break;}
+                    }
                     catch(RejectedExecutionException unavailable) { failure="UNAVAILABLE";break; }
                     catch(ConversionWire.InvalidOutput invalid) { failure="INVALID_OUTPUT";break; }
                     finally { if(future!=null && !future.isDone())future.cancel(true); }

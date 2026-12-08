@@ -2,6 +2,7 @@ package com.example.capstone.reminder.config;
 
 import java.io.IOException;
 import java.io.InputStream;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
  * 시작하지 않는다. 값의 정본은 AI experiments/reminder/configs/production.json이고 이 파일은 그 복사본이다.
  */
 @Configuration
+@EnableConfigurationProperties(ReminderSenseProperties.class)
 public class ReminderCriteriaConfiguration {
     static final String RESOURCE = "/reminder/criteria.json";
 

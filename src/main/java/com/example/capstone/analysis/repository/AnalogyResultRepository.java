@@ -2,6 +2,7 @@ package com.example.capstone.analysis.repository;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,7 +19,7 @@ import com.example.capstone.analysis.domain.AnalysisResultKind;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 
 /**
- * 비슷한 개념 카드의 저장. 흐름은 publish·openCardCount·prior만 부른다.
+ * 비슷한 개념 카드의 저장. 흐름은 대응 작성 전과 게시 직전에 답 대기 카드의 여유를 확인한다.
  * 카드 하나는 analysis_result(kind=analogy) 한 행, analysis_analogy 한 행, analysis_analogy_item 2~3행이다.
  * 근거는 analysis_result_evidence가 아니라 analysis_analogy_item에 둔다(노트를 직접 가리킨다).
  * 지문과 주장은 사용자 + 종류 + 두 쪽(노트 id, 문단 위치 키)이며 두 쪽을 노트 id 순으로 놓아 방향이 없다.
@@ -57,48 +58,97 @@ public class AnalogyResultRepository {
     }
 
     /**
-     * 그 노트가 근거(a 또는 b)인 비슷한 개념 카드 가운데 최종 답이 없고 근거가 살아 있는 것의 수. 노트당 상한 3장을 볼 때 쓴다.
+     * 그 노트가 근거(a 또는 b)인 대표 답 대기 카드 수. 지금 노트의 빈자리를 계산할 때 쓴다.
      * 이해가 안 됨만 남긴 카드도 답 대기라 센다. 근거 문장이 지금 본문에 없거나 노트가 지워진 카드는 세지 않는다.
      */
     public int openCardCount(UUID userId, UUID noteId) {
         return AnalogyRecommendationRepository.openCount(db,userId,noteId);
     }
 
-    /** 흐름이 대응을 쓰기 전에 보는 문단 쌍 하나. 방향은 상관없다(지문이 두 쪽을 노트 id 순으로 놓는다). */
-    public record Pair(AnalogyCard.Side a, AnalogyCard.Side b) { }
-    /**
-     * 그 쌍의 카드가 이미 있을 때의 상태. SETTLED는 다시 쓰지 않는다: 최종 답(이해함·알고 있던 내용)이 있거나, 답 대기 카드
-     * (답이 없거나 이해가 안 됨만 남김)의 근거가 살아 있고 두 문단의 글(textSha256)이 그 카드를 쓸 때와 같다.
-     * OPEN은 근거가 살아 있는 답 대기 카드가 있지만 문단 글이 바뀌었다: 다시 쓸 수 있고, 다시 써도 같은 카드라 답 대기 카드 수가 늘지 않는다.
-     */
-    public enum Prior { SETTLED, OPEN }
+    /** 생성할 자리가 없고 지금 노트의 대표 카드로 교체할 수도 없는 상대 노트. */
+    public Set<UUID> fullCounterparts(UUID user,UUID note) {
+        var full=new HashSet<UUID>();
+        for(JsonNode row:db.rows("with "+AnalogySql.OPEN_GROUPS+"""
+          select to_jsonb(b_note_id)::text from a_open group by b_note_id
+          having count(*)>=:counterpartLimit and not bool_or(a_note_id=:note)
+          """,Map.of("user",user,"note",note,"counterpartLimit",AnalogyRecommendationRepository.CARD_LIMIT))) {
+            full.add(UUID.fromString(row.asString()));
+        }
+        return full;
+    }
+
+    /** a는 지금 작업의 노트이며 검색 유사도는 DB에 저장하는 real 정밀도로 비교한다. */
+    public record Pair(AnalogyCard.Side a, AnalogyCard.Side b, double similarity) {
+        public UUID claim(UUID user) {
+            return AnalysisResultRepository.claimId(AiResponseValidator.hash("analogy-claim-v1"+RS+input(user,a,b)));
+        }
+    }
+
+    public enum Slot { ADD, REPLACE }
 
     /**
-     * 문단 쌍마다 이미 정리됐는지(계약 "같은 추천으로 보는 기준"). 지문은 {@link #publish}와 같은 식이며 주장의 가장 새 결과와 그 주장의 답으로 정한다.
-     * 결과에 없는 쌍은 카드가 없거나, 있어도 근거를 잃은 답 대기 카드다(다시 쓰면 답 대기 카드가 하나 는다).
+     * 상대 노트가 상한에 닿았거나 다른 문단 쌍이 대표가 될 후보는 거른다. 이미 최종 답이 있거나 문단 글이
+     * 그대로인 카드도 다시 쓰지 않는다. 결과에 없는 후보는 대응 작성에 시도나 빈자리를 쓰지 않는다.
      */
-    public Map<Pair,Prior> prior(UUID userId, List<Pair> pairs) {
-        var claims=new LinkedHashMap<Pair,UUID>();
-        for(Pair pair:pairs) if(pair.a()!=null && pair.b()!=null && pair.a().noteId()!=null && pair.b().noteId()!=null)
-            claims.put(pair,AnalysisResultRepository.claimId(AiResponseValidator.hash("analogy-claim-v1"+RS+input(userId,pair.a(),pair.b()))));
-        if(claims.isEmpty()) return Map.of();
-        var rows=new java.util.HashMap<UUID,JsonNode>();
-        for(JsonNode row:db.rows("with "+AnalogySql.MEMBERS+","+AnalogySql.ANSWERED+"""
-          select jsonb_build_object('claim',r.claim_id,'action',a.action,'intact',r.intact,
-           'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256)::text
-          from a_members r left join a_answered a on a.claim_id=r.claim_id where r.claim_id in (:claims)
-          """,Map.of("user",userId,"claims",List.copyOf(new HashSet<>(claims.values())))))
-            rows.put(UUID.fromString(row.path("claim").asString()),row);
-        var out=new LinkedHashMap<Pair,Prior>();
-        claims.forEach((pair,claim)->{
-            JsonNode row=rows.get(claim);if(row==null) return;
-            String action=row.path("action").asString("");
-            if(action.equals("understood") || action.equals("known")) { out.put(pair,Prior.SETTLED);return; }
-            if(!row.path("intact").asBoolean()) return;
-            out.put(pair,same(row,pair.a()) && same(row,pair.b())?Prior.SETTLED:Prior.OPEN);
-        });
-        return out;
+    public Map<Pair,Slot> available(UUID user,UUID note,List<Pair> pairs) {
+        if(pairs.isEmpty()) return Map.of();
+        return availability(user,note,pairs).matches();
     }
+
+    private record Availability(Map<Pair,Slot> matches,int openCount) { }
+
+    private Availability availability(UUID user,UUID note,List<Pair> pairs) {
+        var claims=new LinkedHashMap<Pair,UUID>();
+        for(Pair pair:pairs) claims.put(pair,pair.claim(user));
+        var requested=claims.entrySet().stream().map(entry->Map.of(
+                "claim",entry.getValue(),"note",entry.getKey().b().noteId(),"similarity",(float)entry.getKey().similarity())).toList();
+        JsonNode snapshot=db.one("with "+AnalogySql.OPEN_GROUPS+"""
+          select jsonb_build_object('matches',coalesce(jsonb_agg(match),'[]'::jsonb),
+            'openCount',(select count(*) from a_open where a_note_id=:note or b_note_id=:note))::text
+          from (
+          select jsonb_build_object('claim',p.claim,'intact',r.intact,'replaces',visible.claim_id is not null,
+            'aNote',r.a_note_id,'bNote',r.b_note_id,'aSha',r.a_text_sha256,'bSha',r.b_text_sha256) match
+          from jsonb_to_recordset(cast(:picks as jsonb)) p(claim uuid,note uuid,similarity real)
+          left join a_members r on r.claim_id=p.claim
+          left join a_answered a on a.claim_id=p.claim
+          left join a_open visible on (visible.a_note_id=:note and visible.b_note_id=p.note)
+                                   or (visible.b_note_id=:note and visible.a_note_id=p.note)
+          where (a.action is null or a.action='confused')
+            and (visible.b_note_id=p.note or (select count(*) from a_open o where o.b_note_id=p.note)<:counterpartLimit)
+            and not exists (
+              select from a_pairs other where other.pair_rank<=2 and other.claim_id<>p.claim
+                and ((other.a_note_id=:note and other.b_note_id=p.note) or (other.b_note_id=:note and other.a_note_id=p.note))
+                and (other.similarity>p.similarity or (other.similarity=p.similarity and other.claim_id<p.claim))
+            )
+          ) eligible
+          """,Map.of("user",user,"note",note,"picks",db.json(requested),"counterpartLimit",AnalogyRecommendationRepository.CARD_LIMIT));
+        var rows=new HashMap<UUID,JsonNode>();
+        for(JsonNode row:snapshot.path("matches")) rows.put(UUID.fromString(row.path("claim").asString()),row);
+        var out=new HashMap<Pair,Slot>();
+        claims.forEach((pair,claim)->{
+            JsonNode row=rows.get(claim);
+            if(row==null || (row.path("intact").asBoolean() && same(row,pair.a()) && same(row,pair.b()))) return;
+            out.put(pair,row.path("replaces").asBoolean()?Slot.REPLACE:Slot.ADD);
+        });
+        return new Availability(out,snapshot.path("openCount").asInt());
+    }
+
+    /** 게시 트랜잭션에서 사용자 잠금을 잡은 뒤, 대응 작성 중 바뀐 답과 빈자리를 다시 확인한다. */
+    public List<AnalogyCard> selectForPublish(Work work,List<AnalogyCard> cards) {
+        List<Pair> pairs=cards.stream().map(card->new Pair(card.a(),card.b(),card.similarity())).toList();
+        Availability snapshot=availability(work.userId(),work.noteId(),pairs);
+        int slots=AnalogyRecommendationRepository.CARD_LIMIT-snapshot.openCount();
+        var selected=new ArrayList<AnalogyCard>();
+        for(int i=0;i<cards.size();i++) {
+            Slot slot=snapshot.matches().get(pairs.get(i));
+            if(slot==Slot.REPLACE || slot==Slot.ADD && slots>0) {
+                selected.add(cards.get(i));
+                if(slot==Slot.ADD) slots--;
+            }
+        }
+        return selected;
+    }
+
     /** 카드를 쓸 때의 그 쪽 문단 글이 지금과 같은가. 카드의 a·b는 그 결과를 낸 작업 기준이라 노트 id로 맞춘다. */
     private static boolean same(JsonNode row,AnalogyCard.Side side) {
         String note=side.noteId().toString();

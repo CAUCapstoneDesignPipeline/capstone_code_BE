@@ -27,19 +27,17 @@ class DeleteIntegrationTest extends ApiIntegrationSupport {
     @Container @ServiceConnection
     static final PostgreSQLContainer postgres=new PostgreSQLContainer("postgres:16.15");
     @Test
-    void deletesOnlyOwnedEvidenceFreeNotesAndUnassignsTopicsWithoutChangingVersion() throws Exception {
-        UUID topic=topic("topic"),plain=note("plain",topic,"body"),guarded=note("guarded",topic,"quote");
+    void deletesOnlyOwnedNotesEvenWithEvidenceAndUnassignsTopicsWithoutChangingVersion() throws Exception {
+        UUID topic=topic("topic"),plain=note("plain",topic,"body"),cited=note("cited",topic,"quote"),kept=note("kept",topic,"quote");
         call("DELETE","/api/notes/"+plain,null,otherBearer).andExpect(status().isNotFound());
         call("DELETE","/api/notes/"+plain,null).andExpect(status().isNoContent());
         call("GET","/api/notes/"+plain,null).andExpect(status().isNotFound());
-        jdbc.update("insert into evidence_span (user_id,note_id,note_version,start_offset,end_offset,quote) values (?,?,0,0,5,'quote')",userId,guarded);
-        String before=call("GET","/api/notes/"+guarded,null).andReturn().getResponse().getContentAsString();
-        call("DELETE","/api/notes/"+guarded,null).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("NOTE_DELETE_BLOCKED"))
-                .andExpect(jsonPath("$.error.message").value("근거가 연결된 노트는 아직 삭제할 수 없습니다."))
-                .andExpect(jsonPath("$.error.details").doesNotExist());
-        assertThat(call("GET","/api/notes/"+guarded,null).andReturn().getResponse().getContentAsString()).isEqualTo(before);
-        assertThat(jdbc.queryForObject("select status from evidence_span where note_id=?",String.class,guarded)).isEqualTo("valid");
+        // 근거로 쓰인 노트도 지운다(#217). 근거 구간은 지우지 않고 근거 소실로 남긴다.
+        jdbc.update("insert into evidence_span (user_id,note_id,note_version,start_offset,end_offset,quote) values (?,?,0,0,5,'quote')",userId,cited);
+        call("DELETE","/api/notes/"+cited,null).andExpect(status().isNoContent());
+        call("GET","/api/notes/"+cited,null).andExpect(status().isNotFound());
+        assertThat(jdbc.queryForObject("select status||':'||(note_id is null) from evidence_span where user_id=?",String.class,userId)).isEqualTo("lost:true");
+        UUID guarded=kept;
         jdbc.update("update note set version=4,updated_at='2020-01-01T00:00:00Z' where id=?",guarded);
         call("DELETE","/api/topics/"+topic,null,otherBearer).andExpect(status().isNotFound());
         call("DELETE","/api/topics/"+topic,null).andExpect(status().isNoContent());

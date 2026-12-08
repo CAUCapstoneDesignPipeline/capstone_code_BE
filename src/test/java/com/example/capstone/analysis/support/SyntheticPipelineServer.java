@@ -24,7 +24,13 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     /** 비슷한 개념 추천 다섯 요청의 대역. analogyReady가 true일 때만 readiness에 그 profile이 나오고 임베딩이 표지 단어 벡터가 된다(AI_ANALOGY_LLM). */
     public final SyntheticAnalogy analogy=new SyntheticAnalogy();
     public volatile boolean analogyReady;
+    /** 비슷한 개념 추천이 아닌 경로(일반 분석)에 이 상태로 답한다. 경로 → HTTP 상태(503이면 AI의 SERVICE_UNAVAILABLE 본문). */
+    public final java.util.Map<String,Integer> generalFailures=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String mode="normal";
+    /** null이 아니면 /extract가 본문에 글자 그대로 있는 이 이름들을 개념으로 낸다(언급은 나오는 곳마다, 근거·관계는 없다). 알림 시험용. */
+    public volatile List<String> keywords;
+    /** 경로(/internal/v1 뒤) → 처리기. 있으면 인증을 확인한 뒤 그 경로의 요청을 이 처리기가 답한다. */
+    public final java.util.Map<String,com.sun.net.httpserver.HttpHandler> handlers=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String readiness="ready";
     public volatile java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(0),release=new java.util.concurrent.CountDownLatch(0);
     public volatile boolean calculation;
@@ -60,17 +66,25 @@ public final class SyntheticPipelineServer implements AutoCloseable {
         try {
             server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);server.setExecutor(executor);
             server.createContext("/",exchange->{
+                String[] tracked={null};
                 try(exchange) {
                     if(!("Bearer "+TOKEN).equals(exchange.getRequestHeaders().getFirst("Authorization"))) { exchange.sendResponseHeaders(401,-1);return; }
                     String path=exchange.getRequestURI().getPath().replaceFirst("^/internal/v1","");JsonNode response;
+                    var handler=handlers.get(path);if(handler!=null) { handler.handle(exchange);return; }
                     if(path.equals("/health/ready")) {
                         if(readiness.equals("timeout"))Thread.sleep(4000);
                         if(readiness.equals("unavailable")) { exchange.sendResponseHeaders(503,-1);return; }
-                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);if(analogyReady)SyntheticAnalogy.PROFILES.forEach(((ArrayNode)ready.path("profileVersions"))::add);response=ready;
+                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1","explanation-hybrid-3")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);if(analogyReady)SyntheticAnalogy.PROFILES.forEach(((ArrayNode)ready.path("profileVersions"))::add);response=ready;
                     } else {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
                         JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
+                        Integer failed=SyntheticAnalogy.handles(path)?null:generalFailures.get(path);
+                        if(failed!=null) {
+                            byte[] raw="{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(failed,raw.length);exchange.getResponseBody().write(raw);return;
+                        }
                         if(SyntheticAnalogy.handles(path) || analogyReady && path.equals("/embeddings")) {
+                            tracked[0]=path;analogy.begin(path);
                             var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
                             if(reply!=null) {
                                 byte[] raw=reply.body().getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");
@@ -84,6 +98,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     String correlation=exchange.getRequestHeaders().getFirst("X-Request-Id");if(correlation!=null) exchange.getResponseHeaders().set("X-Request-Id",correlation);
                     exchange.sendResponseHeaders(200,encoded.length);exchange.getResponseBody().write(encoded);
                 } catch(Exception e) { throw new java.io.IOException("Synthetic response failed",e); }
+                finally { if(tracked[0]!=null) analogy.end(tracked[0]); }
             });server.start();
         } catch(Exception e) { throw new IllegalStateException(e); }
     }
@@ -97,11 +112,21 @@ public final class SyntheticPipelineServer implements AutoCloseable {
         switch(path) {
             case "/extract" -> {
                 JsonNode doc=q.path("note");String body=doc.path("body").asString();ArrayNode concepts=r.putArray("concepts"),evidence=r.putArray("evidence"),relations=r.putArray("relations");
+                List<String> names=keywords;
+                if(names!=null) {
+                    int ref=0;
+                    for(String name:names) {
+                        if(!body.contains(name)) continue;
+                        var c=concepts.addObject().put("ref","k"+(ref++)).put("label",name).put("confidence",1);var mentions=c.putArray("mentions");
+                        for(int at=body.indexOf(name);at>=0;at=body.indexOf(name,at+1)) mentions.addObject().put("startOffset",at).put("endOffset",at+name.length()).put("quote",name);
+                    }
+                    break;
+                }
                 if(body.length()<3 || body.charAt(1)!='>') break;
                 String left=body.substring(0,1),right=body.substring(2,3);
                 concept(concepts,"left",left,0);concept(concepts,"right",right,2);
                 ObjectNode span=span(doc,0,3,false);span.put("ref","e1");evidence.add(span);
-                relations.addObject().put("ref","r1").put("sourceRef","left").put("targetRef","right").put("typeCode","supports").put("confidence",1).putArray("evidenceRefs").add("e1");
+                relations.addObject().put("ref","r1").put("sourceRef","left").put("targetRef","right").put("typeCode",mode.equals("no-rule")?"opposes":"supports").put("confidence",1).putArray("evidenceRefs").add("e1");
             }
             case "/embeddings" -> {
                 r.put("dimensions",1024);ArrayNode items=r.putArray("items");for(var input:q.path("items")) { var item=items.addObject();item.set("itemId",input.path("itemId"));if(analogyReady) { item.set("vector",SyntheticAnalogy.vector(mapper,input.path("text").asString()));continue; }ArrayNode v=item.putArray("vector");for(int i=0;i<1024;i++) v.add(i==0?1.0:0.0); }
@@ -129,6 +154,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     var bridge=link.putArray("bridges").addObject().put("label",body.substring(2,3)).put("candidateLabel",other.substring(0,1)).put("confidence",1).put("candidateConfidence",1).put("contribution",1);
                     bridge.set("evidence",span(note,2,3,true));bridge.set("candidateEvidence",span(candidate,0,1,true));
                     var route=link.putArray("paths").addObject().put("source",body.substring(0,1)).put("bridge",body.substring(2,3)).put("target",other.substring(2,3)).put("proposedTypeCode",mode.equals("bad-composition")?"opposes":"supports");
+                    if(mode.equals("no-rule")) route.putNull("proposedTypeCode");
                     ArrayNode steps=route.putArray("steps");linkStep(steps,note,1);linkStep(steps,candidate,2);
                 }
             }
@@ -204,6 +230,6 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     }
     private void concept(ArrayNode values,String ref,String label,int offset) { var c=values.addObject().put("ref",ref).put("label",label).put("confidence",1);c.putArray("mentions").addObject().put("startOffset",offset).put("endOffset",offset+1).put("quote",label); }
     private ObjectNode span(JsonNode doc,int start,int end,boolean note) { var s=mapper.createObjectNode().put("startOffset",start).put("endOffset",end).put("quote",doc.path("body").asString().substring(start,end));if(note)s.set("noteId",doc.path("noteId"));return s; }
-    private void linkStep(ArrayNode values,JsonNode doc,int order) { String body=doc.path("body").asString();var step=values.addObject().put("stepOrder",order).put("noteId",doc.path("noteId").asString()).put("fromLabel",body.substring(0,1)).put("toLabel",body.substring(2,3)).put("typeCode","supports");step.putArray("evidence").add(span(doc,0,3,true));step.putArray("context"); }
+    private void linkStep(ArrayNode values,JsonNode doc,int order) { String body=doc.path("body").asString();var step=values.addObject().put("stepOrder",order).put("noteId",doc.path("noteId").asString()).put("fromLabel",body.substring(0,1)).put("toLabel",body.substring(2,3)).put("typeCode",mode.equals("no-rule")?"opposes":"supports");step.putArray("evidence").add(span(doc,0,3,true));step.putArray("context"); }
     @Override public void close() { server.stop(0);executor.shutdownNow(); }
 }

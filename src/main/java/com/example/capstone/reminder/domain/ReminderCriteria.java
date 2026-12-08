@@ -138,7 +138,7 @@ public final class ReminderCriteria {
         Set<String> out = new TreeSet<>(PYTHON_ORDER);
         for (String key : current.keys()) {
             if (passesKey(key, corpus, dismissed)) {
-                eligible(current.topic(), current.when(), currentKeys, key, corpus).forEach(c -> out.add(c.id()));
+                eligible(current.topic(), current.when(), currentKeys, key, corpus, true).forEach(c -> out.add(c.id()));
             }
         }
         return out;
@@ -160,35 +160,7 @@ public final class ReminderCriteria {
             if (!passesKey(key, corpus, dismissed)) {
                 continue;
             }
-            Best best = null;
-            for (Candidate candidate : eligible(note.topic(), note.when(), currentKeys, key, corpus)) {
-                Note source = details.get(candidate.id());
-                if (source == null) {
-                    throw new IllegalArgumentException("본문을 읽지 않은 예전 노트다: " + candidate.id());
-                }
-                Concept sourceConcept = source.concepts().stream().filter(c -> c.key().equals(key)).findFirst()
-                        .orElseThrow(() -> new IllegalArgumentException("노트 " + source.id() + "의 key 목록과 개념이 다르다: " + key));
-                Index index = indexes.computeIfAbsent(source.id(), id -> new Index(source.body()));
-                List<Pattern> patterns = definitions.computeIfAbsent(key, this::definitionPatterns);
-                Integer sentence = definitionSentence(index, sourceConcept, patterns, budget);
-                if (sentence == null) {
-                    continue;   // 설명한 노트가 아니다(정의 꼴 문장 없음)
-                }
-                ReminderText.Sentence s = index.sentences.get(sentence);
-                String text = source.body().substring(s.start(), s.end());
-                if (source.liveBody() != null && !source.liveBody().contains(text)) {
-                    continue;   // 서버만: 그 문장이 지금 본문에 없다
-                }
-                double score = score(key, source.title());
-                if (score < config.scoreMin()) {
-                    continue;
-                }
-                Best next = new Best(score, sourceConcept.mentions().size(), source.when(), source.id(), candidate.timing(),
-                        new Source(source.id(), s.start(), s.end(), text));
-                if (best == null || next.compareTo(best) < 0) {
-                    best = next;
-                }
-            }
+            Best best = best(note, key, currentKeys, true, corpus, details, indexes, definitions, budget);
             if (best == null || concept.mentions().isEmpty()) {
                 continue;
             }
@@ -202,10 +174,173 @@ public final class ReminderCriteria {
             }
             found.add(new Ranked(prefix, new Mark(key, concept.label(), best.timing(), first, best.source(), best.score(), best.mentions())));
         }
-        found.sort(Comparator.<Ranked, int[]>comparing(Ranked::prefix, Arrays::compare)
-                .thenComparing(r -> r.mark().score(), ReminderCriteria::descending)
-                .thenComparing(r -> r.mark().mentions(), Comparator.reverseOrder())
-                .thenComparing(r -> r.mark().key(), PYTHON_ORDER));
+        found.sort(RANKED_ORDER);
+        return found.subList(0, Math.min(found.size(), config.maxMarks())).stream().map(Ranked::mark).toList();
+    }
+
+    /**
+     * key 하나의 가장 좋은 예전 노트(criteria.pick_best). applySense면 다른 뜻 문턱(6번 기준)으로 거르고, 아니면 거르지 않는다(판정 쌍).
+     * 설명한 노트·문장·점수·지금 본문에 문장이 남아 있는지는 두 경우 모두 본다. 없으면 null.
+     */
+    private Best best(Note note, String key, Set<String> currentKeys, boolean applySense, Corpus corpus, Map<String, Note> details,
+            Map<String, Index> indexes, Map<String, List<Pattern>> definitions, Budget budget) {
+        Best best = null;
+        for (Candidate candidate : eligible(note.topic(), note.when(), currentKeys, key, corpus, applySense)) {
+            Note source = details.get(candidate.id());
+            if (source == null) {
+                throw new IllegalArgumentException("본문을 읽지 않은 예전 노트다: " + candidate.id());
+            }
+            Concept sourceConcept = source.concepts().stream().filter(c -> c.key().equals(key)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("노트 " + source.id() + "의 key 목록과 개념이 다르다: " + key));
+            Index index = indexes.computeIfAbsent(source.id(), id -> new Index(source.body()));
+            List<Pattern> patterns = definitions.computeIfAbsent(key, this::definitionPatterns);
+            Integer sentence = definitionSentence(index, sourceConcept, patterns, budget);
+            if (sentence == null) {
+                continue;   // 설명한 노트가 아니다(정의 꼴 문장 없음)
+            }
+            ReminderText.Sentence s = index.sentences.get(sentence);
+            String text = source.body().substring(s.start(), s.end());
+            if (source.liveBody() != null && !source.liveBody().contains(text)) {
+                continue;   // 서버만: 그 문장이 지금 본문에 없다
+            }
+            double score = score(key, source.title());
+            if (score < config.scoreMin()) {
+                continue;
+            }
+            Best next = new Best(score, sourceConcept.mentions().size(), source.when(), source.id(), candidate.timing(),
+                    new Source(source.id(), s.start(), s.end(), text));
+            if (best == null || next.compareTo(best) < 0) {
+                best = next;
+            }
+        }
+        return best;
+    }
+
+    /** 표시의 순서(criteria.marks의 정렬): 지금 노트에서의 비중, 점수 내림차순, 예전 노트 언급 수 내림차순, key 오름차순. */
+    private static final Comparator<Ranked> RANKED_ORDER = Comparator.<Ranked, int[]>comparing(Ranked::prefix, Arrays::compare)
+            .thenComparing(r -> r.mark().score(), ReminderCriteria::descending)
+            .thenComparing(r -> r.mark().mentions(), Comparator.reverseOrder())
+            .thenComparing(r -> r.mark().key(), PYTHON_ORDER);
+
+    // ---------------------------------------------------------------- 다른 뜻 판정 쌍 (docs #77)
+
+    /**
+     * 다른 뜻 판정 쌍 하나(api/rules.md "켜져 있을 때의 계산 차례"의 2, criteria.py marks(..., decisions=)의 판정을 물은 쌍).
+     * 지금 노트의 key에 6번 기준(다른 뜻 문턱)을 따지지 않고 고른 가장 좋은 예전 노트다. current는 지금 노트에서 그 key의 맨 앞 언급,
+     * currentSentence는 그 언급이 든 문장(어느 문장에도 들지 않으면 언급 자리의 글자), source는 예전 노트와 정의 꼴 문장(조회의 source.quote)이다.
+     * 두 문장은 노트 본문의 글자 그대로이고 AI에 보내거나 해시를 낼 때는 {@link ReminderSense#fit}으로 맞춘다.
+     * timing·score·mentions는 표시의 순서를 정한 값으로, 판정이 통과시키면 이 쌍이 그대로 표시가 된다.
+     */
+    public record SensePair(String key, String label, Mention current, String currentSentence, String timing, Source source, double score, int mentions) {
+        /** 맞춘 두 문장의 해시({@link ReminderSense#hash}). 판정을 저장하고 찾는 키의 한 부분이다. */
+        public String sentenceSha256() {
+            return ReminderSense.hash(currentSentence, source.text());
+        }
+
+        /** 이 쌍이 판정을 통과시킨 표시. */
+        public Mark mark() {
+            return new Mark(key, label, timing, current, source, score, mentions);
+        }
+    }
+
+    /**
+     * 본문까지 읽어야 하는 노트 id(판정 쌍): 표시할 수 있는 key마다 주제·시점 조건을 지나는 예전 노트(6번 기준은 따지지 않는다).
+     * {@link #sources}가 고른 노트를 모두 담는다. 지금 노트는 넣지 않는다.
+     */
+    public Set<String> senseSources(String noteId, Corpus corpus, Set<String> dismissed) {
+        Keys current = corpus.require(noteId);
+        Set<String> out = new TreeSet<>(PYTHON_ORDER);
+        for (String key : current.keys()) {
+            if (passesKey(key, corpus, dismissed)) {
+                eligible(current.topic(), current.when(), Set.of(), key, corpus, false).forEach(c -> out.add(c.id()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 지금 노트 note의 판정 쌍(api/rules.md "켜져 있을 때의 계산 차례"의 1·2): 그만 보기·모양·흔한 키워드(3·4·7번)를 지나는 key마다,
+     * 1·2·5번 기준을 만족한 예전 노트 가운데 "예전 노트와 문장"의 순서로 가장 앞선 하나. 그런 노트가 없거나 지금 노트에 언급이 없는 key는 쌍이 없다.
+     * 결과는 조회가 표시를 늘어놓는 순서다(예전 노트 쪽 항목은 쌍의 예전 노트로 본다). 상한(max_marks)으로 자르지 않는다.
+     * corpus·details는 {@link #marks(Note, Corpus, Map, Set)}와 같고 details에는 {@link #senseSources}가 고른 노트가 본문까지 있어야 한다.
+     * 정규식은 이 호출 하나에서 {@link #REGEX_LIMIT} 안에 끝나야 한다(넘으면 {@link RegexTimeoutException}).
+     */
+    public List<SensePair> sensePairs(Note note, Corpus corpus, Map<String, Note> details, Set<String> dismissed) {
+        corpus.require(note.id());
+        Budget budget = new Budget(System.nanoTime() + REGEX_LIMIT.toNanos());
+        Map<String, List<Pattern>> definitions = new HashMap<>();
+        Map<String, Index> indexes = new HashMap<>();
+        Current current = new Current(note);
+        List<Ranked> found = new ArrayList<>();
+        Map<String, SensePair> pairs = new HashMap<>();   // key마다 하나
+        for (Concept concept : note.concepts()) {
+            String key = concept.key();
+            if (!passesKey(key, corpus, dismissed)) {
+                continue;
+            }
+            Best best = best(note, key, Set.of(), false, corpus, details, indexes, definitions, budget);
+            if (best == null || concept.mentions().isEmpty()) {
+                continue;
+            }
+            Mention first = concept.mentions().stream().sorted(MENTION_ORDER).findFirst().orElseThrow();
+            int[] prefix = config.rankCurrent().isEmpty() ? NO_PREFIX : rankPrefix(current.view(concept));
+            SensePair pair = new SensePair(key, concept.label(), first, current.sentence(first), best.timing(), best.source(), best.score(), best.mentions());
+            pairs.put(key, pair);
+            found.add(new Ranked(prefix, pair.mark()));
+        }
+        found.sort(RANKED_ORDER);
+        return found.stream().map(r -> pairs.get(r.mark().key())).toList();
+    }
+
+    /**
+     * 저장된 판정을 쓰는 표시(api/rules.md "전에 배운 내용 알림"의 계산 차례, criteria.py marks(..., decisions=)의 3b 경로).
+     * 판정 사용 설정이 꺼져 있거나 stored가 비어 있으면 {@link #marks(Note, Corpus, Map, Set)}와 같다(판정 경로가 없다).
+     * 켜져 있으면 key마다 먼저 6번 기준 없이 고른 가장 좋은 예전 노트(판정 쌍)를 구해, 그 쌍에 쓸 수 있는 판정({@link ReminderSense#usable})이 있으면
+     * 그 key는 판정만으로 정한다: 두 확률이 문턱 이상이면 그 쌍이 후보이고 아니면 그 key는 표시하지 않는다(다른 예전 노트로 넘어가지 않는다).
+     * 쓸 수 있는 판정이 없으면 그 key는 6번 기준을 적용한 지금의 계산 그대로다. 정렬과 상한은 {@link #marks(Note, Corpus, Map, Set)}와 같다.
+     * stored는 이 사용자·이 노트의 판정만 담는다({@link ReminderSense#byPair}). details에는 {@link #senseSources}가 고른 노트가 본문까지 있어야 한다.
+     * 정규식은 이 호출 하나에서 {@link #REGEX_LIMIT} 안에 끝나야 한다(넘으면 {@link RegexTimeoutException}).
+     */
+    public List<Mark> marks(Note note, Corpus corpus, Map<String, Note> details, Set<String> dismissed, Map<List<String>, ReminderSense.Decision> stored) {
+        ReminderCriteriaConfig.SenseDecision setting = config.senseDecision();
+        if (!setting.enabled() || stored.isEmpty()) {
+            return marks(note, corpus, details, dismissed);
+        }
+        corpus.require(note.id());
+        Budget budget = new Budget(System.nanoTime() + REGEX_LIMIT.toNanos());
+        Set<String> currentKeys = senseKeys(note.concepts().stream().map(Concept::key).toList(), corpus);
+        Map<String, List<Pattern>> definitions = new HashMap<>();
+        Map<String, Index> indexes = new HashMap<>();
+        Current current = new Current(note);
+        List<Ranked> found = new ArrayList<>();
+        for (Concept concept : note.concepts()) {
+            String key = concept.key();
+            if (!passesKey(key, corpus, dismissed) || concept.mentions().isEmpty()) {
+                continue;
+            }
+            Best best = best(note, key, Set.of(), false, corpus, details, indexes, definitions, budget);   // 판정을 물은 쌍
+            if (best == null) {
+                continue;   // 6번 기준을 더해도 예전 노트가 생기지 않는다
+            }
+            Mention first = concept.mentions().stream().sorted(MENTION_ORDER).findFirst().orElseThrow();
+            SensePair pair = new SensePair(key, concept.label(), first, current.sentence(first), best.timing(), best.source(), best.score(), best.mentions());
+            ReminderSense.Decision decision = ReminderSense.usable(pair, stored, setting.promptVersion());
+            Mark mark;
+            if (decision == null) {
+                Best now = best(note, key, currentKeys, true, corpus, details, indexes, definitions, budget);   // 쓸 수 있는 판정이 없다: 지금의 계산
+                if (now == null) {
+                    continue;
+                }
+                mark = new Mark(key, concept.label(), now.timing(), first, now.source(), now.score(), now.mentions());
+            } else if (ReminderSense.passes(decision, setting)) {
+                mark = pair.mark();
+            } else {
+                continue;   // 판정이 거른 key는 다른 예전 노트로 넘어가지 않는다
+            }
+            int[] prefix = config.rankCurrent().isEmpty() ? NO_PREFIX : rankPrefix(current.view(concept));
+            found.add(new Ranked(prefix, mark));
+        }
+        found.sort(RANKED_ORDER);
         return found.subList(0, Math.min(found.size(), config.maxMarks())).stream().map(Ranked::mark).toList();
     }
 
@@ -262,6 +397,25 @@ public final class ReminderCriteria {
             this.title = ReminderKeyword.normalize(note.title());
             this.index = new Index(note.body());
             this.bold = ReminderText.boldSpans(note.body());
+        }
+
+        /**
+         * 언급 하나가 든 문장(criteria._current_sentence). 어느 문장에도 들지 않으면 언급 자리의 글자이고, 위치가 본문을 벗어나면 언급의 글자(surface)다.
+         * 위치는 파이썬 글자 경계로 맞춘다.
+         */
+        String sentence(Mention mention) {
+            String body = note.body();
+            int start = ReminderText.boundary(body, mention.start());
+            Integer si = index.sentenceAt(start);
+            if (si != null) {
+                ReminderText.Sentence s = index.sentences.get(si);
+                return body.substring(s.start(), s.end());
+            }
+            int end = ReminderText.boundary(body, mention.end());
+            if (start < 0 || end > body.length() || start > end) {
+                return mention.surface();
+            }
+            return body.substring(start, end);
         }
 
         /** 제목은 token 방식, 제목줄과 굵은 글씨는 언급의 시작이 든 문장과 언급 전체가 든 구간으로 본다(파이썬 글자 경계에 맞춘다). */
@@ -328,7 +482,7 @@ public final class ReminderCriteria {
     }
 
     /** key를 가진 노트(id 순) 가운데 주제·시점·다른 뜻 조건을 지나는 예전 노트. */
-    private List<Candidate> eligible(String topic, Long when, Set<String> currentKeys, String key, Corpus corpus) {
+    private List<Candidate> eligible(String topic, Long when, Set<String> currentKeys, String key, Corpus corpus, boolean applySense) {
         List<Candidate> out = new ArrayList<>();
         for (String id : corpus.holders(key)) {
             Keys source = corpus.require(id);
@@ -339,7 +493,7 @@ public final class ReminderCriteria {
             if (timing == null) {
                 continue;
             }
-            if (config.senseOn()) {
+            if (applySense && config.senseOn()) {
                 Double overlap = corpus.topicOverlap(topic, source.topic(), config.maxDf());
                 if (overlap != null && overlap < config.minTopicOverlap()) {
                     continue;

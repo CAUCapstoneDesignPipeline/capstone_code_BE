@@ -15,6 +15,7 @@ import com.example.capstone.global.exception.ErrorCode;
 import com.example.capstone.global.response.ErrorResponse;
 import com.example.capstone.mcp.oauth.McpOAuthSettings;
 import com.example.capstone.mcp.oauth.McpTokenAudienceFilter;
+import com.example.capstone.user.repository.AppUserRepository;
 import java.util.List;
 
 import org.springframework.context.annotation.Bean;
@@ -39,7 +40,7 @@ public class SecurityConfig {
     @Bean
     SecurityFilterChain apiSecurity(HttpSecurity http, AuthenticationErrorHandler errors,
             Environment environment, UrlBasedCorsConfigurationSource source, ObjectMapper mapper,
-            McpOAuthSettings mcpOAuth) throws Exception {
+            McpOAuthSettings mcpOAuth, AppUserRepository users) throws Exception {
         CorsFilter corsFilter = new CorsFilter(source);
         corsFilter.setCorsProcessor(new DefaultCorsProcessor() {
             @Override
@@ -53,6 +54,8 @@ public class SecurityConfig {
         DefaultBearerTokenResolver bearer = new DefaultBearerTokenResolver();
         http.addFilterBefore(corsFilter, BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(new McpTokenAudienceFilter(mcpOAuth, errors), BearerTokenAuthenticationFilter.class)
+                // 탈퇴한 계정의 토큰(앱·MCP)은 서명이 맞아도 401이다.
+                .addFilterAfter(new AccountPresenceFilter(users, errors), McpTokenAudienceFilter.class)
                 .cors(cors -> cors.disable())
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

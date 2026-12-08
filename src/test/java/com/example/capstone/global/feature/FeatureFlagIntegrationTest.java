@@ -24,7 +24,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 기능 플래그(설계서 5장): 저장·조회·변경과 graph_v2가 꺼졌을 때 GET /graph/bridges의 404.
- * analogy(docs #55)·reminder(docs #59)의 세 단계(꺼짐·개발자 계정만·전체)와 audience 처리, 꺼진 계정의 GET /features가 이전과 같음.
+ * analogy(docs #55)·reminder(docs #59)·connections_home·folder_link(docs #63)·login_tutorial(docs #71)·in_note_find·convert_handwriting(docs #73)의 세 단계(꺼짐·개발자 계정만·전체)와 audience 처리, 꺼진 계정의 GET /features가 이전과 같음.
  */
 @SpringBootTest(properties = {"capstone.developer.emails=dev@example.com"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
@@ -34,6 +34,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     private static final String FLAG = "/api/developer/features/graph_v2";
     private static final String ANALOGY = "/api/developer/features/analogy";
     private static final String REMINDER = "/api/developer/features/reminder";
+    private static final String LOGIN_TUTORIAL = "/api/developer/features/login_tutorial";
     /** 이 기능을 더하기 전의 GET /features 응답(세 플래그가 모두 꺼졌을 때). */
     private static final String FEATURES_BEFORE = "{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false}";
 
@@ -50,7 +51,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     @BeforeEach
     void reset() {
         jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now(),"
-                + "audience=case when key in ('analogy','reminder','connections_home','folder_link') then 'developers' else 'all' end");
+                + "audience=case when key in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting') then 'developers' else 'all' end");
         developerUser = users.saveAndFlush(new AppUser("dev@example.com", "개발자", Instant.now()));
         developer = tokens.issue(developerUser.getId());
     }
@@ -68,26 +69,25 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(7, list.path("features").size());
+        assertEquals(10, list.path("features").size());
         JsonNode analogy = list.path("features").get(0);
         assertEquals("analogy", analogy.path("key").asString());
         assertFalse(analogy.path("enabled").asBoolean(true));
         assertEquals("developers", analogy.path("audience").asString());
-        for (int index : new int[] {1, 2}) {
-            JsonNode scoped = list.path("features").get(index);
-            assertEquals(index == 1 ? "connections_home" : "folder_link", scoped.path("key").asString());
+        java.util.Map<Integer, String> scopedKeys = java.util.Map.of(1, "connections_home", 2, "convert_handwriting", 3, "folder_link",
+                7, "in_note_find", 8, "login_tutorial", 9, "reminder");
+        for (var entry : scopedKeys.entrySet()) {
+            JsonNode scoped = list.path("features").get(entry.getKey());
+            assertEquals(entry.getValue(), scoped.path("key").asString());
             assertFalse(scoped.path("enabled").asBoolean(true));
             assertEquals("developers", scoped.path("audience").asString());
         }
-        assertEquals("graph_v2_sand", list.path("features").get(4).path("key").asString());
-        assertFalse(list.path("features").get(4).path("enabled").asBoolean(true));
-        assertEquals("graph_v2_starfield", list.path("features").get(5).path("key").asString());
+        assertEquals("graph_v2_sand", list.path("features").get(5).path("key").asString());
         assertFalse(list.path("features").get(5).path("enabled").asBoolean(true));
-        JsonNode reminder = list.path("features").get(6);
-        assertEquals("reminder", reminder.path("key").asString());
-        assertFalse(reminder.path("enabled").asBoolean(true));
-        assertEquals("developers", reminder.path("audience").asString());
-        JsonNode flag = list.path("features").get(3);
+        assertFalse(list.path("features").get(5).has("audience"));
+        assertEquals("graph_v2_starfield", list.path("features").get(6).path("key").asString());
+        assertFalse(list.path("features").get(6).path("enabled").asBoolean(true));
+        JsonNode flag = list.path("features").get(4);
         assertEquals("graph_v2", flag.path("key").asString());
         assertFalse(flag.path("enabled").asBoolean(true));
         assertTrue(flag.has("updatedBy") && flag.path("updatedBy").isNull());
@@ -298,7 +298,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         assertEquals(0, jdbc.queryForObject("select count(*) from feature_flag where enabled or updated_by is not null", Integer.class));
         assertEquals("developers", storedAudience());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting')", String.class));
     }
 
     @Test
@@ -398,7 +398,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         JsonNode untouched = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2_sand");
         assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(untouched));
         assertTrue(untouched.path("updatedBy").isNull());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting')", String.class));
     }
 
     @Test
@@ -461,6 +461,187 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,"
                 + "\"connectionsHomeEnabled\":true}", body(call("GET", "/api/features", null, otherBearer)));
         call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 로그인_튜토리얼이_꺼져_있으면_모든_계정의_features가_이전과_글자_그대로_같다() throws Exception {
+        assertEquals("developers", storedAudience("login_tutorial"));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, bearer)));
+        call("GET", "/api/features", null, developer).andExpect(jsonPath("$.loginTutorialEnabled").doesNotExist());
+
+        // 꺼진 채로 audience만 all이 저장돼 있어도 켜지지 않는다
+        jdbc.update("update feature_flag set audience='all' where key='login_tutorial'");
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertFalse(featureFlags.loginTutorialEnabled(developerUser.getId()));
+        assertFalse(featureFlags.loginTutorialEnabled(otherId));
+    }
+
+    @Test
+    void 로그인_튜토리얼의_개발자_계정만_단계에서는_개발자_계정에만_loginTutorialEnabled가_온다() throws Exception {
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.key").value("login_tutorial")).andExpect(jsonPath("$.audience").value("developers"));
+
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"loginTutorialEnabled\":true}",
+                body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, bearer)));
+        assertTrue(featureFlags.loginTutorialEnabled(developerUser.getId()));
+        assertFalse(featureFlags.loginTutorialEnabled(otherId));
+        assertFalse(featureFlags.loginTutorialEnabled(java.util.UUID.randomUUID()));
+        // 다른 플래그와 따로다
+        assertFalse(featureFlags.analogyEnabled(developerUser.getId()));
+        assertFalse(featureFlags.reminderEnabled(developerUser.getId()));
+    }
+
+    @Test
+    void 로그인_튜토리얼의_전체_단계에서는_모든_계정에_loginTutorialEnabled가_온다() throws Exception {
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.audience").value("all"));
+        String only = "{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"loginTutorialEnabled\":true}";
+        assertEquals(only, body(call("GET", "/api/features", null, developer)));
+        assertEquals(only, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(only, body(call("GET", "/api/features", null, bearer)));
+        assertTrue(featureFlags.loginTutorialEnabled(otherId));
+        call("GET", "/api/graph/bridges", null).andExpect(status().isNotFound());
+
+        // 계정별 플래그를 모두 켜면 loginTutorialEnabled는 folderLinkEnabled 다음에 온다
+        for (String key : new String[] {"analogy", "reminder", "connections_home", "folder_link"}) {
+            call("PUT", "/api/developer/features/" + key, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk());
+        }
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,"
+                + "\"analogyEnabled\":true,\"reminderEnabled\":true,\"connectionsHomeEnabled\":true,\"folderLinkEnabled\":true,"
+                + "\"loginTutorialEnabled\":true}", body(call("GET", "/api/features", null, otherBearer)));
+    }
+
+    @Test
+    void 로그인_튜토리얼도_개발자_API로_세_단계를_오가고_audience_규칙이_analogy와_같다() throws Exception {
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(jsonPath("$.audience").value("all"));
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true}", developer).andExpect(status().isOk()).andExpect(jsonPath("$.audience").value("all"));
+        assertEquals("all", storedAudience("login_tutorial"));
+
+        // 끄면 developers로 되돌리고, 끌 때 audience가 와도 같다
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":false,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.audience").value("developers"));
+        assertEquals("developers", storedAudience("login_tutorial"));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true}", developer).andExpect(jsonPath("$.audience").value("developers"));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+        JsonNode narrowed = json(call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true,\"audience\":\"developers\"}", developer)
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store")));
+        assertEquals(java.util.List.of("key", "enabled", "audience", "updatedBy", "updatedAt"), fields(narrowed));
+        assertEquals(narrowed, flag(json(call("GET", "/api/developer/features", null, developer)), "login_tutorial"));
+
+        for (String body : new String[] {"{\"enabled\":true,\"audience\":\"everyone\"}", "{\"enabled\":true,\"audience\":\"ALL\"}",
+                "{\"enabled\":true,\"audience\":null}", "{\"enabled\":false,\"audience\":[\"all\"]}"}) {
+            call("PUT", LOGIN_TUTORIAL, body, developer).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.details.fields[0].field").value("audience"))
+                    .andExpect(jsonPath("$.error.details.fields[0].reason").value("invalid"));
+        }
+        call("PUT", LOGIN_TUTORIAL, "{\"enabled\":true,\"audience\":\"all\"}").andExpect(status().isForbidden());
+        assertEquals("developers", storedAudience("analogy"));
+        assertEquals("developers", storedAudience("reminder"));
+    }
+
+    /** 노트 안에서 찾기(in_note_find)와 필기 변환(convert_handwriting)의 플래그 키와 GET /features의 필드 이름. */
+    private static final String[][] NOTE_FIND_AND_HANDWRITING = {{"in_note_find", "inNoteFindEnabled"}, {"convert_handwriting", "convertHandwritingEnabled"}};
+
+    @Test
+    void 노트_안에서_찾기와_필기_변환이_꺼져_있으면_모든_계정의_features가_이전과_글자_그대로_같다() throws Exception {
+        for (String[] flag : NOTE_FIND_AND_HANDWRITING) {
+            assertEquals("developers", storedAudience(flag[0]));
+            assertFalse(flag(json(call("GET", "/api/developer/features", null, developer)), flag[0]).path("enabled").asBoolean(true));
+            call("GET", "/api/features", null, developer).andExpect(jsonPath("$." + flag[1]).doesNotExist());
+        }
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, bearer)));
+
+        // 꺼진 채로 audience만 all이 저장돼 있어도 켜지지 않는다
+        jdbc.update("update feature_flag set audience='all' where key in ('in_note_find','convert_handwriting')");
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+        assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+        assertFalse(featureFlags.inNoteFindEnabled(developerUser.getId()));
+        assertFalse(featureFlags.convertHandwritingEnabled(otherId));
+    }
+
+    @Test
+    void 노트_안에서_찾기와_필기_변환의_개발자_계정만_단계에서는_개발자_계정에만_그_필드가_온다() throws Exception {
+        for (String[] flag : NOTE_FIND_AND_HANDWRITING) {
+            call("PUT", "/api/developer/features/" + flag[0], "{\"enabled\":true}", developer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.key").value(flag[0])).andExpect(jsonPath("$.audience").value("developers"));
+            assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"" + flag[1] + "\":true}",
+                    body(call("GET", "/api/features", null, developer)));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, bearer)));
+            call("PUT", "/api/developer/features/" + flag[0], "{\"enabled\":false}", developer).andExpect(status().isOk());
+        }
+        call("PUT", "/api/developer/features/in_note_find", "{\"enabled\":true}", developer).andExpect(status().isOk());
+        assertTrue(featureFlags.inNoteFindEnabled(developerUser.getId()));
+        assertFalse(featureFlags.inNoteFindEnabled(otherId));
+        assertFalse(featureFlags.inNoteFindEnabled(java.util.UUID.randomUUID()));
+        // 다른 플래그와 따로다
+        assertFalse(featureFlags.convertHandwritingEnabled(developerUser.getId()));
+        assertFalse(featureFlags.loginTutorialEnabled(developerUser.getId()));
+        assertFalse(featureFlags.analogyEnabled(developerUser.getId()));
+    }
+
+    @Test
+    void 노트_안에서_찾기와_필기_변환의_전체_단계에서는_모든_계정에_오고_loginTutorialEnabled_다음에_온다() throws Exception {
+        call("PUT", "/api/developer/features/convert_handwriting", "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true)).andExpect(jsonPath("$.audience").value("all"));
+        String only = "{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"convertHandwritingEnabled\":true}";
+        assertEquals(only, body(call("GET", "/api/features", null, developer)));
+        assertEquals(only, body(call("GET", "/api/features", null, otherBearer)));
+        assertEquals(only, body(call("GET", "/api/features", null, bearer)));
+        assertTrue(featureFlags.convertHandwritingEnabled(otherId));
+        assertFalse(featureFlags.inNoteFindEnabled(otherId));
+
+        // 계정별 플래그를 모두 켜면 inNoteFindEnabled·convertHandwritingEnabled는 loginTutorialEnabled 다음에 이 차례로 온다
+        for (String key : new String[] {"analogy", "reminder", "connections_home", "folder_link", "login_tutorial", "in_note_find"}) {
+            call("PUT", "/api/developer/features/" + key, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(status().isOk());
+        }
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,"
+                + "\"analogyEnabled\":true,\"reminderEnabled\":true,\"connectionsHomeEnabled\":true,\"folderLinkEnabled\":true,"
+                + "\"loginTutorialEnabled\":true,\"inNoteFindEnabled\":true,\"convertHandwritingEnabled\":true}",
+                body(call("GET", "/api/features", null, otherBearer)));
+    }
+
+    @Test
+    void 노트_안에서_찾기와_필기_변환도_개발자_API로_세_단계를_오가고_audience_규칙이_analogy와_같다() throws Exception {
+        for (String[] flag : NOTE_FIND_AND_HANDWRITING) {
+            String path = "/api/developer/features/" + flag[0];
+            call("PUT", path, "{\"enabled\":true,\"audience\":\"all\"}", developer).andExpect(jsonPath("$.audience").value("all"));
+            call("PUT", path, "{\"enabled\":true}", developer).andExpect(status().isOk()).andExpect(jsonPath("$.audience").value("all"));
+            assertEquals("all", storedAudience(flag[0]));
+
+            // 끄면 developers로 되돌리고, 끌 때 audience가 와도 같다
+            call("PUT", path, "{\"enabled\":false,\"audience\":\"all\"}", developer).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.enabled").value(false)).andExpect(jsonPath("$.audience").value("developers"));
+            assertEquals("developers", storedAudience(flag[0]));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, developer)));
+            assertEquals(FEATURES_BEFORE, body(call("GET", "/api/features", null, otherBearer)));
+
+            JsonNode narrowed = json(call("PUT", path, "{\"enabled\":true,\"audience\":\"developers\"}", developer)
+                    .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store")));
+            assertEquals(java.util.List.of("key", "enabled", "audience", "updatedBy", "updatedAt"), fields(narrowed));
+            assertEquals(narrowed, flag(json(call("GET", "/api/developer/features", null, developer)), flag[0]));
+
+            for (String body : new String[] {"{\"enabled\":true,\"audience\":\"everyone\"}", "{\"enabled\":true,\"audience\":\"ALL\"}",
+                    "{\"enabled\":true,\"audience\":null}", "{\"enabled\":false,\"audience\":[\"all\"]}"}) {
+                call("PUT", path, body, developer).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error.details.fields[0].field").value("audience"))
+                        .andExpect(jsonPath("$.error.details.fields[0].reason").value("invalid"));
+            }
+            call("PUT", path, "{\"enabled\":true,\"audience\":\"all\"}").andExpect(status().isForbidden());
+            call("PUT", path, "{\"enabled\":false}", developer).andExpect(status().isOk());
+        }
+        assertEquals("developers", storedAudience("analogy"));
+        assertEquals("developers", storedAudience("login_tutorial"));
     }
 
     private JsonNode flag(JsonNode list, String key) {

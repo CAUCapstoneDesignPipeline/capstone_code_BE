@@ -46,6 +46,25 @@ public class Note {
         // Even a same-content save is a versioned operation.
         this.updatedAt=now.isAfter(updatedAt)?now:updatedAt.plusNanos(1000);
     }
+    /**
+     * 연결한 폴더의 파일 하나로 만든 노트(#216). 출처는 folder이고 이 앱에서는 읽기 전용이다.
+     * seq는 이 노트를 본 동기화의 번호(note_link.sync_seq)이며 끝낼 때 사라짐 표시를 가르는 데 쓴다.
+     */
+    public static Note linked(UUID userId,UUID topicId,String title,String body,UUID linkId,String path,String sha256,Instant modifiedAt,int seq,Instant now) {
+        Note note=new Note(userId,topicId,title,body,now);
+        note.source=SOURCE_FOLDER; note.linkId=linkId; note.externalPath=path; note.externalSha256=sha256;
+        note.externalModifiedAt=modifiedAt; note.externalSeenSeq=seq; note.externalMissing=false;
+        return note;
+    }
+    /** 동기화로 바깥 파일의 바뀐 본문을 받는다. 제목과 주제는 그대로이고 version은 1 오른다. */
+    public void syncBody(String body,String sha256,Instant modifiedAt,int seq,Instant now) {
+        this.body=body; this.externalSha256=sha256; this.externalModifiedAt=modifiedAt; this.externalSeenSeq=seq; this.externalMissing=false;
+        this.updatedAt=now.isAfter(updatedAt)?now:updatedAt.plusNanos(1000);
+    }
+    /** 연결된 노트(출처 folder)는 이 앱에서 제목·본문을 고치거나 주제를 옮길 수 없다. 연결을 끊고 남긴 노트도 같다. */
+    public boolean isReadOnly() { return SOURCE_FOLDER.equals(source); }
+    /** 예시 노트 넣기로 들어온 노트에 묶음 이름을 붙인다. 노트를 고쳐도 지워지지 않는다. */
+    public void markExample(String set) { this.exampleSet=set; }
     public long getInputRevision() { return inputRevision; }
     public UUID getUserId() { return userId; }
     public UUID getId() { return id; }

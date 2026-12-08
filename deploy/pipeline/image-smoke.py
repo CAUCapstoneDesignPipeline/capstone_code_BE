@@ -8,10 +8,8 @@ import time
 import urllib.request
 import urllib.error
 import uuid
-import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'host'))
-from manifest import AI_OFF_SMOKE
+AI_OFF_SMOKE = {'path':'/api/capabilities','expected':{'analysisEnabled':False,'graphEnabled':False,'discoveriesEnabled':False}}
 from smoke_cleanup import LABEL, record, cleanup
 
 IMAGE=os.environ.get('TEST_IMAGE','capstone-ci:test')

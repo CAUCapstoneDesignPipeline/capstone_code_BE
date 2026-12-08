@@ -24,6 +24,7 @@ import com.example.capstone.user.repository.AppUserRepository;
 
 @Service
 public class NoteService {
+    public static final String READ_ONLY_MESSAGE="연결한 폴더에서 온 노트는 여기서 고치거나 옮길 수 없습니다. 원래 쓰던 앱에서 고친 뒤 다시 연결하세요.";
     private final NoteRepository notes;
     private final AppUserRepository users;
     private final TopicService topics;
@@ -53,6 +54,7 @@ public class NoteService {
         String body=TextValidation.body(request.body());
         lock(userId);
         Note note=owned(userId,id,true);
+        requireWritable(note);
         if(note.getVersion()!=request.version()) {
             throw new ApiException(ErrorCode.NOTE_CONFLICT,"다른 곳에서 이 노트가 먼저 수정되었습니다.",Map.of("current",NoteResponse.from(note)));
         }
@@ -68,6 +70,7 @@ public class NoteService {
     public NoteResponse move(UUID userId,UUID id,UUID destination) {
         lock(userId);
         Note note=owned(userId,id,false);
+        requireWritable(note);
         if(destination!=null) { topics.owned(userId,destination); }
         if(notes.titleExists(userId,destination,note.getTitle(),id)) { throw moveDuplicate(note.getTitle()); }
         try {
@@ -88,15 +91,32 @@ public class NoteService {
     private ApiException moveDuplicate(String title) {
         return new ApiException(ErrorCode.NOTE_TITLE_TAKEN,"옮길 주제에 같은 제목의 노트가 있어 옮기지 못했습니다.",Map.of("titles",List.of(title)));
     }
+    /**
+     * 추천의 근거로 쓰인 노트도 지운다(#217, rules.md "삭제와 탈퇴"). NOTE_DELETE_BLOCKED는 더 이상 내지 않는다.
+     * 그 노트를 인용한 결과는 근거 소실이 되고 결과·답·검토 이력은 남는다. 노트가 입력에 든 대기·진행 작업은 함께 끝난다.
+     */
     @Transactional
     public void delete(UUID userId,UUID id) {
         lock(userId);
         Note note=notes.lockForDelete(userId,id).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND,"삭제된 노트입니다"));
-        if(notes.hasEvidence(userId,id)) {
-            throw new ApiException(ErrorCode.NOTE_DELETE_BLOCKED,"근거가 연결된 노트는 아직 삭제할 수 없습니다.");
-        }
         invalidation.noteDeleted(userId,id);
         notes.delete(note); notes.flush();
+    }
+    /**
+     * 연결 하나에서 온 노트를 모두 지운다(연결 끊기의 notes=delete). 노트마다 {@link #delete}와 같은 규칙이다.
+     * 호출하는 쪽이 사용자 행과 연결 행을 잠그고 연결이 이 사용자의 것임을 확인한 뒤에 부른다. 지운 노트 수를 준다.
+     */
+    @Transactional
+    public int deleteLinked(UUID userId,UUID linkId) {
+        lock(userId);
+        List<UUID> ids=notes.lockLinked(userId,linkId);
+        if(ids.isEmpty()) return 0;
+        invalidation.notesDeleted(userId,ids);
+        int deleted=0;
+        for(int from=0;from<ids.size();from+=500) {
+            deleted+=notes.deleteOwned(userId,ids.subList(from,Math.min(ids.size(),from+500)));
+        }
+        return deleted;
     }
     @Transactional(readOnly=true)
     public NoteResponse get(UUID userId,UUID id) { return NoteResponse.from(owned(userId,id,false)); }
@@ -135,6 +155,15 @@ public class NoteService {
         return notes.findByIdAndUserId(id,userId).orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND,
                 saving?"다른 곳에서 삭제된 노트입니다":"삭제된 노트입니다"));
     }
+    /**
+     * 연결된 노트는 이 앱에서 읽기 전용이다(#216). 노트 소유를 확인한 바로 뒤, version 비교와 제목 중복 검사보다 먼저 거절한다.
+     * folder_link를 꺼도, 연결을 끊고 노트를 남겨도 그대로다. MCP의 고치기·이름 바꾸기·옮기기도 이 서비스를 거쳐 같은 이유로 거절된다.
+     */
+    private static void requireWritable(Note note) {
+        if(note.isReadOnly()) {
+            throw new ApiException(ErrorCode.NOTE_READ_ONLY,READ_ONLY_MESSAGE);
+        }
+    }
     private void lock(UUID userId) {
         users.lockById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED,"로그인이 필요합니다."));
     }
@@ -168,6 +197,6 @@ public class NoteService {
         }
         int end=Math.min(total,start+80);
         String snippet=body.substring(body.offsetByCodePoints(0,start),body.offsetByCodePoints(0,end));
-        return new NoteSummaryResponse(note.getId(),note.getTopicId(),note.getTitle(),snippet,note.getVersion(),note.getUpdatedAt());
+        return NoteSummaryResponse.from(note,snippet);
     }
 }

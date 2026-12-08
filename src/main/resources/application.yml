@@ -3,8 +3,8 @@ spring:
     name: capstone-be
   servlet:
     multipart:
-      max-file-size: 10MB
-      max-request-size: 11MB
+      max-file-size: 30MB
+      max-request-size: 31MB
       file-size-threshold: 0
   jpa:
     hibernate:
@@ -66,11 +66,32 @@ capstone:
     enabled: ${CAPSTONE_CONVERSION_ENABLED:false}
     storage-root: ${CAPSTONE_CONVERSION_STORAGE_ROOT:}
     validator-jar: ${CAPSTONE_CONVERSION_VALIDATOR_JAR:}
-    validation-seconds: ${CAPSTONE_CONVERSION_VALIDATION_SECONDS:20}
+    validation-seconds: ${CAPSTONE_CONVERSION_VALIDATION_SECONDS:30}
     call-seconds: ${CAPSTONE_CONVERSION_CALL_SECONDS:120}
     worker-enabled: ${CAPSTONE_CONVERSION_WORKER_ENABLED:false}
     budget-microunits: ${CAPSTONE_CONVERSION_BUDGET_MICROUNITS:0}
     currency: ${CAPSTONE_CONVERSION_CURRENCY:}
+    # 필기 변환(#238, docs #73). 한도 0은 막지 않는다. 식별자가 비거나 쪽당 비용·한 달 예산이 0이면 필기 변환 요청을 받지 않는다.
+    monthly-page-limit: ${CAPSTONE_CONVERSION_MONTHLY_PAGE_LIMIT:0}
+    handwriting-provider: ${CAPSTONE_CONVERSION_HANDWRITING_PROVIDER:}
+    handwriting-monthly-budget-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_MONTHLY_BUDGET_MICROUNITS:0}
+    handwriting-page-cost-microunits: ${CAPSTONE_CONVERSION_HANDWRITING_PAGE_COST_MICROUNITS:0}
+    # 필기 변환의 실행 자리. 쪽 동시 전송(1~8), 동시 작업(1~4, 둘의 곱은 4 이하), 실행 자리를 기다릴 수 있는 시간(60~86400초),
+    # 쪽 하나를 그리는 별도 프로세스의 시간 제한(1~120초)과 힙 상한(128~1024MiB).
+    handwriting:
+      page-concurrency: ${CAPSTONE_CONVERSION_HANDWRITING_PAGE_CONCURRENCY:1}
+      job-concurrency: ${CAPSTONE_CONVERSION_HANDWRITING_JOB_CONCURRENCY:1}
+      queue-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_QUEUE_SECONDS:1800}
+      render-seconds: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_SECONDS:30}
+      render-heap-mb: ${CAPSTONE_CONVERSION_HANDWRITING_RENDER_HEAP_MB:256}
+  reminder:
+    # 알림의 다른 뜻 판정(#243, docs #77). 판정을 쓸지는 이 값이 아니라 reminder/criteria.json의 sense.decision.enabled가 정한다(기본 꺼짐).
+    # AI 호출 하나의 제한(1~35초, 자리를 기다린 시간 포함), 한 노트에서 한 번에 묻는 쌍 수(1~40), 판정 호출의 동시 수(1~4, 분석용 AI 호출 자리와 따로 센다).
+    # 주소·서비스 토큰·CA는 capstone.ai.client를 그대로 쓴다.
+    sense:
+      call-seconds: ${CAPSTONE_REMINDER_SENSE_CALL_SECONDS:35}
+      max-pairs: ${CAPSTONE_REMINDER_SENSE_MAX_PAIRS:40}
+      concurrency: ${CAPSTONE_REMINDER_SENSE_CONCURRENCY:1}
   ai:
     enabled: ${CAPSTONE_AI_ENABLED:false}
     runtime:

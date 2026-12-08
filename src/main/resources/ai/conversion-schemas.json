@@ -1,0 +1,302 @@
+{
+  "ConversionPageRequest": {
+    "$defs": {
+      "ConversionPageContext": {
+        "additionalProperties": false,
+        "description": "추적용 id. 모두 BE 가 발급한 불투명 UUID 이고 AI 는 이 값으로 파일·사용자·작업을 찾지 않는다.",
+        "properties": {
+          "attemptId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Attemptid",
+            "type": "string"
+          },
+          "jobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Jobid",
+            "type": "string"
+          },
+          "page": {
+            "maximum": 60,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "pageCallId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Pagecallid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "attemptId",
+          "pageCallId",
+          "page"
+        ],
+        "title": "ConversionPageContext",
+        "type": "object"
+      },
+      "ConversionPageImage": {
+        "additionalProperties": false,
+        "description": "쪽 하나를 그린 이미지. data 는 이미지 바이트의 표준 base64 (4 MiB 의 base64 길이가 5,592,408자).",
+        "properties": {
+          "data": {
+            "maxLength": 5592408,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "title": "Data",
+            "type": "string"
+          },
+          "mediaType": {
+            "enum": [
+              "image/png",
+              "image/jpeg"
+            ],
+            "title": "Mediatype",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mediaType",
+          "data"
+        ],
+        "title": "ConversionPageImage",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ConversionPageContext"
+      },
+      "image": {
+        "$ref": "#/$defs/ConversionPageImage"
+      },
+      "route": {
+        "const": "handwriting",
+        "title": "Route",
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "route",
+      "image"
+    ],
+    "title": "ConversionPageRequest",
+    "type": "object"
+  },
+  "ConversionPageResponse": {
+    "$defs": {
+      "ConversionPageContext": {
+        "additionalProperties": false,
+        "description": "추적용 id. 모두 BE 가 발급한 불투명 UUID 이고 AI 는 이 값으로 파일·사용자·작업을 찾지 않는다.",
+        "properties": {
+          "attemptId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Attemptid",
+            "type": "string"
+          },
+          "jobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Jobid",
+            "type": "string"
+          },
+          "page": {
+            "maximum": 60,
+            "minimum": 1,
+            "title": "Page",
+            "type": "integer"
+          },
+          "pageCallId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Pagecallid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "attemptId",
+          "pageCallId",
+          "page"
+        ],
+        "title": "ConversionPageContext",
+        "type": "object"
+      },
+      "ConversionUnreadable": {
+        "additionalProperties": false,
+        "description": "읽지 못한 곳 하나. markdown 안의 [읽지 못함] 표시 하나에 대응하며 위치(좌표)는 없다.",
+        "properties": {
+          "hint": {
+            "maxLength": 200,
+            "minLength": 0,
+            "title": "Hint",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "hint"
+        ],
+        "title": "ConversionUnreadable",
+        "type": "object"
+      },
+      "ConversionUsage": {
+        "additionalProperties": false,
+        "description": "이 요청이 쓴 LLM 토큰. 출력에는 모델의 생각 토큰이 들어 있을 수 있다. 셀 수 없으면 응답에 이 객체를 넣지 않는다.",
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "title": "Inputtokens",
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "title": "Outputtokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "title": "ConversionUsage",
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "title": "ResponseMeta",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ConversionPageContext"
+      },
+      "engineRevision": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._:@+-]+$",
+        "title": "Enginerevision",
+        "type": "string"
+      },
+      "markdown": {
+        "maxLength": 50000,
+        "minLength": 0,
+        "title": "Markdown",
+        "type": "string"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "route": {
+        "const": "handwriting",
+        "title": "Route",
+        "type": "string"
+      },
+      "unreadable": {
+        "items": {
+          "$ref": "#/$defs/ConversionUnreadable"
+        },
+        "maxItems": 200,
+        "minItems": 0,
+        "title": "Unreadable",
+        "type": "array"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ConversionUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "context",
+      "route",
+      "meta",
+      "engineRevision",
+      "markdown",
+      "unreadable"
+    ],
+    "title": "ConversionPageResponse",
+    "type": "object"
+  }
+}
