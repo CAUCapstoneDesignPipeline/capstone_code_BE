@@ -461,8 +461,7 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
             server.analogy.release.countDown();
             assertTrue(future.get(30,TimeUnit.SECONDS));
         } finally { server.analogy.release.countDown(); }
-        assertEquals("queued",run(job,"status").getFirst());
-        assertTrue(analogyWorker.runOne());
+        // 같은 차례의 다음 걸음 앞에서 닫기 규칙이 그 대기 실행을 닫는다.
         assertEquals(List.of("skipped","SUPERSEDED","0"),run(job,"status","reason","cards"));
         assertEquals(0,jdbc.queryForObject("select count(*) from note_paragraph_index where note_id=? and body_sha256=?",Integer.class,a,AiResponseValidator.hash(old)),
                 "옛 본문으로 색인을 덮지 않는다");
@@ -1137,15 +1136,10 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(3,jdbc.queryForObject("select count(*) from analysis_analogy_run where job_id in (?,?,?) and status='queued'",Integer.class,ja,jb,jc));
         UUID first=jdbc.queryForObject("select job_id from analysis_analogy_run where status='queued' order by queued_at,job_id limit 1",UUID.class);
         server.paths.clear();server.requests.clear();
-        // 색인하는 동안 첫 실행은 대기로 남고 차례마다 AI 호출은 하나다. 세 노트의 분할과 문단 임베딩(노트마다 묶음 하나)을 마친 다음 차례에 선점한다.
-        int steps=0;
-        while("queued".equals(run(first,"status").getFirst())) {
-            int before=server.paths.size();
-            assertTrue(analogyWorker.runOne());
-            if("queued".equals(run(first,"status").getFirst())) assertEquals(1,server.paths.size()-before,server.paths.toString());
-            assertTrue(++steps<20);
-        }
-        assertEquals(7,steps,server.paths.toString());
+        // 한 차례가 worker 주기를 기다리지 않고 세 노트의 분할과 문단 임베딩(노트마다 묶음 하나)을 이어 한 뒤 첫 실행을 선점해 돌린다.
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("/analogy/paragraphs","/embeddings","/analogy/paragraphs","/embeddings","/analogy/paragraphs","/embeddings"),server.paths.subList(0,6));
+        assertEquals(2,jdbc.queryForObject("select count(*) from analysis_analogy_run where job_id in (?,?,?) and status='queued'",Integer.class,ja,jb,jc),"한 차례에 실행은 하나만 돈다");
         assertTrue(jdbc.queryForObject("select max(i.indexed_at)<(select started_at from analysis_analogy_run where job_id=?) from note_paragraph_index i where i.note_id in (?,?,?)",
                 Boolean.class,first,a,b,c),"세 노트의 색인은 선점 전에 끝났다");
         // 첫 실행의 후보에는 나머지 두 노트의 문단(노트마다 둘)이 모두 들고, 흐름은 문단을 나누거나 임베딩하지 않는다(가상 대응 글의 임베딩만).
@@ -1180,19 +1174,25 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void runsThatBecomeStaleOrDisabledWhileWaitingAreClosedAndTheirNotesAreNotAwaited() throws Exception {
         UUID a=note("A",topic("네트워크"),body("개요","독점","상한")),b=note("B",topic("운영체제"),body("개요","독점","상한")),c=note("C",topic("데이터베이스"),body("개요","독점","상한"));
         UUID ja=submit(a);assertTrue(worker.runOne());UUID jb=submit(b);assertTrue(worker.runOne());UUID jc=submit(c);assertTrue(worker.runOne());
-        assertTrue(analogyWorker.runOne());
-        assertEquals(1,count("/analogy/paragraphs"),"A를 나눴다");
-        // 기다리는 동안 B를 분석 뒤 고치고, C는 다시 분석해 더 새 작업이 성공한다.
-        call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",body("개요","독점","상한","선점"),"version",0))).andExpect(status().isOk());
-        UUID newer=submit(c);assertTrue(worker.runOne());
-        assertEquals(List.of("skipped","SUPERSEDED"),run(jc,"status","reason"),"더 새 작업의 완료가 앞 대기 실행을 닫는다");
         server.paths.clear();server.requests.clear();
+        // 첫 걸음(A 분할)이 나가 있는 동안 B를 분석 뒤 고치고, C는 다시 분석해 더 새 작업이 성공한다.
+        UUID[] newer={null};
+        server.analogy.onCall=(path,count)->{
+            if(!path.equals("/analogy/paragraphs") || count!=1) return;
+            try {
+                call("PUT","/api/notes/"+b,mapper.writeValueAsString(Map.of("title","B","body",body("개요","독점","상한","선점"),"version",0))).andExpect(status().isOk());
+                newer[0]=submit(c);assertTrue(worker.runOne());
+            } catch(Exception e) { throw new IllegalStateException(e); }
+        };
         assertTrue(analogyWorker.runOne());
-        assertEquals(List.of("skipped","SUPERSEDED","0"),run(jb,"status","reason","durationMs"),"고친 노트의 대기 실행은 다음 호출 앞에서 닫는다");
+        assertEquals(List.of("skipped","SUPERSEDED"),run(jc,"status","reason"),"더 새 작업의 완료가 앞 대기 실행을 닫는다");
+        assertEquals(List.of("skipped","SUPERSEDED","0"),run(jb,"status","reason","durationMs"),"고친 노트의 대기 실행은 다음 걸음 앞에서 닫는다");
+        UUID newerJob=newer[0];
         for(int i=0;i<10 && analogyWorker.runOne();i++) { }
         assertEquals(List.of("completed","2"),run(ja,"status","candidates"),"C만 후보다(B는 기다리지 않아 색인이 낡았다)");
-        assertEquals("completed",run(newer,"status").getFirst());
-        assertTrue(server.requests.stream().noneMatch(r->r.path("note").path("noteId").asString().equals(b.toString())),"닫은 실행의 노트는 색인하지 않는다");
+        assertEquals("completed",run(newerJob,"status").getFirst());
+        assertTrue(server.requests.stream().noneMatch(r->r.path("profileVersion").asString().startsWith("analogy-") && r.path("note").path("noteId").asString().equals(b.toString())),
+                "닫은 실행의 노트는 색인하지 않는다");
         // 기다리는 동안 기능이 꺼지면 색인하지 않고 DISABLED로 닫는다.
         UUID d=note("D",topic("보안"),body("개요","독점"));UUID jd=submit(d);assertTrue(worker.runOne());
         flag(false,"developers");server.paths.clear();
@@ -1209,20 +1209,21 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         UUID job=submit(a);assertTrue(worker.runOne());
         UUID other=note("W",null,"다른 노트");UUID waiting=submit(other);
         server.paths.clear();server.requests.clear();
-        // 기다리는 분석 작업에는 양보하지 않는다.
+        // 기다리는 분석 작업에는 양보하지 않는다. 분할이 나가 있는 동안 그 작업이 돌기 시작하면, 같은 차례의 다음 걸음(임베딩)은 보내지 않고 선점하지 않은 채 돌아온다.
+        var held=new java.util.concurrent.atomic.AtomicReference<com.example.capstone.analysis.worker.AnalysisPipeline.Work>();
+        server.analogy.onCall=(path,count)->{ if(path.equals("/analogy/paragraphs")) { var claimed=work.claim();assertEquals(waiting,claimed.id());held.set(claimed); } };
         assertTrue(analogyWorker.runOne());
         assertEquals(1,count("/analogy/paragraphs"));
-        // 일반 분석이 도는 동안에는 임베딩을 새로 보내지 않고, 그 차례에 실행을 선점하지도 않는다.
-        var held=work.claim();assertEquals(waiting,held.id());
+        assertEquals(0,embeddings(),server.paths.toString());
+        server.analogy.onCall=null;
         assertFalse(analogyWorker.runOne());assertFalse(analogyWorker.runOne());
         assertEquals(0,embeddings(),server.paths.toString());
         assertEquals("queued",run(job,"status").getFirst());
         assertEquals(0,jdbc.queryForObject("select attempts from note_paragraph_index where note_id=?",Integer.class,a),"보내지 못한 차례는 실패로 세지 않는다");
-        work.fail(held,"CANCELLED");
+        work.fail(held.get(),"CANCELLED");
         assertTrue(analogyWorker.runOne());
-        assertEquals(1,embeddings());assertEquals("ready",index(a,"status").getFirst());
-        assertTrue(analogyWorker.runOne());
-        assertEquals(List.of("completed","1"),run(job,"status","cards"));
+        assertEquals("ready",index(a,"status").getFirst());
+        assertEquals(List.of("completed","1"),run(job,"status","cards"),"일반 분석이 끝나면 같은 차례에서 임베딩한 뒤 선점해 돈다");
     }
 
     // ---- 시간 초과로 카드 없이 끝난 실행은 한 번 대기로 되돌린다(docs #85)
@@ -1287,10 +1288,15 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         var row=jdbc.queryForMap("select * from note_paragraph_index where note_id=?",note);
         var out=new ArrayList<String>();for(String column:columns) out.add(String.valueOf(row.get(column)));return out;
     }
-    /** 실행 앞 색인을 한 걸음(분할) 하게 한 뒤 그 노트의 연속 실패를 상한으로 올린다. worker가 기다리지 않고 선점해 흐름의 1단계가 그 노트를 색인한다. */
+    /**
+     * 실행 앞 색인이 그 노트를 나눈 뒤 문단 임베딩을 상한까지 실패하게 한다. 실패한 걸음마다 차례가 돌아오므로 차례 수가 실패 수다.
+     * 그 뒤 worker는 기다리지 않고 선점해 흐름의 1단계가 그 노트를 임베딩한다.
+     */
     private void giveUpIndexingAhead(UUID note) {
-        assertTrue(analogyWorker.runOne());
-        assertEquals(1,jdbc.update("update note_paragraph_index set attempts=? where note_id=?",analogyProperties.attempts(),note));
+        server.analogy.failureFor=(path,request)->path.equals("/embeddings")?"garbage":null;
+        for(int i=0;i<analogyProperties.attempts();i++) assertTrue(analogyWorker.runOne());
+        server.analogy.failureFor=null;
+        assertEquals(List.of("pending",String.valueOf(analogyProperties.attempts())),index(note,"status","attempts"));
     }
     private void flag(boolean enabled,String audience) { jdbc.update("update feature_flag set enabled=?,audience=? where key='analogy'",enabled,audience); }
     private UUID submit(UUID note) throws Exception { return UUID.fromString(json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted())).path("id").asString()); }

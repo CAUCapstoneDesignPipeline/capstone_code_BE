@@ -43,7 +43,7 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
 /**
  * 비슷한 개념 추천의 문단 색인. 노트를 AI segmentNoteParagraphs로 나누고 문단의 embeddingText를 createEmbeddings로 임베딩해
  * note_paragraph에 둔다. 본문이 바뀐 노트만 다시 나누고, 글이 그대로인 문단의 임베딩은 다시 만들지 않는다.
- * 추천 worker가 대기 중인 추천 실행의 요청 노트를 실행에 앞서 한 번에 AI 호출 하나씩 색인하고({@link #indexAhead}, docs #85), 분석할 작업과 채울 외부 지식이 없을 때
+ * 추천 worker가 대기 중인 추천 실행의 요청 노트를 실행에 앞서 한 걸음에 AI 호출 하나씩 색인하고({@link #indexAhead}, docs #85), 분석할 작업과 채울 외부 지식이 없을 때
  * 분석 worker가 runIdle로 켜진 계정의 노트를 최근에 고친 것부터 한 번에 AI 호출 하나씩 색인한다. 실행 앞 색인이 기다리지 않은 노트(연속 실패가 상한에 닿은 노트)는
  * 추천 실행의 흐름(AnalogyFlow)이 1단계에서 다시 색인한다. 색인 쓰기는 작업 게시와 따로 커밋한다.
  * 추천용 임베딩 요청은 이 서버에서 한 번에 하나다({@link #embeddingTurn}). 흐름·실행 앞 색인·한가할 때 채우기가 같은 차례를 쓰고, 색인의 두 경로는 차례가 없으면 기다리지 않고 넘긴다.
@@ -217,7 +217,7 @@ public class AnalogyIndexService {
         }
         if(!ready()) return false;
         lastUser=user;
-        return indexStep(user,first.get(user),null);
+        return indexStep(user,first.get(user),null)!=Step.HELD;
     }
 
     /** 추천 worker가 실행에 앞서 색인할 그 사용자의 노트(대기 실행의 요청 노트 가운데 대기 순서로 첫 노트, docs #85). 기다릴 노트가 없으면 null이다. */
@@ -226,42 +226,45 @@ public class AnalogyIndexService {
      * 추천 worker가 실행을 선점하기 전에 대기 실행의 요청 노트를 지금 본문으로 한 걸음 색인한다(docs #85). 한가할 때 채우기와 같이 한 번에 AI 호출 하나(분할 또는
      * 임베딩 묶음 하나)이고 실패는 그 노트의 연속 실패 수로만 남는다(단계 기록은 남기지 않는다). 다른 점은 셋이다. 대기 중인 분석 작업에는 양보하지 않는다.
      * 호출은 AI 동시 호출의 뒤에서 도는 자리를 써 한 자리를 일반 분석에 남긴다. 임베딩은 일반 분석이 도는 동안 새로 보내지 않는다(재전송 앞에서도 보고, 그때는 실패로 세지
-     * 않고 멈춘다). 일반 분석이나 다른 임베딩 때문에 보내지 못했으면 false다(worker는 그 차례에 실행을 선점하지 않고 넘긴다). stopping이 켜지면(서버가 내려감)
-     * 재전송하지 않는다. 예외를 던지지 않는다.
+     * 않고 멈춘다). 일반 분석이나 다른 임베딩 때문에 보내지 못했거나 서버가 내려가 멈췄으면 HELD, 실패했으면 FAILED다(worker는 둘 다 그 자리에서 돌아와 다음 tick에
+     * 다시 본다). stopping이 켜지면(서버가 내려감) 재전송하지 않는다. 예외를 던지지 않는다.
      */
-    public boolean indexAhead(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
+    public Step indexAhead(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
         try { return indexStep(user,note,stopping); }
-        catch(RuntimeException failure) { log.warn("비슷한 개념 추천의 실행 앞 색인이 실패했다: {}",failure.getClass().getName());return false; }
+        catch(RuntimeException failure) { log.warn("비슷한 개념 추천의 실행 앞 색인이 실패했다: {}",failure.getClass().getName());return Step.FAILED; }
     }
+    /** 색인 한 걸음의 결과. DONE은 걸음을 마쳤다(나누는 사이 노트가 고쳐져 저장하지 않은 것 포함), HELD는 보내지 못했다, FAILED는 실패를 그 노트의 연속 실패 수에 셌다. */
+    public enum Step { DONE, HELD, FAILED }
     /** 노트 하나를 한 걸음 색인한다. stopping이 null이면 한가할 때 채우기, 아니면 추천 worker의 실행 앞 색인({@link #indexAhead})이다. */
-    private boolean indexStep(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
+    private Step indexStep(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
         boolean ahead=stopping!=null;
-        JsonNode doc=read(()->paragraphs.note(user,note));if(doc==null) return false;
+        JsonNode doc=read(()->paragraphs.note(user,note));if(doc==null) return Step.HELD;
         String hash=AiResponseValidator.hash(doc.path("body").asString());int version=doc.path("noteVersion").asInt();
         JsonNode state=read(()->paragraphs.index(user,note));boolean segmented=segmented(state,hash);
         AnalogyCaller caller=new IndexCaller(user,doc,hash,stopping);
         try {
-            if(!segmented) { segment(caller,user,doc);return true; }
+            if(!segmented) { segment(caller,user,doc);return Step.DONE; }
             if(state.path("note_version").asInt()!=version) write(()->paragraphs.version(user,note,version));
             var batches=missing(user,note);
             if(batches.isEmpty()) write(()->paragraphs.settle(user,note));
             else {
                 // 추천 실행이 임베딩을 보내는 중이면 겹쳐 보내지 않고 이 차례를 넘긴다(다음 tick에 다시 본다).
-                if(!embeddingTurn(0)) return false;
+                if(!embeddingTurn(0)) return Step.HELD;
                 try {
                     // 실행 앞 색인은 일반 분석이 도는 동안 임베딩을 새로 보내지 않는다(흐름의 임베딩과 같은 규칙). 다음 tick에 다시 본다.
-                    if(ahead && read(runs::analysisRunning)) return false;
+                    if(ahead && read(runs::analysisRunning)) return Step.HELD;
                     store(user,note,embed(caller,batches.getFirst()));
                 } finally { releaseEmbeddingTurn(); }
             }
-        } catch(AnalogyStop yielded) { /* 양보는 실패로 세지 않는다. */ }
+        } catch(AnalogyStop yielded) { return ahead?Step.HELD:Step.DONE; /* 양보는 실패로 세지 않는다. */ }
         catch(RuntimeException failure) {
             try {
                 if(segmented) write(()->paragraphs.embeddingFailed(user,note));
                 else write(()->paragraphs.segmentFailed(user,note,version,hash,properties.segmentProfile(),embeddingProfile()));
             } catch(RuntimeException ignored) { /* 노트가 지워졌으면 기록할 곳이 없다. */ }
+            return Step.FAILED;
         }
-        return true;
+        return Step.DONE;
     }
 
     /**

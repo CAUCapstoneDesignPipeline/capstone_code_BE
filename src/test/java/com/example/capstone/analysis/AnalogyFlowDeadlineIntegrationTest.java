@@ -117,8 +117,10 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
         // A는 나뉘었지만 임베딩되지 않아(실행 앞 색인이 상한까지 실패한 노트) 흐름이 문단 임베딩부터 보내야 한다.
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한"));
         UUID job=submit(a);run(job,false);
-        assertTrue(analogyWorker.runOne());
-        assertEquals(1,jdbc.update("update note_paragraph_index set attempts=3 where note_id=?",a));
+        server.analogy.failureFor=(path,request)->path.equals("/embeddings")?"garbage":null;
+        for(int i=0;i<3;i++) assertTrue(analogyWorker.runOne());
+        server.analogy.failureFor=null;
+        assertEquals(3,jdbc.queryForObject("select attempts from note_paragraph_index where note_id=?",Integer.class,a));
         // 다른 노트의 일반 분석이 도는 중이다(선점해 살아 있다는 표시를 가진 채 둔다).
         UUID other=note("C",null,"다른 노트");UUID running=submit(other);
         var held=work.claim();assertEquals(running,held.id());
