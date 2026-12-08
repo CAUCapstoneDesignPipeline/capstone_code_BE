@@ -53,7 +53,7 @@
 
 통합 테스트는 H2 대신 Testcontainers의 실제 PostgreSQL에서 돌립니다. 사용자 격리, 동시 저장·이동, 삭제 롤백, 작업 임대와 AI 꺼짐 동작을 여기서 확인합니다. [서버 재시작 시나리오](src/test/java/com/example/capstone/BasicApiAcceptanceIntegrationTest.java)에서는 저장 데이터와 유효한 로그인 세션이 복원되는지 봅니다.
 
-`main`에 병합하면 GitHub Actions가 이미지를 만들어 Google Cloud의 앱 서버에 배포하고, 같은 워크플로로 이전 릴리스로 되돌릴 수 있습니다. 배포 도구는 [deploy/gcp](deploy/gcp/), 인프라 정의는 [infra/gcp](infra/gcp/)에 있습니다.
+GitHub 릴리즈를 게시하면 GitHub Actions가 이미지를 만들어 Google Cloud의 앱 서버에 배포하고, 이전 릴리즈로 되돌릴 수도 있습니다. 배포 도구와 인프라 정의는 [capstone_deploy](https://github.com/CAUCapstoneDesignPipeline/capstone_deploy) 저장소에 있습니다.
 
 ## 관련 자료
 
