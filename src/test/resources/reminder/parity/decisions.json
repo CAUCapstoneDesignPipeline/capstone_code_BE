@@ -2,8 +2,8 @@
  "decision": {
   "enabled": true,
   "prompt_version": "reminder-sense-1",
-  "min_sense": 0.3,
-  "min_explains": 0.3
+  "min_sense": 0.9,
+  "min_explains": 0.9
  },
  "pairs": [
   {
@@ -14,7 +14,7 @@
    "sourceSentence": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다.",
    "promptVersion": "reminder-sense-1",
    "sense": 0.1,
-   "explains": 0.9,
+   "explains": 0.97,
    "scenario": "가장 좋은 쌍의 판정이 거르는 값이고 다른 예전 노트는 6번 기준을 통과하지만 표시하지 않는다"
   },
   {
@@ -35,8 +35,8 @@
    "currentSentence": "buffer 가 가득 차면 LRU 로 내보낼 페이지를 고른다.",
    "sourceSentence": "💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "가장 좋은 쌍의 판정이 통과이고 다른 쌍의 판정은 거르는 값이다. 가장 좋은 쌍이 표시됨"
   },
   {
@@ -57,8 +57,8 @@
    "currentSentence": "값을 임시 저장하는 용도로 많이 쓴다.",
    "sourceSentence": "임시 저장은 값을 잠시 따로 모아 두는 방식이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "통과 쌍, 판정도 통과"
   },
   {
@@ -68,9 +68,9 @@
    "currentSentence": "페이지 위치는 해시 테이블에 적어 두고 해시 테이블은 메모리에 올려 둔다.",
    "sourceSentence": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.29,
-   "explains": 0.9,
-   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.89,
+   "explains": 0.97,
+   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "c7659ded-fa4c-5fd5-94ad-3a885dd17d05",
@@ -79,9 +79,9 @@
    "currentSentence": "B-트리란 디스크 블록 단위로 키를 묶어 두는 균형 트리이므로 디렉터리 색인에도 쓰인다.",
    "sourceSentence": "B-트리는 한 노드에 여러 키를 담아 디스크를 읽는 횟수를 줄인 균형 탐색 트리이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.29,
-   "scenario": "통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.97,
+   "explains": 0.89,
+   "scenario": "통과 쌍, 설명이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "5ac2e25f-a86d-51c9-b633-e2cec1c8f282",
@@ -90,9 +90,9 @@
    "currentSentence": "교착 상태가 생기면 한쪽 트랜잭션을 되돌린다.",
    "sourceSentence": "교착 상태는 프로세스들이 서로 가진 자원을 기다리며 영원히 멈춘 상태이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.3,
-   "explains": 0.3,
-   "scenario": "통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과"
+   "sense": 0.9,
+   "explains": 0.9,
+   "scenario": "통과 쌍, 문턱과 같은 값(0.9, 0.9)이라 통과"
   },
   {
    "noteId": "c86a3244-d72e-51f9-a400-b68c07538b31",
@@ -112,9 +112,9 @@
    "currentSentence": "운영체제의 페이지 캐시와 가상메모리에 기대지 않고 DB 가 직접 디스크를 읽기도 한다.",
    "sourceSentence": "가상메모리는 프로세스마다 따로 주소 공간을 가진 것처럼 보이게 하는 기법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.31,
-   "explains": 0.31,
-   "scenario": "통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과"
+   "sense": 0.91,
+   "explains": 0.91,
+   "scenario": "통과 쌍, 문턱 바로 위(0.91, 0.91)라 통과"
   },
   {
    "noteId": "73446f48-3ec6-5efc-bd0e-004737177e50",
@@ -124,7 +124,7 @@
    "sourceSentence": "교착 상태는 프로세스들이 서로 가진 자원을 기다리며 영원히 멈춘 상태이다.",
    "promptVersion": "reminder-sense-1",
    "sense": 0.1,
-   "explains": 0.9,
+   "explains": 0.97,
    "scenario": "통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름"
   },
   {
@@ -167,8 +167,8 @@
    "currentSentence": "저장소에 코드를 올리면 CI pipeline이 빌드와 테스트를 차례로 돌린다.",
    "sourceSentence": "pipeline은 응답이 오기를 기다리지 않고 요청을 연달아 보내는 방식이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "통과 쌍, 판정도 통과"
   },
   {
@@ -178,9 +178,9 @@
    "currentSentence": "고치려면 상호 배제를 보장해야 하고 mutex 로 임계 구역을 감싼다.",
    "sourceSentence": "Mutex is a lock that lets only one thread enter the critical section at a time.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.29,
-   "explains": 0.9,
-   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.89,
+   "explains": 0.97,
+   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "fc838dd7-7eb9-551e-b845-9a0211122f20",
@@ -189,9 +189,9 @@
    "currentSentence": "고치려면 상호 배제를 보장해야 하고 mutex 로 임계 구역을 감싼다.",
    "sourceSentence": "상호 배제: 임계 구역에는 한 번에 한 프로세스만 들어갈 수 있다는 규칙",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.29,
-   "scenario": "통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.97,
+   "explains": 0.89,
+   "scenario": "통과 쌍, 설명이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
@@ -200,9 +200,9 @@
    "currentSentence": "교착 상태 네 조건과 순환 대기, 잠금",
    "sourceSentence": "교착 상태는 두 트랜잭션이 서로 상대가 가진 잠금을 기다리며 멈추는 상태이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.3,
-   "explains": 0.3,
-   "scenario": "통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과"
+   "sense": 0.9,
+   "explains": 0.9,
+   "scenario": "통과 쌍, 문턱과 같은 값(0.9, 0.9)이라 통과"
   },
   {
    "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
@@ -222,9 +222,9 @@
    "currentSentence": "해시 테이블과 해시 함수",
    "sourceSentence": "해시 테이블은 키를 해시 함수에 넣어 저장 위치를 바로 구하는 자료구조이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.31,
-   "explains": 0.31,
-   "scenario": "통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과"
+   "sense": 0.91,
+   "explains": 0.91,
+   "scenario": "통과 쌍, 문턱 바로 위(0.91, 0.91)라 통과"
   },
   {
    "noteId": "56b86998-030c-5a06-a11c-8b3058ed17e9",
@@ -234,7 +234,7 @@
    "sourceSentence": "Write-ahead log is a file that records every change before the change reaches the data pages.",
    "promptVersion": "reminder-sense-1",
    "sense": 0.1,
-   "explains": 0.9,
+   "explains": 0.97,
    "scenario": "통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름"
   },
   {
@@ -277,8 +277,8 @@
    "currentSentence": "페이지 캐시와 LRU, 페이지 교체",
    "sourceSentence": "💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "통과 쌍, 판정도 통과"
   },
   {
@@ -288,9 +288,9 @@
    "currentSentence": "락 에스컬레이션은 잠금이 많을 때 일어난다.",
    "sourceSentence": "락 에스컬레이션은 행 단위 잠금이 너무 많아지면 테이블 잠금 하나로 바꾸는 동작이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.29,
-   "explains": 0.9,
-   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.89,
+   "explains": 0.97,
+   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "939896cb-9f3c-51c3-9f7f-030a33fde748",
@@ -299,9 +299,9 @@
    "currentSentence": "혼잡 제어는 윈도우를 줄이는 쪽이었다.",
    "sourceSentence": "혼잡 제어는 망이 감당할 만큼만 데이터를 보내도록 전송 속도를 조절하는 동작이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.29,
-   "scenario": "통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.97,
+   "explains": 0.89,
+   "scenario": "통과 쌍, 설명이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "939896cb-9f3c-51c3-9f7f-030a33fde748",
@@ -310,9 +310,9 @@
    "currentSentence": "스핀 락은 임계 구역이 짧을 때만 쓴다.",
    "sourceSentence": "스핀 락이란 잠금을 얻을 때까지 반복해서 확인하며 기다리는 방식이므로 기다리는 동안 CPU 를 쓴다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.3,
-   "explains": 0.3,
-   "scenario": "통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과"
+   "sense": 0.9,
+   "explains": 0.9,
+   "scenario": "통과 쌍, 문턱과 같은 값(0.9, 0.9)이라 통과"
   },
   {
    "noteId": "939896cb-9f3c-51c3-9f7f-030a33fde748",
@@ -332,9 +332,9 @@
    "currentSentence": "탐욕 알고리즘은 반례를 찾아보는 것이 중요했다.",
    "sourceSentence": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.31,
-   "explains": 0.31,
-   "scenario": "통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과"
+   "sense": 0.91,
+   "explains": 0.91,
+   "scenario": "통과 쌍, 문턱 바로 위(0.91, 0.91)라 통과"
   },
   {
    "noteId": "430346c2-dfd9-5fa7-822f-9d348772124d",
@@ -344,7 +344,7 @@
    "sourceSentence": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다.",
    "promptVersion": "reminder-sense-1",
    "sense": 0.1,
-   "explains": 0.9,
+   "explains": 0.97,
    "scenario": "통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름"
   },
   {
@@ -387,8 +387,8 @@
    "currentSentence": "백트래킹 기법은 아직 손이 가지 않는다.",
    "sourceSentence": "백트래킹 기법은 해가 될 수 없는 경로를 만나면 되돌아가는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "통과 쌍, 판정도 통과"
   },
   {
@@ -398,9 +398,9 @@
    "currentSentence": "**분기 한정법**으로 다시 풀었다.",
    "sourceSentence": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.29,
-   "explains": 0.9,
-   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.89,
+   "explains": 0.97,
+   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "7599f7c9-0e21-5fe5-a5ca-e6a93aadcd8e",
@@ -409,9 +409,9 @@
    "currentSentence": "백트래킹 기법으로 풀어 보았고 백트래킹 기법의 가지치기를 적었다.",
    "sourceSentence": "백트래킹 기법은 해가 될 수 없는 경로를 만나면 되돌아가는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.29,
-   "scenario": "통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.97,
+   "explains": 0.89,
+   "scenario": "통과 쌍, 설명이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "7599f7c9-0e21-5fe5-a5ca-e6a93aadcd8e",
@@ -420,9 +420,9 @@
    "currentSentence": "분할 정복 문제는 시간이 걸렸다.",
    "sourceSentence": "분할 정복은 문제를 작은 문제로 나누어 푼 뒤 합치는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.3,
-   "explains": 0.3,
-   "scenario": "통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과"
+   "sense": 0.9,
+   "explains": 0.9,
+   "scenario": "통과 쌍, 문턱과 같은 값(0.9, 0.9)이라 통과"
   },
   {
    "noteId": "7599f7c9-0e21-5fe5-a5ca-e6a93aadcd8e",
@@ -442,9 +442,9 @@
    "currentSentence": "탐욕 알고리즘 문제는 정렬이 필요했다.",
    "sourceSentence": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.31,
-   "explains": 0.31,
-   "scenario": "통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과"
+   "sense": 0.91,
+   "explains": 0.91,
+   "scenario": "통과 쌍, 문턱 바로 위(0.91, 0.91)라 통과"
   },
   {
    "noteId": "4640a77b-a307-5172-89bd-abc01a4080b5",
@@ -454,7 +454,7 @@
    "sourceSentence": "분기 한정법은 더 볼 필요가 없는 가지를 잘라 내는 방법이다.",
    "promptVersion": "reminder-sense-1",
    "sense": 0.1,
-   "explains": 0.9,
+   "explains": 0.97,
    "scenario": "통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름"
   },
   {
@@ -497,8 +497,8 @@
    "currentSentence": "탐욕 알고리즘 문제를 풀었다.",
    "sourceSentence": "탐욕 알고리즘은 매 단계에서 가장 좋아 보이는 선택을 고르는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "통과 쌍, 판정도 통과"
   },
   {
@@ -508,9 +508,9 @@
    "currentSentence": "백트래킹 기법 문제를 풀었다.",
    "sourceSentence": "백트래킹 기법은 해가 될 수 없는 경로를 만나면 되돌아가는 방법이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.29,
-   "explains": 0.9,
-   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름"
+   "sense": 0.89,
+   "explains": 0.97,
+   "scenario": "통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름"
   },
   {
    "noteId": "59a035f8-58e4-5907-90ab-6b481fd1df4b",
@@ -519,8 +519,8 @@
    "currentSentence": "TCP 는 연결을 맺은 뒤 session 단위로 데이터를 주고받는다.",
    "sourceSentence": "session은 클라이언트가 접속해서 연결을 끊을 때까지 이어지는 작업 단위이다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "6번 기준이 거른 쌍, 판정이 통과시킴"
   },
   {
@@ -530,7 +530,7 @@
    "currentSentence": "연결 정보는 LRU 캐시에 두고 오래 쓰지 않은 연결부터 닫는다.",
    "sourceSentence": "💡 가득 차면 가장 오래 쓰지 않은 페이지를 내보내는 방식을 LRU 라고 한다.",
    "promptVersion": "reminder-sense-1",
-   "sense": 0.9,
+   "sense": 0.97,
    "explains": null,
    "scenario": "6번 기준이 거른 쌍, 같은 개념만 답이 있어 판정이 없는 것으로 보고 6번 기준을 따름"
   },
@@ -541,8 +541,8 @@
    "currentSentence": "원형 큐는 ds 에서 본 링 버퍼와 비슷하다.",
    "sourceSentence": "| 링 버퍼 | 고정 크기 배열의 끝과 처음을 이어 원형으로 돌려 쓰는 큐 |",
    "promptVersion": "reminder-sense-0",
-   "sense": 0.9,
-   "explains": 0.8,
+   "sense": 0.97,
+   "explains": 0.95,
    "scenario": "6번 기준이 거른 쌍, 다른 promptVersion의 판정(통과하는 값)이라 없는 것으로 보고 6번 기준을 따름"
   },
   {
