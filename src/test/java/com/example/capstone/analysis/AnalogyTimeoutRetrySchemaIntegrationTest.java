@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * V31(추천 실행의 시간 초과 재시도 횟수와 닫힌 실행 보정, #255). 새 열과 제약이 계약대로인지,
- * V30까지 적용한 DB에 심은 행 가운데 보정 조건에 맞는 실행만 대기로 되돌아가는지 본다.
+ * V30까지 적용한 DB에 심은 행 가운데 보정 조건에 맞는 실행만 대기로 되돌아가는지 본다. 모두 슈퍼유저가 아니고 TEMP 권한이 없는 계정으로 적용한다(운영과 같은 조건).
  */
 @Testcontainers
 class AnalogyTimeoutRetrySchemaIntegrationTest {
@@ -27,6 +27,7 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16.15");
 
     private Connection db;
+    private String user;
 
     @AfterEach
     void close() throws SQLException {
@@ -170,11 +171,24 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
                 note, user, createdAt);
     }
 
+    /**
+     * 운영 앱 계정과 같은 조건의 DB를 연다: 슈퍼유저가 아니고 데이터베이스의 TEMP 권한이 없으며, public 스키마에 표를 만들고 가진다.
+     * 마이그레이션과 심기는 모두 이 계정으로 한다. 임시 표처럼 이 계정에 없는 권한이 필요한 문장은 여기서 실패한다.
+     */
     private void open(String database) throws SQLException {
+        user = database + "_owner";
         try (Connection admin = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            admin.createStatement().execute("create role " + user + " login password '" + user + "' nosuperuser nocreatedb nocreaterole");
             admin.createStatement().execute("create database " + database);
+            admin.createStatement().execute("revoke temporary on database " + database + " from public");
         }
-        db = DriverManager.getConnection(url(database), postgres.getUsername(), postgres.getPassword());
+        try (Connection admin = DriverManager.getConnection(url(database), postgres.getUsername(), postgres.getPassword())) {
+            admin.createStatement().execute("grant all on schema public to " + user);
+        }
+        db = DriverManager.getConnection(url(database), user, user);
+        assertThat(query("select (rolsuper or rolcreatedb)::text from pg_roles where rolname = current_user")).containsExactly("false");
+        assertThat(query("select has_database_privilege(current_user, current_database(), 'TEMP')::text")).containsExactly("false");
+        rejects("42501", "create temp table temp_privilege_probe(id int)");
     }
 
     private String url(String database) {
@@ -186,7 +200,7 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
 
     private void migrate(String target) throws SQLException {
         String database = db.getCatalog();
-        var config = Flyway.configure().dataSource(url(database), postgres.getUsername(), postgres.getPassword())
+        var config = Flyway.configure().dataSource(url(database), user, user)
                 .locations("classpath:db/migration");
         if (target != null) {
             config.target(target);
