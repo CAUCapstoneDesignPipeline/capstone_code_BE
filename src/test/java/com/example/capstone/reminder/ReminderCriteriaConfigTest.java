@@ -45,16 +45,16 @@ class ReminderCriteriaConfigTest {
         assertTrue(config.senseOn());
         assertEquals(List.of("title_or_heading", "bold", "mentions"), config.rankCurrent());
         // 다른 뜻 판정은 꺼진 채 들어갔다
-        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.3, 0.3), config.senseDecision());
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.9, 0.9), config.senseDecision());
     }
 
     @Test void 다른_뜻_판정_설정은_없으면_꺼짐이고_값은_모양을_검사한다() throws Exception {
         ObjectNode noDecision = production();
         ((ObjectNode) noDecision.path("sense")).remove("decision");
-        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.3, 0.3), parse(noDecision).senseDecision());
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(false, "reminder-sense-1", 0.9, 0.9), parse(noDecision).senseDecision());
         ObjectNode partial = production();
         ((ObjectNode) partial.path("sense").path("decision")).removeAll().put("enabled", true);
-        assertEquals(new ReminderCriteriaConfig.SenseDecision(true, "reminder-sense-1", 0.3, 0.3), parse(partial).senseDecision());
+        assertEquals(new ReminderCriteriaConfig.SenseDecision(true, "reminder-sense-1", 0.9, 0.9), parse(partial).senseDecision());
         ObjectNode custom = production();
         ((ObjectNode) custom.path("sense").path("decision")).put("enabled", true).put("prompt_version", "reminder-sense-2")
                 .put("min_sense", 0).put("min_explains", 1);
