@@ -17,6 +17,7 @@ import com.example.capstone.analysis.client.AiSchemaValidator;
 /** 운영자가 제공한 정책·릴리스 증명과 응답 모델을 대조한다. */
 @Component
 public class AiPipelineConfiguration {
+    private static final Set<String> RULE_OPTIONAL_VERIFY=Set.of("explanation-hybrid-3");
     private final Map<AiOperation,String> profiles=new LinkedHashMap<>();
     private final boolean synthetic;
     private JsonNode policy;
@@ -66,6 +67,8 @@ public class AiPipelineConfiguration {
     public boolean configured() { return policy!=null && fingerprint!=null && !rejected; }
     public String fingerprint() { return fingerprint; }
     public String profile(AiOperation operation) { return profiles.get(operation); }
+    /** 설명 검증 profile이 합성 규칙 없이 결론의 내용으로 판정하는가 (AI explanation-hybrid-3). 아니면 규칙 없는 경로는 가설이다. */
+    public boolean ruleOptional() { return RULE_OPTIONAL_VERIFY.contains(profile(AiOperation.VERIFY_EXPLANATION)); }
     public Set<String> requiredProfiles() { return Set.copyOf(profiles.values()); }
     public JsonNode policy() { if(!configured()) throw new AiCallException(AiCallException.Reason.CONFIGURATION);return policy.deepCopy(); }
     public void verify(AiOperation operation,JsonNode meta) {

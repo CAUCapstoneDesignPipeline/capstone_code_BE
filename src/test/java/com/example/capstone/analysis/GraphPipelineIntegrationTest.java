@@ -86,6 +86,14 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
         var pages=json(call("GET","/api/graph?scope=all",null));assertEquals(3,pages.path("nodes").size());assertFalse(pages.path("edges").isEmpty());
         for(var edge:pages.path("edges")) assertFalse(edge.path("sharedKeywords").isEmpty());
     }
+    @Test void mergePairsAreAskedInOneBatchAndStillUnionEverySameLabel() throws Exception {
+        UUID first=note("앞",null,"A>B");note("뒤1",null,"B>C");note("뒤2",null,"B>D");execute(first);
+        var merges=server.requests.stream().filter(r->r.has("pairs") && !r.has("generationProvenance")).toList();
+        assertEquals(1,merges.size());assertTrue(merges.get(0).path("pairs").size()>=3);
+        var evidence=new java.util.HashSet<String>();for(var e:merges.get(0).path("evidence")) assertTrue(evidence.add(e.path("evidenceId").asString()));
+        // 세 노트의 B 가 하나로 합쳐져 개념은 A·B·C·D 넷이다 (쌍마다 따로 묻던 때와 같은 결과)
+        assertEquals(4,jdbc.queryForObject("select count(distinct value->>'id') from analysis_graph_item where user_id=? and kind='concept'",Integer.class,userId));
+    }
     @Test void reusedAliasCannotLoseItsSourceSnapshotWhenScopeChanges() throws Exception {
         UUID first=note("앞",null,"A>B"),outside=note("뒤1",null,"B>C");note("뒤2",null,"B>D");execute(first);
         for(int i=0;i<20;i++)note("새 문서 "+i,null,"원문");execute(first);
@@ -122,6 +130,19 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
     }
     private tools.jackson.databind.JsonNode capture(tools.jackson.databind.node.ArrayNode cases,String id,String method,String template,org.springframework.test.web.servlet.ResultActions result,int expected) throws Exception {
         assertEquals(expected,result.andReturn().getResponse().getStatus());var body=json(result);var item=cases.addObject().put("caseId",id).put("origin","mockmvc").put("method",method).put("pathTemplate",template).put("status",expected);item.set("body",body);return body;
+    }
+    @Test void ruleLessPathIsHeldBeforeAnyModelCallWhenTheVerifierNeedsARule() throws Exception {
+        UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");server.mode="no-rule";execute(first);
+        assertEquals(0,json(call("GET","/api/candidates",null)).path("results").size());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and derivation_status='held' and soundness='unchecked' and detail->>'hypothesis'='true'",Integer.class,userId));
+        assertFalse(server.requests.stream().anyMatch(r->r.has("edges") || r.has("explanation")),"규칙을 요구하는 검증이면 간선·설명 검증을 부르지 않는다");
+    }
+    @Test void onlyTheFirstSixConfirmedPathsAreExplainedAndTheRestAreHeldWithAReason() throws Exception {
+        UUID first=note("앞",null,"A>B");for(String target:java.util.List.of("C","D","E","F","G","H","I")) note("뒤"+target,null,"B>"+target);
+        execute(first);
+        assertEquals(GraphAnalysisPipeline.EXPLAIN_LIMIT,server.requests.stream().filter(r->r.has("path") && !r.has("explanation")).count());
+        assertEquals(GraphAnalysisPipeline.EXPLAIN_LIMIT,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and soundness='sound'",Integer.class,userId));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and derivation_status='held' and conclusion='설명할 경로 수를 넘어 설명하지 않았습니다.'",Integer.class,userId));
     }
     @Test void wrongCompositionFailsBeforeBridgeAndPersistsNoResults() throws Exception {
         UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");server.mode="bad-composition";UUID job=submit(first);assertTrue(worker.runOne());
