@@ -94,14 +94,43 @@ public class GraphAnalysisPipeline implements AnalysisPipeline {
             pairs.add(pair);if(pairs.size()>32) pairs.remove();
         }
         var ordered=new ArrayList<>(pairs);ordered.sort(Comparator.comparingDouble(Pair::similarity).reversed().thenComparing(p->p.left.id+":"+p.right.id));
-        int index=0;
+        // 판정은 두 표기·근거만 보고 conceptId 에 기대지 않으며 union 은 순서와 무관하게 작은 id 를 root 로 둔다.
+        // 그래서 쌍마다 한 번씩 차례로 묻지 않고 계약 한도(쌍 32·노트 10·근거 40) 안에서 묶어 한꺼번에 묻는다. 결과 그래프는 같다.
+        var batches=new ArrayList<MergeBatch>();MergeBatch batch=null;
         for(var pair:ordered) {
             ObjectNode leftEvidence=mentionEvidence(pair.left),rightEvidence=mentionEvidence(pair.right);if(leftEvidence==null || rightEvidence==null) continue;
-            ObjectNode req=request(work,primary(work),AiOperation.MERGE);req.set("documents",documentArray(List.of(pair.left.document,pair.right.document)));
-            req.putArray("evidence").add(leftEvidence).add(rightEvidence);
-            var value=req.putArray("pairs").addObject();value.put("pairId","pair");value.set("left",occurrence(pair.left,leftEvidence,canonical));value.set("right",occurrence(pair.right,rightEvidence,canonical));value.put("similarity",pair.similarity);
-            JsonNode response=call(work,"merge:"+index++,AiOperation.MERGE,req);
-            if(response.path("decisions").get(0).path("decision").asString().equals("same")) canonical.union(pair.left.id,pair.right.id);
+            if(batch==null || !batch.fits(pair,leftEvidence,rightEvidence)) { batch=new MergeBatch();batches.add(batch); }
+            batch.add(pair,leftEvidence,rightEvidence);
+        }
+        var calls=new ArrayList<java.util.concurrent.Callable<JsonNode>>();
+        for(int index=0;index<batches.size();index++) {
+            MergeBatch b=batches.get(index);ObjectNode req=request(work,primary(work),AiOperation.MERGE);req.set("documents",documentArray(b.documents));
+            ArrayNode evidence=req.putArray("evidence");b.evidence.values().forEach(evidence::add);ArrayNode values=req.putArray("pairs");
+            for(int i=0;i<b.pairs.size();i++) {
+                Pair pair=b.pairs.get(i);var value=values.addObject();value.put("pairId","pair-"+i);
+                value.set("left",occurrence(pair.left,b.sides.get(2*i),canonical));value.set("right",occurrence(pair.right,b.sides.get(2*i+1),canonical));value.put("similarity",pair.similarity);
+            }
+            String key="merge:"+index;calls.add(()->call(work,key,AiOperation.MERGE,req));
+        }
+        var responses=Concurrent.all(calls);
+        for(int index=0;index<batches.size();index++) {
+            var same=new HashSet<String>();for(var decision:responses.get(index).path("decisions")) if(decision.path("decision").asString().equals("same")) same.add(decision.path("pairId").asString());
+            var asked=batches.get(index).pairs;for(int i=0;i<asked.size();i++) if(same.contains("pair-"+i)) canonical.union(asked.get(i).left.id,asked.get(i).right.id);
+        }
+    }
+    private static final class MergeBatch {
+        private static final int PAIRS=32,DOCUMENTS=10,EVIDENCE=40;
+        final List<Pair> pairs=new ArrayList<>();final List<JsonNode> sides=new ArrayList<>();final List<JsonNode> documents=new ArrayList<>();
+        final Set<String> notes=new HashSet<>();final Map<String,JsonNode> evidence=new LinkedHashMap<>();
+        boolean fits(Pair pair,JsonNode left,JsonNode right) {
+            var newNotes=new HashSet<String>();for(var doc:List.of(pair.left.document,pair.right.document)) if(!notes.contains(doc.path("noteId").asString())) newNotes.add(doc.path("noteId").asString());
+            var newEvidence=new HashSet<String>();for(var e:List.of(left,right)) if(!evidence.containsKey(e.path("evidenceId").asString())) newEvidence.add(e.path("evidenceId").asString());
+            return pairs.size()<PAIRS && notes.size()+newNotes.size()<=DOCUMENTS && evidence.size()+newEvidence.size()<=EVIDENCE;
+        }
+        void add(Pair pair,JsonNode left,JsonNode right) {
+            pairs.add(pair);sides.add(left);sides.add(right);
+            for(var doc:List.of(pair.left.document,pair.right.document)) if(notes.add(doc.path("noteId").asString())) documents.add(doc);
+            evidence.putIfAbsent(left.path("evidenceId").asString(),left);evidence.putIfAbsent(right.path("evidenceId").asString(),right);
         }
     }
     private List<JsonNode> paths(Work work,Map<String,JsonNode> documents,Map<String,JsonNode> extracted,List<Concept> concepts,Canonical canonical,List<JsonNode> accepted,Map<String,JsonNode> acceptedStates) {
