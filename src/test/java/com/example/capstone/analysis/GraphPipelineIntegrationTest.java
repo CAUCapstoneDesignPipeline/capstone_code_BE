@@ -131,6 +131,19 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
     private tools.jackson.databind.JsonNode capture(tools.jackson.databind.node.ArrayNode cases,String id,String method,String template,org.springframework.test.web.servlet.ResultActions result,int expected) throws Exception {
         assertEquals(expected,result.andReturn().getResponse().getStatus());var body=json(result);var item=cases.addObject().put("caseId",id).put("origin","mockmvc").put("method",method).put("pathTemplate",template).put("status",expected);item.set("body",body);return body;
     }
+    @Test void ruleLessPathIsHeldBeforeAnyModelCallWhenTheVerifierNeedsARule() throws Exception {
+        UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");server.mode="no-rule";execute(first);
+        assertEquals(0,json(call("GET","/api/candidates",null)).path("results").size());
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and derivation_status='held' and soundness='unchecked' and detail->>'hypothesis'='true'",Integer.class,userId));
+        assertFalse(server.requests.stream().anyMatch(r->r.has("edges") || r.has("explanation")),"규칙을 요구하는 검증이면 간선·설명 검증을 부르지 않는다");
+    }
+    @Test void onlyTheFirstSixConfirmedPathsAreExplainedAndTheRestAreHeldWithAReason() throws Exception {
+        UUID first=note("앞",null,"A>B");for(String target:java.util.List.of("C","D","E","F","G","H","I")) note("뒤"+target,null,"B>"+target);
+        execute(first);
+        assertEquals(GraphAnalysisPipeline.EXPLAIN_LIMIT,server.requests.stream().filter(r->r.has("path") && !r.has("explanation")).count());
+        assertEquals(GraphAnalysisPipeline.EXPLAIN_LIMIT,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and soundness='sound'",Integer.class,userId));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_result where user_id=? and derivation_status='held' and conclusion='설명할 경로 수를 넘어 설명하지 않았습니다.'",Integer.class,userId));
+    }
     @Test void wrongCompositionFailsBeforeBridgeAndPersistsNoResults() throws Exception {
         UUID first=note("앞",null,"A>B");note("뒤",null,"B>C");server.mode="bad-composition";UUID job=submit(first);assertTrue(worker.runOne());
         assertEquals("failed",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,job));

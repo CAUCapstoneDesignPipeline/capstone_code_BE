@@ -74,7 +74,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     if(path.equals("/health/ready")) {
                         if(readiness.equals("timeout"))Thread.sleep(4000);
                         if(readiness.equals("unavailable")) { exchange.sendResponseHeaders(503,-1);return; }
-                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);if(analogyReady)SyntheticAnalogy.PROFILES.forEach(((ArrayNode)ready.path("profileVersions"))::add);response=ready;
+                        var ready=mapper.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",mapper.valueToTree(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1","explanation-hybrid-3")));if(readiness.equals("missing"))((ArrayNode)ready.path("profileVersions")).remove(8);if(analogyReady)SyntheticAnalogy.PROFILES.forEach(((ArrayNode)ready.path("profileVersions"))::add);response=ready;
                     } else {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
                         JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
@@ -126,7 +126,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                 String left=body.substring(0,1),right=body.substring(2,3);
                 concept(concepts,"left",left,0);concept(concepts,"right",right,2);
                 ObjectNode span=span(doc,0,3,false);span.put("ref","e1");evidence.add(span);
-                relations.addObject().put("ref","r1").put("sourceRef","left").put("targetRef","right").put("typeCode","supports").put("confidence",1).putArray("evidenceRefs").add("e1");
+                relations.addObject().put("ref","r1").put("sourceRef","left").put("targetRef","right").put("typeCode",mode.equals("no-rule")?"opposes":"supports").put("confidence",1).putArray("evidenceRefs").add("e1");
             }
             case "/embeddings" -> {
                 r.put("dimensions",1024);ArrayNode items=r.putArray("items");for(var input:q.path("items")) { var item=items.addObject();item.set("itemId",input.path("itemId"));if(analogyReady) { item.set("vector",SyntheticAnalogy.vector(mapper,input.path("text").asString()));continue; }ArrayNode v=item.putArray("vector");for(int i=0;i<1024;i++) v.add(i==0?1.0:0.0); }
@@ -154,6 +154,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     var bridge=link.putArray("bridges").addObject().put("label",body.substring(2,3)).put("candidateLabel",other.substring(0,1)).put("confidence",1).put("candidateConfidence",1).put("contribution",1);
                     bridge.set("evidence",span(note,2,3,true));bridge.set("candidateEvidence",span(candidate,0,1,true));
                     var route=link.putArray("paths").addObject().put("source",body.substring(0,1)).put("bridge",body.substring(2,3)).put("target",other.substring(2,3)).put("proposedTypeCode",mode.equals("bad-composition")?"opposes":"supports");
+                    if(mode.equals("no-rule")) route.putNull("proposedTypeCode");
                     ArrayNode steps=route.putArray("steps");linkStep(steps,note,1);linkStep(steps,candidate,2);
                 }
             }
@@ -229,6 +230,6 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     }
     private void concept(ArrayNode values,String ref,String label,int offset) { var c=values.addObject().put("ref",ref).put("label",label).put("confidence",1);c.putArray("mentions").addObject().put("startOffset",offset).put("endOffset",offset+1).put("quote",label); }
     private ObjectNode span(JsonNode doc,int start,int end,boolean note) { var s=mapper.createObjectNode().put("startOffset",start).put("endOffset",end).put("quote",doc.path("body").asString().substring(start,end));if(note)s.set("noteId",doc.path("noteId"));return s; }
-    private void linkStep(ArrayNode values,JsonNode doc,int order) { String body=doc.path("body").asString();var step=values.addObject().put("stepOrder",order).put("noteId",doc.path("noteId").asString()).put("fromLabel",body.substring(0,1)).put("toLabel",body.substring(2,3)).put("typeCode","supports");step.putArray("evidence").add(span(doc,0,3,true));step.putArray("context"); }
+    private void linkStep(ArrayNode values,JsonNode doc,int order) { String body=doc.path("body").asString();var step=values.addObject().put("stepOrder",order).put("noteId",doc.path("noteId").asString()).put("fromLabel",body.substring(0,1)).put("toLabel",body.substring(2,3)).put("typeCode",mode.equals("no-rule")?"opposes":"supports");step.putArray("evidence").add(span(doc,0,3,true));step.putArray("context"); }
     @Override public void close() { server.stop(0);executor.shutdownNow(); }
 }
