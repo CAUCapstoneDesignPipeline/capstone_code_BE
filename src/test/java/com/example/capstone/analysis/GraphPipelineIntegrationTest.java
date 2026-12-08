@@ -86,6 +86,14 @@ class GraphPipelineIntegrationTest extends ApiIntegrationSupport {
         var pages=json(call("GET","/api/graph?scope=all",null));assertEquals(3,pages.path("nodes").size());assertFalse(pages.path("edges").isEmpty());
         for(var edge:pages.path("edges")) assertFalse(edge.path("sharedKeywords").isEmpty());
     }
+    @Test void mergePairsAreAskedInOneBatchAndStillUnionEverySameLabel() throws Exception {
+        UUID first=note("앞",null,"A>B");note("뒤1",null,"B>C");note("뒤2",null,"B>D");execute(first);
+        var merges=server.requests.stream().filter(r->r.has("pairs") && !r.has("generationProvenance")).toList();
+        assertEquals(1,merges.size());assertTrue(merges.get(0).path("pairs").size()>=3);
+        var evidence=new java.util.HashSet<String>();for(var e:merges.get(0).path("evidence")) assertTrue(evidence.add(e.path("evidenceId").asString()));
+        // 세 노트의 B 가 하나로 합쳐져 개념은 A·B·C·D 넷이다 (쌍마다 따로 묻던 때와 같은 결과)
+        assertEquals(4,jdbc.queryForObject("select count(distinct value->>'id') from analysis_graph_item where user_id=? and kind='concept'",Integer.class,userId));
+    }
     @Test void reusedAliasCannotLoseItsSourceSnapshotWhenScopeChanges() throws Exception {
         UUID first=note("앞",null,"A>B"),outside=note("뒤1",null,"B>C");note("뒤2",null,"B>D");execute(first);
         for(int i=0;i<20;i++)note("새 문서 "+i,null,"원문");execute(first);
