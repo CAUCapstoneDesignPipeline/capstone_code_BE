@@ -61,8 +61,8 @@
   "decision": {
    "enabled": false,
    "prompt_version": "reminder-sense-1",
-   "min_sense": 0.3,
-   "min_explains": 0.3
+   "min_sense": 0.9,
+   "min_explains": 0.9
   }
  },
  "rank": {
