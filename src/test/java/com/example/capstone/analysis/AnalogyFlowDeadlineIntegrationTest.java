@@ -122,7 +122,9 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
         server.analogy.failureFor=null;
         assertEquals(3,jdbc.queryForObject("select attempts from note_paragraph_index where note_id=?",Integer.class,a));
         // 다른 노트의 일반 분석이 도는 중이다(선점해 살아 있다는 표시를 가진 채 둔다).
-        UUID other=note("C",null,"다른 노트");UUID running=submit(other);
+        // 다른 계정의 분석이다(이 계정의 분석이 끝나지 않았으면 추천 실행을 선점하지 않는다).
+        UUID other=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(java.util.Map.of("title","C","body","다른 노트")),otherBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID running=UUID.fromString(json(call("POST","/api/notes/"+other+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
         var held=work.claim();assertEquals(running,held.id());
         server.paths.clear();server.requests.clear();
         try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {

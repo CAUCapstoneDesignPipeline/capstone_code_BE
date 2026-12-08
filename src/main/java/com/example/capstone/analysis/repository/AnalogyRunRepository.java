@@ -36,6 +36,16 @@ public class AnalogyRunRepository {
           join analysis_snapshot s on s.job_id=j.id and s.user_id=j.user_id and s.original_note_id=j.note_id
           where j.id=:job and j.user_id=:user and n.body=s.body)
         """;
+    /**
+     * 그 사용자(c.user_id)의 분석이 끝나지 않았는지: 살아 있는 실행 중 분석 작업({@link #analysisRunning}과 같은 뜻), 분석 worker가 선점할 대기 작업이나 표시가 끊긴
+     * 실행 중 작업({@link #WAITING}과 같은 조건), 대체돼 이어 실행을 기다리는 노트(analysis_rerequested, 분석 worker가 대기 작업이 없을 때 작업으로 만들고 표시를 지운다).
+     * 이런 작업은 곧 그 사용자의 대기 실행을 만들므로 추천 worker는 그동안 그 사용자의 실행을 선점하지 않는다(docs #85, 함께 올린 노트가 서로의 후보가 되게).
+     */
+    private static final String ANALYZING="""
+        exists(select 1 from analysis_job j where j.user_id=c.user_id and ((j.lifecycle_state='running' and j.lease_until>clock_timestamp())
+          or (j.deadline>clock_timestamp() and j.attempt<3 and (j.lifecycle_state='queued' or (j.lifecycle_state='running' and j.lease_until<clock_timestamp())))))
+         or exists(select 1 from note n where n.user_id=c.user_id and n.analysis_rerequested)
+        """;
     /** {@link #STALE}을 대기 행 r마다 본다(행의 작업과 사용자로). */
     private static final String QUEUED_STALE=STALE.replace(":job","r.job_id").replace(":user","r.user_id");
     /** 살아 있다는 표시의 길이. 추천 worker가 10초마다 늘린다(분석 작업의 lease와 같다). */
@@ -108,7 +118,9 @@ public class AnalogyRunRepository {
      * (1) 살아 있다는 표시가 끊긴 실행 중 행은 대기로 되돌리고 requeues를 올린다. 이미 limit번 되돌린 행은 failed·INTERNAL로 닫는다.
      * (2) 표시가 살아 있는 실행 중 행이 있으면(다른 프로세스가 돌리는 중) 선점하지 않는다. (3) 가장 오래된 대기 행을 실행 중으로 바꾼다.
      * user가 있으면 가장 오래된 대기 행이 그 사용자의 것일 때만 바꾼다(추천 worker가 그 사용자의 대기 노트를 모두 색인한 뒤 부른다. 그 사이 줄의 맨 앞이 바뀌었으면
-     * 다음 차례가 다시 본다). 다른 프로세스가 선점 중이거나 선점할 행이 없으면 null이다. 돌려주는 값은 그 행과 작업의 요청 노트·그래프 revision·입력 정책이다.
+     * 다음 차례가 다시 본다). 그 행의 사용자의 분석이 끝나지 않았으면({@link #ANALYZING}) 바꾸지 않는다. (1)·(2)는 그와 상관없이 한다.
+     * 줄은 하나라 맨 앞 사용자가 분석 중인 동안 다른 사용자의 대기 실행도 기다린다.
+     * 다른 프로세스가 선점 중이거나 선점할 행이 없으면 null이다. 돌려주는 값은 그 행과 작업의 요청 노트·그래프 revision·입력 정책이다.
      */
     public JsonNode claim(UUID token,int limit,UUID user) {
         if(!db.one("select to_jsonb(pg_try_advisory_xact_lock(hashtext('analysis_analogy_run.claim')))::text",Map.of()).asBoolean()) return null;
@@ -126,10 +138,10 @@ public class AnalogyRunRepository {
         return db.one("""
           with candidate as (select job_id,user_id from analysis_analogy_run where status='queued' order by queued_at,job_id for update skip locked limit 1),
           claimed as (update analysis_analogy_run r set status='running',lease_token=:token,lease_until=clock_timestamp()+make_interval(secs=>:lease),started_at=clock_timestamp()
-           from candidate c where r.job_id=c.job_id %s returning r.job_id,r.user_id)
+           from candidate c where r.job_id=c.job_id %s and not (%s) returning r.job_id,r.user_id)
           select jsonb_build_object('jobId',c.job_id,'userId',c.user_id,'noteId',j.note_id,'graphRevision',coalesce(j.graph_revision,0),'extractor',j.extractor)::text
           from claimed c join analysis_job j on j.id=c.job_id and j.user_id=c.user_id
-          """.formatted(user==null?"":"and c.user_id=:user"),p);
+          """.formatted(user==null?"":"and c.user_id=:user",ANALYZING),p);
     }
     /** 종료할 때 이 실행자가 놓은 실행을 바로 대기로 되돌린다(되돌린 횟수는 올리지 않는다). 그 사이 표시를 잃었으면 바꾸지 않는다. */
     public boolean requeue(UUID job,UUID user,UUID token) {

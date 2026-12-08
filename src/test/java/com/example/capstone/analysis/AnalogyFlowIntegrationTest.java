@@ -558,7 +558,9 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
     @Test void anEmbeddingRetransmissionWaitsWhileAGeneralAnalysisRuns() throws Exception {
         UUID a=pair("독점","상한");
         UUID job=submit(a);assertTrue(worker.runOne());
-        UUID other=note("W",null,"다른 노트");UUID waiting=submit(other);
+        // 다른 계정의 분석이다(이 계정의 분석이 끝나지 않았으면 추천 실행을 선점하지 않는다).
+        UUID other=foreign("/api/notes",Map.of("title","W","body","다른 노트"));
+        UUID waiting=UUID.fromString(json(call("POST","/api/notes/"+other+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
         int first=server.analogy.count("/embeddings")+1;
         server.analogy.failures.put("/embeddings#"+first,"503");
         var held=new java.util.concurrent.atomic.AtomicReference<com.example.capstone.analysis.worker.AnalysisPipeline.Work>();
@@ -1224,6 +1226,55 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         assertTrue(analogyWorker.runOne());
         assertEquals("ready",index(a,"status").getFirst());
         assertEquals(List.of("completed","1"),run(job,"status","cards"),"일반 분석이 끝나면 같은 차례에서 임베딩한 뒤 선점해 돈다");
+    }
+
+    @Test void aRunIsNotClaimedWhileTheAccountStillHasAnalysisQueuedSoNotesSubmittedTogetherSeeEachOther() throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한")),c=note("C",topic("데이터베이스"),body("개요","독점","상한"));
+        UUID ja=submit(a),jc=submit(c);
+        assertTrue(worker.runOne());
+        assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,ja));
+        assertEquals("pending",jdbc.queryForObject("select status from analysis_job where id=?",String.class,jc));
+        // C의 분석이 대기 중이다. A는 색인하지만 선점하지 않는다.
+        assertTrue(analogyWorker.runOne());
+        assertEquals("ready",index(a,"status").getFirst());
+        assertEquals("queued",run(ja,"status").getFirst());
+        assertFalse(analogyWorker.runOne(),"할 일이 없으면 기다린다");
+        // C의 분석이 끝나 대기 실행이 생기면 C를 색인한 뒤 가장 오래된 A의 실행을 선점하고, 그 후보에 C의 문단이 든다.
+        assertTrue(worker.runOne());
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("completed","2"),run(ja,"status","candidates"));
+        for(int i=0;i<10 && analogyWorker.runOne();i++) { }
+        assertEquals(List.of("completed","2"),run(jc,"status","candidates"));
+    }
+    @Test void aRunningOrRerequestedAnalysisHoldsTheClaimUntilItEndsEvenInFailure() throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한")),c=note("C",topic("데이터베이스"),body("개요","독점","상한"));
+        UUID ja=submit(a);assertTrue(worker.runOne());
+        UUID jc=submit(c);var held=work.claim();assertEquals(jc,held.id());
+        // 실행 중인 분석(살아 있는 lease)이 있다. A를 나누지만 임베딩은 보류한다.
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("queued","pending"),List.of(run(ja,"status").getFirst(),index(a,"status").getFirst()));
+        // 표시가 끊긴 실행 중 분석은 임베딩을 막지 않지만, 분석 worker가 다시 돌리므로 선점은 기다린다.
+        jdbc.update("update analysis_job set lease_until=clock_timestamp()-interval '1 second' where id=?",jc);
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("queued","ready"),List.of(run(ja,"status").getFirst(),index(a,"status").getFirst()));
+        assertFalse(analogyWorker.runOne());assertEquals("queued",run(ja,"status").getFirst());
+        jdbc.update("update analysis_job set lease_until=clock_timestamp()+interval '60 seconds' where id=?",jc);
+        // 분석이 실패로 끝나면 남은 대기 실행을 선점한다(이어 실행 표시가 있는 동안은 기다린다).
+        work.fail(held,"UNAVAILABLE");
+        jdbc.update("update note set analysis_rerequested=true where id=?",c);
+        assertFalse(analogyWorker.runOne());assertEquals("queued",run(ja,"status").getFirst());
+        jdbc.update("update note set analysis_rerequested=false where id=?",c);
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("skipped","NO_CANDIDATES"),run(ja,"status","reason"));
+    }
+    @Test void anotherAccountsAnalysisDoesNotHoldTheClaim() throws Exception {
+        UUID a=pair("독점","상한");
+        UUID job=submit(a);assertTrue(worker.runOne());
+        UUID other=foreign("/api/notes",Map.of("title","W","body","다른 노트"));
+        UUID waiting=UUID.fromString(json(call("POST","/api/notes/"+other+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("completed","1"),run(job,"status","cards"));
+        var held=work.claim();assertEquals(waiting,held.id());work.fail(held,"CANCELLED");
     }
 
     // ---- 시간 초과로 카드 없이 끝난 실행은 한 번 대기로 되돌린다(docs #85)
