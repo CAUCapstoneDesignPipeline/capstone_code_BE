@@ -10,7 +10,8 @@ import tools.jackson.databind.JsonNode;
 /**
  * 비슷한 개념 추천의 실행 줄(analysis_analogy_run, docs #69). 분석 작업이 일반 결과를 게시할 때 대기(queued) 행을 만들고,
  * 추천 전용 worker가 오래된 순으로 하나씩 실행 중(running)으로 바꿔 살아 있다는 표시(lease)를 남기며 돌린 뒤 끝난 상태로 닫는다.
- * 추천 worker는 선점하기 전에 줄의 맨 앞 계정({@link #head})의 대기 행에 닫기 규칙을 적용한다({@link #closeQueued}, docs #85).
+ * 추천 worker는 선점하기 전에 줄의 맨 앞 계정({@link #head})의 대기 행에 닫기 규칙을 적용한다({@link #closeQueued}, docs #85). 시간 초과로 카드 없이 끝난 실행은
+ * 닫는 대신 한 번 대기로 되돌린다({@link #retryTimeout}).
  * 모든 쓰기는 그 행의 user_id 범위이고, 실행 중 행은 lease_token이 같을 때만 바꾼다. 한가할 때 채우기가 분석 작업에 양보할지 보는 조회도 여기 있다.
  */
 @Repository
@@ -181,6 +182,21 @@ public class AnalogyRunRepository {
            input_tokens=:input,output_tokens=:output,started_at=:started,finished_at=:finished,lease_token=null,lease_until=null
           where job_id=:job and user_id=:user and status='running' and lease_token=:token
           """,p);
+    }
+    /**
+     * 시간 초과로 카드 없이 끝난 실행을 닫지 않고 대기로 되돌린다(docs #85). {@link #lockLive}로 잠근 트랜잭션에서 부른다. 이미 limit번 되돌린 행은 바꾸지 않고 false다.
+     * 실행 기록의 수·토큰·표시가 끊겨 되돌린 횟수는 처음으로 돌리고 timeout_retries를 올리며, 대기 시각을 지금으로 써 줄의 맨 뒤에 세운다.
+     * 그 작업의 새 흐름 단계 기록(stage_key "analogy:...")도 지운다. 단계 기록은 작업과 단계 이름으로 남아 그 사이 후보나 주제 목록이 달라진 같은 단계의 요청과 부딪히고,
+     * 시간 초과로 끊긴 단계에는 재전송 횟수가 쌓여 있다. 내용이 같은 단계의 결과는 analogy_memo에 남아 다시 쓴다(V31의 일회성 보정과 같은 모양).
+     */
+    public boolean retryTimeout(UUID job,UUID user,UUID token,int limit) {
+        if(db.write("""
+          update analysis_analogy_run set status='queued',reason=null,started_at=null,finished_at=null,lease_token=null,lease_until=null,
+           queries=0,candidates=0,attempts=0,cards=0,input_tokens=null,output_tokens=null,requeues=0,timeout_retries=timeout_retries+1,queued_at=clock_timestamp()
+          where job_id=:job and user_id=:user and status='running' and lease_token=:token and timeout_retries<:limit
+          """,Map.of("job",job,"user",user,"token",token,"limit",limit))!=1) return false;
+        db.write("delete from analysis_stage where job_id=:job and user_id=:user and stage_key like :prefix",Map.of("job",job,"user",user,"prefix","analogy:%"));
+        return true;
     }
     /**
      * 그 작업의 추천 실행 상태(queued·running·completed·partial·skipped·failed). 실행 기록이 없으면 null이다.

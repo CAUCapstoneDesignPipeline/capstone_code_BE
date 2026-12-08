@@ -33,6 +33,7 @@ import com.example.capstone.user.repository.AppUserRepository;
  * 그 노트의 더 새 작업이 성공했는지, 요청 노트가 그 작업을 분석한 뒤 고쳐졌는지 보고, 카드의 두 노트 본문이 흐름이 읽은 것과 같은지 다시 대조해 게시한다.
  * 새 작업의 완료나 노트 수정이 먼저 커밋됐으면 이 확인이 그것을 보고 카드를 버리고, 카드 게시가 먼저 커밋됐으면 그것들은 그 뒤에 일어난다.
  * 그래서 낡은 카드가 새 분석의 완료나 노트 수정 뒤에 붙지 않는다. AI 호출의 단계 기록도 사용자 행을 먼저 잠가 분석 초기화·탈퇴(사용자 → 단계 → 작업)와 순서가 같다.
+ * 흐름의 시간이 다 돼 카드 없이 끝난 실행은 같은 트랜잭션에서 닫는 대신 한 번 대기로 되돌린다(docs #85).
  * <p>
  * 실행 앞 색인(docs #85): 추천 worker는 선점하기 전에 {@link #front}으로 줄의 맨 앞 계정의 대기 실행에 닫기 규칙(DISABLED·SUPERSEDED)을 적용하고,
  * 그 계정의 대기 노트가 모두 색인되면 {@link #claim(UUID)}로 그 계정의 가장 오래된 실행을 선점한다.
@@ -172,6 +173,9 @@ public class AnalogyRunService {
         boolean skipped="skipped".equals(status);
         if(!skipped && runs.stale(run.jobId(),run.userId())) { status="partial";reason=AnalogyStop.SUPERSEDED;cards=List.of(); }
         else if(!skipped && !withCards) { status="failed";reason="INTERNAL";cards=List.of(); }
+        // 흐름의 시간이 다 돼(partial·TIMEOUT) 카드 없이 끝난 실행은 처음 한 번은 닫지 않고 대기로 되돌린다(docs #85). 사용자 잠금을 쥔 이 트랜잭션에서 되돌려야
+        // 닫은 뒤 되돌리는 사이에 같은 노트의 새 분석이 완료돼 그 노트의 대기 행이 둘이 되는 일이 없다. 낡은 실행과 표시를 잃은 실행은 위에서 이미 걸렀다.
+        if(timedOut(status,reason,cards) && runs.retryTimeout(run.jobId(),run.userId(),run.token(),TIMEOUT_RETRIES)) return;
         if(!cards.isEmpty()) {
             // 흐름의 대조(recheck)와 이 트랜잭션 사이에 고쳐지거나 지워진 노트의 카드를 뺀다. 노트 수정도 사용자 행을 먼저 잠그므로 이 대조 뒤에는 바뀌지 않는다.
             var ids=new java.util.HashSet<UUID>();cards.forEach(card->{ ids.add(card.a().noteId());ids.add(card.b().noteId()); });
@@ -191,5 +195,12 @@ public class AnalogyRunService {
         runs.close(run.jobId(),run.userId(),run.token(),status,reason,outcome.queries(),outcome.candidates(),outcome.attempts(),cards.size(),
                 outcome.inputTokens(),outcome.outputTokens(),outcome.started(),finished);
     }
+    /**
+     * 시간 초과로 카드 없이 끝났는가. 흐름은 시간이 다 돼 멈추면(흐름의 300초, 실행 전체 상한) partial·TIMEOUT으로 끝내고, 시간이 남았는데 호출 하나가 시간 초과된 것은
+     * 오류라 카드가 없으면 failed다(AnalogyFlow.stopped). 그래서 partial·TIMEOUT이고 카드가 없을 때만 되돌린다.
+     */
+    static boolean timedOut(String status,String reason,List<AnalogyCard> cards) { return "partial".equals(status) && "TIMEOUT".equals(reason) && cards.isEmpty(); }
+    /** 시간 초과로 카드 없이 끝난 실행을 대기로 되돌리는 횟수(계약이 BE에 맡긴 시작값 1번). 넘으면 partial·TIMEOUT으로 닫는다. */
+    static final int TIMEOUT_RETRIES=1;
     private static boolean same(Map<UUID,String> now,Map<UUID,String> read,UUID note) { return now.containsKey(note) && now.get(note).equals(read.get(note)); }
 }
