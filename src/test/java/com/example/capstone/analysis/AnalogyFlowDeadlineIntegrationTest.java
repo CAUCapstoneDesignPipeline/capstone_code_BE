@@ -38,7 +38,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 비슷한 개념 추천 흐름의 시간 한도. 호출 하나의 제한을 2초로 줄여 호출 시간 초과를 짧게 확인하고, 흐름 마감(flowLimit)은 5초로 줄인다.
- * 흐름 마감은 추천 worker가 돌리기 시작할 때부터 세고(분석 작업의 마감과 무관하다, docs #69), 일반 분석이 도는 동안 임베딩 차례를 기다린 시간만큼 늦춘다.
+ * 흐름 마감은 추천 worker가 돌리기 시작할 때부터 세고(분석 작업의 마감과 무관하다, docs #69), 임베딩 차례를 기다린 시간과 임베딩 요청이 걸린 시간만큼 늦춘다(docs #85,
+ * 그 시험은 AnalogyFlowEmbeddingTimeIntegrationTest).
  * 호출 시간 초과를 보는 시험의 앞 단계는 합성 응답이라 흐름 마감에 닿지 않고, 느린 응답(0.8초)은 호출 제한보다 충분히 짧게 둔다.
  * 어느 경우에도 작업은 이미 성공해 기존 결과가 게시돼 있고 AI 격리가 일어나지 않는다.
  */
@@ -98,8 +99,9 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
             note("B-"+marker,os,AnalogyFlowIntegrationTest.body("개요",marker));
         drain();
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한","선점","경쟁"));drain();
-        // 호출마다 0.8초(호출 제한 2초보다 넉넉히 짧다). 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
-        for(String path:List.of("/analogy/hypotheses","/embeddings","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:800");
+        // LLM 단계는 호출마다 1초(호출 제한 2초보다 짧다). 임베딩 시간은 흐름 마감에서 빠지므로 임베딩은 늦추지 않고 LLM 단계만 늦춘다.
+        // 첫 후보만 일찍 끝나고 한 묶음의 나머지 후보는 검사가 오래 걸려 흐름 마감(돌기 시작한 뒤 5초)을 넘긴다.
+        for(String path:List.of("/analogy/hypotheses","/analogy/rankings","/analogy/mappings","/verifications/analogies")) server.analogy.failures.put(path,"sleep:1000");
         server.analogy.failureFor=(path,request)->path.equals("/verifications/analogies") && !request.path("a").path("quote").asString().contains("독점")?"sleep:3000":null;
         UUID job=submit(a);run(job);
         var row=jdbc.queryForMap("select status,reason,cards,(extract(epoch from finished_at-started_at)*1000)::bigint-5000 late from analysis_analogy_run where job_id=?",job);
@@ -112,11 +114,17 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
 
     @Test void whileAGeneralAnalysisRunsTheFlowSendsNoNewEmbeddingAndTheWaitIsNotCountedInItsDeadline() throws Exception {
         note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점","상한"));drain();
-        // A는 색인하지 않아 흐름이 문단 임베딩부터 보내야 한다.
+        // A는 나뉘었지만 임베딩되지 않아(실행 앞 색인이 상한까지 실패한 노트) 흐름이 문단 임베딩부터 보내야 한다.
         UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점","상한"));
         UUID job=submit(a);run(job,false);
+        server.analogy.failureFor=(path,request)->path.equals("/embeddings")?"garbage":null;
+        for(int i=0;i<3;i++) assertTrue(analogyWorker.runOne());
+        server.analogy.failureFor=null;
+        assertEquals(3,jdbc.queryForObject("select attempts from note_paragraph_index where note_id=?",Integer.class,a));
         // 다른 노트의 일반 분석이 도는 중이다(선점해 살아 있다는 표시를 가진 채 둔다).
-        UUID other=note("C",null,"다른 노트");UUID running=submit(other);
+        // 다른 계정의 분석이다(이 계정의 분석이 끝나지 않았으면 추천 실행을 선점하지 않는다).
+        UUID other=UUID.fromString(json(call("POST","/api/notes",mapper.writeValueAsString(java.util.Map.of("title","C","body","다른 노트")),otherBearer).andExpect(status().isCreated())).path("id").asString());
+        UUID running=UUID.fromString(json(call("POST","/api/notes/"+other+"/analysis",null,otherBearer).andExpect(status().isAccepted())).path("id").asString());
         var held=work.claim();assertEquals(running,held.id());
         server.paths.clear();server.requests.clear();
         try(var executor=Executors.newVirtualThreadPerTaskExecutor()) {
@@ -138,16 +146,43 @@ class AnalogyFlowDeadlineIntegrationTest extends ApiIntegrationSupport {
         assertEquals(1,server.analogy.peak.get("/embeddings"));
     }
 
+    @Test void aFlowThatRunsOutOfTimeWithoutCardsIsQueuedAgainOnceAndClosedTheSecondTime() throws Exception {
+        note("B",topic("운영체제"),AnalogyFlowIntegrationTest.body("개요","독점"));
+        UUID a=note("A",topic("네트워크"),AnalogyFlowIntegrationTest.body("개요","독점"));drain();
+        // 앞 단계가 3.5초를 쓰고 검사는 응답하지 않는다. 검사는 호출 제한(2초)보다 남은 흐름 시간이 짧을 때 나가 흐름 마감(5초)에 끊긴다(partial·TIMEOUT, 카드 없음).
+        server.analogy.failures.put("/analogy/hypotheses","sleep:1500");server.analogy.failures.put("/analogy/rankings","sleep:1500");
+        server.analogy.failures.put("/analogy/mappings","sleep:500");server.analogy.failures.put("/verifications/analogies","sleep:10000");
+        UUID job=submit(a);run(job,false);
+        int general=jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key not like 'analogy:%'",Integer.class,job);
+        var queued=jdbc.queryForObject("select queued_at from analysis_analogy_run where job_id=?",java.sql.Timestamp.class,job).toInstant();
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("queued","null","0","0","0","1"),row(job,"status","reason","queries","attempts","requeues","timeout_retries"),"한 번 대기로 되돌린다");
+        assertTrue(jdbc.queryForObject("select queued_at from analysis_analogy_run where job_id=?",java.sql.Timestamp.class,job).toInstant().isAfter(queued));
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key like 'analogy:%'",Integer.class,job));
+        assertEquals(general,jdbc.queryForObject("select count(*) from analysis_stage where job_id=? and stage_key not like 'analogy:%'",Integer.class,job));
+        verify(analogyResults,never()).publish(any(),any());
+        // 다시 도는 회차도 보관한 결과 없이 같은 단계를 다시 부르게 하면 다시 시간이 다 된다. 단계 기록을 지웠으므로 같은 단계의 요청이 예전 기록과 부딪히지 않는다.
+        jdbc.update("delete from analogy_memo where user_id=?",userId);
+        assertTrue(analogyWorker.runOne());
+        assertEquals(List.of("partial","TIMEOUT","0","1"),row(job,"status","reason","cards","timeout_retries"),"두 번째 시간 초과는 닫는다");
+        assertFalse(analogyWorker.runOne());
+        assertFalse(configuration.quarantined());
+    }
+
+    private List<String> row(UUID job,String... columns) {
+        var row=jdbc.queryForMap("select * from analysis_analogy_run where job_id=?",job);
+        var out=new java.util.ArrayList<String>();for(String column:columns) out.add(String.valueOf(row.get(column)));return out;
+    }
     private long count(String path) { return server.paths.stream().filter(path::equals).count(); }
     /** 추천용 임베딩 요청 수(기존 그래프 흐름의 한 글자 개념 이름 임베딩은 세지 않는다). */
     private long embeddings() { return server.requests.stream().filter(r->r.has("expectedDimensions") && r.path("items").valueStream().anyMatch(i->i.path("text").asString().length()>1)).count(); }
     private UUID submit(UUID note) throws Exception { return UUID.fromString(json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted())).path("id").asString()); }
     private void run(UUID job) { run(job,true); }
-    /** 분석 worker로 작업을 완료하고, analogy면 추천 worker로 그 추천 실행을 돌린다. */
+    /** 분석 worker로 작업을 완료하고, analogy면 추천 worker로 그 추천 실행을 돌린다(실행 앞 색인과 시간 초과 뒤 다시 도는 것까지). */
     private void run(UUID job,boolean analogy) {
         assertTrue(worker.runOne());
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,job));
-        if(analogy) assertTrue(analogyWorker.runOne());
+        if(analogy) { assertTrue(analogyWorker.runOne());for(int i=0;i<10 && analogyWorker.runOne();i++) { } }
     }
     private void drain() { for(int i=0;i<100 && worker.runOne();i++) { } }
 }

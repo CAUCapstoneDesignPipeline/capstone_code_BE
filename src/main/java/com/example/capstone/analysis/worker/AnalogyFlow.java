@@ -54,7 +54,8 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
  * 비슷한 개념 추천 흐름(docs #55, 계약 api/rules.md "비슷한 개념 추천"). 분석 작업이 기존 두 흐름(공유 키워드 경로, R1·R2 도출)의 결과를 게시하고
  * 완료된 뒤, 추천 전용 worker(AnalogyWorker)가 그 작업의 추천 실행을 선점해 부른다(docs #69). 검사를 통과한 카드는 AnalogyRunService.finish가 따로 게시한다.
  * <ol>
- * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다).</li>
+ * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다). 추천 worker가 선점하기 전에 색인해 두므로(docs #85)
+ * 보통은 할 일이 없고, 그 색인이 연속 실패 상한에 닿은 노트만 여기서 다시 시도한다.</li>
  * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다. 가상 대응 작성은 문단 임베딩과 함께 시작하고,
  * 임베딩 요청은 한 흐름에서 하나씩만 보낸다(문단 임베딩이 끝난 뒤 가상 대응 글 임베딩).</li>
  * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.
@@ -65,8 +66,9 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
  * 플래그는 실행을 선점할 때 본다(도는 중에 꺼져도 끝까지 돈다). 이 흐름의 어떤 실패도 던지지 않고 AI를 격리하지 않는다(AnalysisStageExecutor를 쓰지 않는다).
  * AI 호출 전마다(재전송 앞에서도) 흐름 마감, 실행의 lease, 결과가 낡았는지(그 노트의 더 새 작업의 성공, 분석한 뒤 요청 노트의 수정)를 확인한다.
  * 요청 노트가 고쳐졌으면 옛 본문으로 색인을 덮지 않는다. 단계 기록(analysis_stage)은 그 작업의 job_id에
- * 지금까지와 같은 stage_key("analogy:" + key)·operation·멱등 키로 남는다. 흐름 마감(flowLimit)은 돌기 시작할 때부터 세고, 일반 분석이 도는 동안
- * 임베딩 차례를 기다린 시간만큼 늦춘다. AI 호출은 AiHttpClient의 뒤에서 도는 자리(전체-1)만 쓴다. 색인·단계 결과 보관·카드 게시는 따로 커밋한다.
+ * 지금까지와 같은 stage_key("analogy:" + key)·operation·멱등 키로 남는다. 흐름 마감(flowLimit)은 돌기 시작할 때부터 세고, 임베딩 때문에 쓴 시간(임베딩 차례를
+ * 기다린 시간과 임베딩 요청이 걸린 시간, docs #85)만큼 늦춘다. flowLimit은 LLM 단계(가상 대응, 고르기, 대응 작성, 검사)가 쓴다. 늦춰진 마감과 상관없이
+ * 돌기 시작한 지 runLimit이 지나면 시간 초과로 끝낸다. 두 경우 모두 partial·TIMEOUT이다. AI 호출은 AiHttpClient의 뒤에서 도는 자리(전체-1)만 쓴다. 색인·단계 결과 보관·카드 게시는 따로 커밋한다.
  */
 @Component
 public class AnalogyFlow {
@@ -138,8 +140,13 @@ public class AnalogyFlow {
         private final AnalogyRunService.Claimed claimed;
         private final Work job;
         private final Instant started=Instant.now();
-        /** 흐름 마감. 돌기 시작할 때부터 flowLimit이고, 일반 분석 때문에 임베딩 차례를 기다린 만큼 늦춘다. */
-        private volatile Instant deadline;
+        /**
+         * 임베딩 구간(임베딩 차례를 기다린 시간과 임베딩 요청이 걸린 시간)의 기록. 구간이 열려 있는 동안 흐름 마감은 지금 시각만큼 늘 앞서가고, 닫히면 그 길이가 마감에 더해진다.
+         * 가상 대응 작성(LLM)이 문단 임베딩과 겹쳐 도는 동안의 시간까지 빠지는 것은 받아들인다. 여러 스레드가 열고 닫으므로 monitor로 지키고, 겹친 구간은 한 번만 센다.
+         */
+        private final Object embeddingClock=new Object();
+        private int embeddingOpen;
+        private long embeddingSince,embeddingNanos;
         private final JsonNode note;
         private final List<AnalogyCard> cards=new ArrayList<>();
         private final AtomicLong input=new AtomicLong(),output=new AtomicLong();
@@ -152,7 +159,6 @@ public class AnalogyFlow {
 
         Run(AnalogyRunService.Claimed claimed) {
             this.claimed=claimed;job=claimed.work();
-            deadline=started.plus(properties.flowLimit());
             note=job.documents().stream().filter(doc->doc.path("noteId").asString().equals(job.noteId().toString())).findFirst().orElse(null);
         }
         AnalogyRunService.Finished outcome() {
@@ -173,7 +179,7 @@ public class AnalogyFlow {
             } catch(AnalogyStop stop) { stopped(stop.reason()); }
             // 실행의 lease를 잃었거나 서버가 내려간다. 이 실행자는 아무것도 적지 않는다.
             catch(AnalogyRunService.LeaseLostException lost) { claimed.abandon(); }
-            // 흐름 시간이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
+            // 흐름 시간(흐름 마감, 실행 상한)이 다 돼 끊긴 호출은 HTTP 시간 제한이 먼저 걸리면 UNAVAILABLE로 온다. 이때 이유는 시간이다.
             catch(AiCallException failure) { stopped(failure.retryable() && exhausted()?"TIMEOUT":failure.reason().name()); }
             catch(RuntimeException failure) {
                 // 노트·문단 글이나 AI 요청·응답이 메시지에 섞일 수 있어 예외의 종류만 남긴다.
@@ -182,7 +188,7 @@ public class AnalogyFlow {
             }
         }
         /**
-         * 흐름의 시간이 다 된 것과 그 노트의 더 새 작업이 성공한 것(SUPERSEDED)은 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는
+         * 흐름의 시간이 다 된 것(흐름 마감, 실행 상한)과 그 노트의 더 새 작업이 성공한 것(SUPERSEDED)은 도중에 멈춘 것(partial)이고, 오류(흐름 시간이 남았는데 호출 하나가 시간 초과된 것 포함)는
          * 그때까지 카드가 있으면 partial, 없으면 failed다. SUPERSEDED면 카드를 모두 버린다.
          */
         private void stopped(String code) {
@@ -191,7 +197,22 @@ public class AnalogyFlow {
             boolean partial=AnalogyStop.SUPERSEDED.equals(code) || "TIMEOUT".equals(code) && exhausted() || !cards.isEmpty();
             finish(partial?"partial":"failed",code);
         }
-        private boolean exhausted() { return !Instant.now().plusMillis(200).isBefore(deadline); }
+        /** 시간이 다 됐거나(흐름 마감, 실행 상한) 곧 다 되는가. 흐름 마감이 늦춰졌어도 실행 상한은 그대로라 상한에 걸린 것도 참이다. */
+        private boolean exhausted() { return !Instant.now().plusMillis(200).isBefore(deadline()); }
+        /**
+         * 지금 시각에서 본 마감: 흐름 마감(돌기 시작할 때부터 flowLimit에 임베딩에 쓴 시간을 더한 것)과 실행 상한(돌기 시작할 때부터 runLimit) 가운데 이른 것.
+         * 읽을 때마다 다시 계산하므로(AiHttpClient도 볼 때마다 다시 읽는다) 임베딩 구간이 열려 있는 동안 흐름 마감은 계속 늦춰진다.
+         */
+        private Instant deadline() {
+            long embedding;
+            synchronized(embeddingClock) { embedding=embeddingOpen>0?embeddingNanos+System.nanoTime()-embeddingSince:embeddingNanos; }
+            Instant flow=started.plus(properties.flowLimit()).plusNanos(embedding),cap=runDeadline();
+            return flow.isBefore(cap)?flow:cap;
+        }
+        /** 실행 상한: 돌기 시작한 때부터 runLimit. 늦춰지지 않는다. */
+        private Instant runDeadline() { return started.plus(properties.runLimit()); }
+        private void openEmbedding() { synchronized(embeddingClock) { if(embeddingOpen++==0) embeddingSince=System.nanoTime(); } }
+        private void closeEmbedding() { synchronized(embeddingClock) { if(--embeddingOpen==0) embeddingNanos+=System.nanoTime()-embeddingSince; } }
         /**
          * 게시 직전에 카드의 두 노트 본문이 흐름이 읽은 것과 같은지 다시 본다. 흐름이 도는 동안 바뀌었거나 지워진 노트의 카드는 낡은 근거 위치를
          * 가리키므로 뺀다(다음 분석이 보관한 대응을 지금 본문에서 다시 찾는다). 다시 보지 못하면 카드를 모두 뺀다.
@@ -667,18 +688,24 @@ public class AnalogyFlow {
             JsonNode previous=runs.checkpoint(claimed,stage,hash);
             if(previous!=null) { validator.validate(operation,request,previous);meta(profile,previous);return previous; }
             boolean embedding=operation==AiOperation.EMBEDDINGS;
-            if(embedding) awaitEmbeddingTurn();
             AiHttpClient.CallResult result;
+            // 임베딩은 차례를 기다린 시간과 요청이 걸린 시간이 흐름 마감에서 빠진다. 실패하거나 예외로 끝나도 그때까지 걸린 시간은 뺀다.
+            if(embedding) openEmbedding();
             try {
-                // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·lease를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
-                // 임베딩의 재전송 앞에서는 일반 분석이 도는지 다시 보고 기다린다(첫 전송은 awaitEmbeddingTurn이 방금 보았다).
-                AtomicBoolean sent=new AtomicBoolean();
-                result=client.call(operation,request,()->deadline,()->{
-                    guard();
-                    if(embedding && sent.getAndSet(true)) holdWhileAnalysisRuns();
-                    runs.reserveAttempt(claimed,stage,operation.name(),request);
-                },this::guard,true);
-            } finally { if(embedding) index.releaseEmbeddingTurn(); }
+                if(embedding) awaitEmbeddingTurn();
+                try {
+                    // 429·503의 Retry-After를 기다리기 전과 기다리는 동안에도 흐름 마감·lease를 본다(기존 분석의 호출은 그대로 기다린 뒤 재전송 앞에서만 본다).
+                    // 임베딩의 재전송 앞에서는 일반 분석이 도는지 다시 보고 기다린다(첫 전송은 awaitEmbeddingTurn이 방금 보았다).
+                    AtomicBoolean sent=new AtomicBoolean();
+                    // 임베딩 요청이 걸린 시간은 흐름 마감에서 빠지므로(흐름 마감이 그동안 늦춰진다) 임베딩 호출은 실행 상한만 넘기지 않게 한다. AiHttpClient는 시도마다 남은 시간을
+                    // 한 번 재서 요청 제한으로 쓰므로, 호출을 시작할 때의 흐름 마감을 넘기면 느린 임베딩이 늦춰지기 전의 마감에 끊긴다. guard()는 둘 다 본다.
+                    result=client.call(operation,request,embedding?this::runDeadline:this::deadline,()->{
+                        guard();
+                        if(embedding && sent.getAndSet(true)) holdWhileAnalysisRuns();
+                        runs.reserveAttempt(claimed,stage,operation.name(),request);
+                    },this::guard,true);
+                } finally { if(embedding) index.releaseEmbeddingTurn(); }
+            } finally { if(embedding) closeEmbedding(); }
             meta(profile,result.body());
             runs.checkpoint(claimed,stage,operation.name(),request,result);
             JsonNode usage=result.body().path("usage");
@@ -686,8 +713,8 @@ public class AnalogyFlow {
             return result.body();
         }
         /**
-         * 임베딩 차례(이 서버의 추천용 임베딩 하나)를 얻는다. 일반 분석이 도는 동안(살아 있는 실행 중 분석 작업이 있는 동안)은 얻은 차례를 돌려주고 HOLD만큼 쉬며,
-         * 쉰 시간만큼 흐름 마감을 늦춘다(그 시간은 흐름의 300초에 넣지 않는다). 기다리는 동안에도 lease와 마감을 본다. LLM 단계는 이 기다림과 상관없이 계속 돈다.
+         * 임베딩 차례(이 서버의 추천용 임베딩 하나)를 얻는다. 일반 분석이 도는 동안(살아 있는 실행 중 분석 작업이 있는 동안)은 얻은 차례를 돌려주고 HOLD만큼 쉰다.
+         * 차례를 기다린 시간은 임베딩 구간(call)에 들어 흐름 마감에서 빠진다. 기다리는 동안에도 lease와 마감을 본다. LLM 단계는 이 기다림과 상관없이 계속 돈다.
          */
         private void awaitEmbeddingTurn() {
             while(true) {
@@ -700,7 +727,7 @@ public class AnalogyFlow {
                 pause();
             }
         }
-        /** 임베딩 차례를 쥔 채로(재전송 앞) 일반 분석이 끝나기를 기다린다. 쉰 만큼 흐름 마감을 늦추고, AiHttpClient는 마감을 볼 때마다 다시 읽어 그 뒤 재전송에도 반영된다. */
+        /** 임베딩 차례를 쥔 채로(재전송 앞) 일반 분석이 끝나기를 기다린다. 쉬는 시간은 임베딩 구간 안이라 흐름 마감에서 빠지고, AiHttpClient는 마감을 볼 때마다 다시 읽는다. */
         private void holdWhileAnalysisRuns() {
             while(true) {
                 guard();
@@ -708,16 +735,14 @@ public class AnalogyFlow {
                 pause();
             }
         }
-        /** HOLD만큼 쉬고 그만큼 흐름 마감을 늦춘다. */
+        /** HOLD만큼 쉰다(임베딩 구간 안에서만 부르므로 쉰 시간은 흐름 마감에서 빠진다). */
         private void pause() {
-            long from=System.nanoTime();
             try { Thread.sleep(HOLD.toMillis()); }
             catch(InterruptedException interrupted) { Thread.currentThread().interrupt();throw new AiCallException(AiCallException.Reason.UNAVAILABLE); }
-            deadline=deadline.plusNanos(System.nanoTime()-from);
         }
         private void guard() {
             if(claimed.lost()) throw new AnalogyRunService.LeaseLostException();
-            if(!Instant.now().isBefore(deadline)) throw new AiCallException(AiCallException.Reason.TIMEOUT);
+            if(!Instant.now().isBefore(deadline())) throw new AiCallException(AiCallException.Reason.TIMEOUT);
         }
         private void meta(String profile,JsonNode body) {
             if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);

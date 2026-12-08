@@ -59,8 +59,32 @@ public class NoteParagraphRepository {
          where octet_length(n.body)<=50000 or (octet_length(n.body)<=200000 and char_length(n.body)<=50000))
         select jsonb_build_object('noteId',f.id,'userId',f.user_id)::text from fits f order by f.turn,f.updated_at desc,f.id limit :count
         """;
+    /**
+     * 추천 worker가 실행에 앞서 색인할 노트(docs #85): 그 사용자의 대기(queued) 추천 실행의 요청 노트 가운데 색인이 지금 본문과 맞게 끝나지 않은 것을 대기 순서로.
+     * "끝남"은 흐름(AnalogyFlow)의 1단계가 AI를 부르지 않는 조건과 같다: 색인 상태가 지금 본문의 SHA-256·지금 profile로 나눈 것이고 failed가 아니며
+     * (AnalogyIndexService.segmented), 임베딩이 없는 문단이 없다(AnalogyIndexService.missing). 흐름은 작업의 스냅숏 본문으로 보지만 스냅숏과 지금 본문이 다른
+     * 실행은 낡은 것이라 그 전에 닫는다. 같은 본문·profile에서 연속 실패가 attempts번에 닿은 노트와 50,000자를 넘는 노트(NEXT와 같은 길이 조건)는 기다리지 않는다.
+     * 스냅숏 본문은 50,000자 이하(CHECK)라 낡지 않은 실행의 노트가 길이에 걸리는 일은 없지만, 닫기와 이 조회 사이에 고쳐진 노트를 기다리지 않도록 둔다.
+     */
+    private static final String AHEAD="""
+        select to_jsonb(n.id)::text
+        from analysis_analogy_run r join analysis_job j on j.id=r.job_id and j.user_id=r.user_id join note n on n.id=j.note_id and n.user_id=r.user_id
+         left join note_paragraph_index i on i.note_id=n.id and i.user_id=n.user_id
+         cross join lateral(select encode(sha256(convert_to(n.body,'UTF8')),'hex') sha) b
+        where r.user_id=:user and r.status='queued'
+         and (octet_length(n.body)<=50000 or (octet_length(n.body)<=200000 and char_length(n.body)<=50000))
+         and (i.note_id is null or i.body_sha256<>b.sha or i.segment_profile<>:segment or i.embedding_profile<>:embedding
+          or (i.status='failed' or exists(select 1 from note_paragraph p where p.user_id=n.user_id and p.note_id=n.id and p.embedding is null)) and i.attempts<:attempts)
+        order by r.queued_at,r.job_id limit 1
+        """;
     private final AnalysisStore db;
     public NoteParagraphRepository(AnalysisStore db) { this.db=db; }
+
+    /** 추천 worker가 실행에 앞서 색인할 그 사용자의 노트({@link #AHEAD}). 없으면 null이다. */
+    public UUID ahead(UUID user,String segment,String embedding,int attempts) {
+        JsonNode row=db.one(AHEAD,Map.of("user",user,"segment",segment,"embedding",embedding,"attempts",attempts));
+        return row==null?null:UUID.fromString(row.asString());
+    }
 
     /** 지금 노트. 분석 snapshot과 같은 모양(snapshotId 없음)에 그 사용자의 graphRevision을 더한다. 없거나 50,000자를 넘으면 null이다. */
     public JsonNode note(UUID user,UUID note) {

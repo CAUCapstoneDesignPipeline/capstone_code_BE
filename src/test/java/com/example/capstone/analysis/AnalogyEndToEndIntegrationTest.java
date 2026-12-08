@@ -426,7 +426,8 @@ class AnalogyEndToEndIntegrationTest extends McpIntegrationSupport {
         server.analogy.failures.put("/analogy/paragraphs","503");
         UUID failed=submit(a);assertTrue(worker.runOne());
         assertEquals("pending",job(failed).path("analogyStatus").asString());
-        assertTrue(analogyWorker.runOne());
+        // 실행 앞 색인이 상한까지 실패한 뒤 선점하고, 흐름의 1단계가 다시 나누다 실패한다.
+        for(int i=0;i<10 && analogyWorker.runOne();i++) { }
         assertEquals(List.of("failed","UNAVAILABLE"),run(failed,"status","reason"));
         assertEquals("completed",job(failed).path("analogyStatus").asString());
         server.analogy.failures.clear();
