@@ -7,6 +7,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.example.capstone.auth.config.AuthenticationErrorHandler;
@@ -23,6 +24,9 @@ import com.example.capstone.mcp.oauth.McpOAuthSettings;
 @Import({SecurityConfig.class, JwtConfig.class, AuthenticationErrorHandler.class, McpOAuthSettings.class})
 @ActiveProfiles("test")
 class HealthControllerTest {
+    /** 인증 단계의 사용자 확인(AccountPresenceFilter)이 쓴다. 이 시험은 DB 없이 돈다. */
+    @MockitoBean
+    private com.example.capstone.user.repository.AppUserRepository accounts;
 
     @Autowired
     private MockMvc mockMvc;

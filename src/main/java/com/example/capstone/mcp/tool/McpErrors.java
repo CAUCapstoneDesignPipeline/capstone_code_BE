@@ -52,6 +52,7 @@ public final class McpErrors {
             case NOT_FOUND -> "id가 틀렸거나 지워졌다. search_notes나 list_topics로 다시 찾는다.";
             case NOTE_TITLE_TAKEN -> "details.titles의 제목이 이미 있다. 어떤 제목을 쓸지 사용자에게 묻는다.";
             case NOTE_CONFLICT -> "get_note로 최신 내용을 다시 읽고, 바뀐 점을 사용자에게 알린 뒤 어떻게 할지 물어본다.";
+            case NOTE_READ_ONLY -> "연결한 폴더에서 온 노트라 여기서 고칠 수 없다. 원래 쓰던 앱에서 고친 뒤 다시 연결하도록 사용자에게 알린다.";
             case TOPIC_NAME_TAKEN -> "같은 이름의 주제가 있다. list_topics로 찾아 그 주제를 쓴다.";
             case TOPIC_ORDER_CONFLICT -> "주제 목록이 바뀌었다. list_topics를 다시 부른다.";
             case AI_UNAVAILABLE -> "추천 기능을 지금 쓸 수 없다고 사용자에게 알린다. 다시 시도하지 않는다.";

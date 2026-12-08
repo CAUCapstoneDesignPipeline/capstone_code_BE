@@ -24,7 +24,13 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     /** 비슷한 개념 추천 다섯 요청의 대역. analogyReady가 true일 때만 readiness에 그 profile이 나오고 임베딩이 표지 단어 벡터가 된다(AI_ANALOGY_LLM). */
     public final SyntheticAnalogy analogy=new SyntheticAnalogy();
     public volatile boolean analogyReady;
+    /** 비슷한 개념 추천이 아닌 경로(일반 분석)에 이 상태로 답한다. 경로 → HTTP 상태(503이면 AI의 SERVICE_UNAVAILABLE 본문). */
+    public final java.util.Map<String,Integer> generalFailures=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String mode="normal";
+    /** null이 아니면 /extract가 본문에 글자 그대로 있는 이 이름들을 개념으로 낸다(언급은 나오는 곳마다, 근거·관계는 없다). 알림 시험용. */
+    public volatile List<String> keywords;
+    /** 경로(/internal/v1 뒤) → 처리기. 있으면 인증을 확인한 뒤 그 경로의 요청을 이 처리기가 답한다. */
+    public final java.util.Map<String,com.sun.net.httpserver.HttpHandler> handlers=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String readiness="ready";
     public volatile java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(0),release=new java.util.concurrent.CountDownLatch(0);
     public volatile boolean calculation;
@@ -60,9 +66,11 @@ public final class SyntheticPipelineServer implements AutoCloseable {
         try {
             server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);server.setExecutor(executor);
             server.createContext("/",exchange->{
+                String[] tracked={null};
                 try(exchange) {
                     if(!("Bearer "+TOKEN).equals(exchange.getRequestHeaders().getFirst("Authorization"))) { exchange.sendResponseHeaders(401,-1);return; }
                     String path=exchange.getRequestURI().getPath().replaceFirst("^/internal/v1","");JsonNode response;
+                    var handler=handlers.get(path);if(handler!=null) { handler.handle(exchange);return; }
                     if(path.equals("/health/ready")) {
                         if(readiness.equals("timeout"))Thread.sleep(4000);
                         if(readiness.equals("unavailable")) { exchange.sendResponseHeaders(503,-1);return; }
@@ -70,7 +78,13 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     } else {
                         byte[] bytes=exchange.getRequestBody().readNBytes(2097153);if(bytes.length>2097152) { exchange.sendResponseHeaders(413,-1);return; }
                         JsonNode request=mapper.readTree(bytes);requests.add(request);paths.add(path);if(mode.equals("blocked") && path.equals("/explanations")) { entered.countDown();release.await(10,java.util.concurrent.TimeUnit.SECONDS); }
+                        Integer failed=SyntheticAnalogy.handles(path)?null:generalFailures.get(path);
+                        if(failed!=null) {
+                            byte[] raw="{\"error\":{\"code\":\"SERVICE_UNAVAILABLE\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(failed,raw.length);exchange.getResponseBody().write(raw);return;
+                        }
                         if(SyntheticAnalogy.handles(path) || analogyReady && path.equals("/embeddings")) {
+                            tracked[0]=path;analogy.begin(path);
                             var reply=analogy.intercept(path,request,body->body.setAll((ObjectNode)respond(path,request)));
                             if(reply!=null) {
                                 byte[] raw=reply.body().getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.getResponseHeaders().set("Content-Type","application/json");
@@ -84,6 +98,7 @@ public final class SyntheticPipelineServer implements AutoCloseable {
                     String correlation=exchange.getRequestHeaders().getFirst("X-Request-Id");if(correlation!=null) exchange.getResponseHeaders().set("X-Request-Id",correlation);
                     exchange.sendResponseHeaders(200,encoded.length);exchange.getResponseBody().write(encoded);
                 } catch(Exception e) { throw new java.io.IOException("Synthetic response failed",e); }
+                finally { if(tracked[0]!=null) analogy.end(tracked[0]); }
             });server.start();
         } catch(Exception e) { throw new IllegalStateException(e); }
     }
@@ -97,6 +112,16 @@ public final class SyntheticPipelineServer implements AutoCloseable {
         switch(path) {
             case "/extract" -> {
                 JsonNode doc=q.path("note");String body=doc.path("body").asString();ArrayNode concepts=r.putArray("concepts"),evidence=r.putArray("evidence"),relations=r.putArray("relations");
+                List<String> names=keywords;
+                if(names!=null) {
+                    int ref=0;
+                    for(String name:names) {
+                        if(!body.contains(name)) continue;
+                        var c=concepts.addObject().put("ref","k"+(ref++)).put("label",name).put("confidence",1);var mentions=c.putArray("mentions");
+                        for(int at=body.indexOf(name);at>=0;at=body.indexOf(name,at+1)) mentions.addObject().put("startOffset",at).put("endOffset",at+name.length()).put("quote",name);
+                    }
+                    break;
+                }
                 if(body.length()<3 || body.charAt(1)!='>') break;
                 String left=body.substring(0,1),right=body.substring(2,3);
                 concept(concepts,"left",left,0);concept(concepts,"right",right,2);

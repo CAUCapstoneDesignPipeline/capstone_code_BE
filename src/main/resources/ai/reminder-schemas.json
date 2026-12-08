@@ -1,0 +1,310 @@
+{
+  "ReminderSenseRequest": {
+    "$defs": {
+      "ReminderSenseContext": {
+        "additionalProperties": false,
+        "description": "추적용 id. 모두 BE 가 발급한 불투명 UUID 이고 AI 는 이 값으로 사용자·노트·작업을 찾지 않는다.",
+        "properties": {
+          "runId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Runid",
+            "type": "string"
+          },
+          "attemptId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Attemptid",
+            "type": "string"
+          },
+          "callId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Callid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "attemptId",
+          "callId"
+        ],
+        "title": "ReminderSenseContext",
+        "type": "object"
+      },
+      "ReminderSenseNote": {
+        "additionalProperties": false,
+        "description": "쌍의 한쪽: 최상위 주제 이름, 제목, 문장 하나. 줄바꿈은 BE 가 공백으로 바꿔 보내고 문장은 600자(코드 포인트)까지다.",
+        "properties": {
+          "topicName": {
+            "maxLength": 400,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "title": "Topicname",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 400,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "title": "Title",
+            "type": "string"
+          },
+          "sentence": {
+            "maxLength": 600,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "title": "Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "topicName",
+          "title",
+          "sentence"
+        ],
+        "title": "ReminderSenseNote",
+        "type": "object"
+      },
+      "ReminderSensePair": {
+        "additionalProperties": false,
+        "properties": {
+          "pairId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Pairid",
+            "type": "string"
+          },
+          "keyword": {
+            "maxLength": 400,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]*$",
+            "title": "Keyword",
+            "type": "string"
+          },
+          "current": {
+            "$ref": "#/$defs/ReminderSenseNote"
+          },
+          "earlier": {
+            "$ref": "#/$defs/ReminderSenseNote"
+          }
+        },
+        "required": [
+          "pairId",
+          "keyword",
+          "current",
+          "earlier"
+        ],
+        "title": "ReminderSensePair",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ReminderSenseContext"
+      },
+      "pairs": {
+        "items": {
+          "$ref": "#/$defs/ReminderSensePair"
+        },
+        "maxItems": 40,
+        "minItems": 1,
+        "title": "Pairs",
+        "type": "array"
+      }
+    },
+    "required": [
+      "context",
+      "pairs"
+    ],
+    "title": "ReminderSenseRequest",
+    "type": "object"
+  },
+  "ReminderSenseResponse": {
+    "$defs": {
+      "ReminderSenseContext": {
+        "additionalProperties": false,
+        "description": "추적용 id. 모두 BE 가 발급한 불투명 UUID 이고 AI 는 이 값으로 사용자·노트·작업을 찾지 않는다.",
+        "properties": {
+          "runId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Runid",
+            "type": "string"
+          },
+          "attemptId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Attemptid",
+            "type": "string"
+          },
+          "callId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Callid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "attemptId",
+          "callId"
+        ],
+        "title": "ReminderSenseContext",
+        "type": "object"
+      },
+      "ReminderSenseDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "pairId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "title": "Pairid",
+            "type": "string"
+          },
+          "sense": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Sense",
+            "type": "number"
+          },
+          "explains": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Explains",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pairId",
+          "sense",
+          "explains"
+        ],
+        "title": "ReminderSenseDecision",
+        "type": "object"
+      },
+      "ReminderSenseUsage": {
+        "additionalProperties": false,
+        "description": "이 요청이 쓴 제공자 토큰의 합. 셀 수 없으면 응답에 이 객체를 넣지 않는다.",
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "title": "Inputtokens",
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "title": "Outputtokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "title": "ReminderSenseUsage",
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Profileversion",
+            "type": "string"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Modelrevision",
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promptversion"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "title": "Schemaversion",
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Preprocessingversion",
+            "type": "string"
+          },
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "title": "Durationms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "title": "ResponseMeta",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/ReminderSenseContext"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "decisions": {
+        "items": {
+          "$ref": "#/$defs/ReminderSenseDecision"
+        },
+        "maxItems": 40,
+        "minItems": 1,
+        "title": "Decisions",
+        "type": "array"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReminderSenseUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "decisions"
+    ],
+    "title": "ReminderSenseResponse",
+    "type": "object"
+  }
+}

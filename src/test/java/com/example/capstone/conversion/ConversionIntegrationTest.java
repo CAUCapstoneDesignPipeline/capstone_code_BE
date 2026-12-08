@@ -34,7 +34,7 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
     static final Path root=directory();static Path directory(){try{return Files.createTempDirectory("conversion-private-");}catch(Exception e){throw new IllegalStateException(e);}}
     @DynamicPropertySource static void storage(DynamicPropertyRegistry p) { p.add("capstone.conversion.storage-root",root::toString);p.add("capstone.conversion.validator-jar",()->System.getProperty("capstone.test.validator-jar")); }
     @AfterAll static void deleteFiles() throws Exception { try(var files=Files.walk(root)){for(Path p:files.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(p);} }
-    @TestConfiguration static class Fixture { @Bean Stub converter(ObjectMapper mapper){return new Stub(mapper);} }
+    @TestConfiguration static class Fixture { @Bean @org.springframework.context.annotation.Primary Stub converter(ObjectMapper mapper){return new Stub(mapper);} }
     static class Stub implements DocumentConverter {
         final ObjectMapper mapper;volatile boolean enabled=true;volatile String mode="normal";final List<JsonNode> requests=new CopyOnWriteArrayList<>();volatile CountDownLatch entered=new CountDownLatch(0),release=new CountDownLatch(0);
         Stub(ObjectMapper mapper){this.mapper=mapper;}public String engineRevision(){return "synthetic-ocr-1";}public boolean configured(){return enabled;}
@@ -75,7 +75,7 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
     }
     @Test void invalidMultipartUnavailableAndMalformedRequestsCreateNoJobs()throws Exception {
         capture("unsupported","POST","/source-files",upload("not image".getBytes(),"image/png",bearer),415);
-        capture("oversize","POST","/source-files",upload(new byte[10_485_761],"image/png",bearer),413);
+        capture("oversize","POST","/source-files",upload(new byte[31_457_281],"image/png",bearer),413);
         var duplicate=mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png())).file(new MockMultipartFile("file","b","image/png",UploadValidationTest.png())).header("Authorization","Bearer "+bearer));capture("duplicate","POST","/source-files",duplicate,400);
         var extra=mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png())).param("url","https://untrusted.invalid/source").header("Authorization","Bearer "+bearer));capture("extra-url","POST","/source-files",extra,400);
         capture("unauth","POST","/source-files",mvc.perform(MockMvcRequestBuilders.multipart("/api/source-files").file(new MockMultipartFile("file","a","image/png",UploadValidationTest.png()))),401);
@@ -171,4 +171,13 @@ class ConversionIntegrationTest extends ApiIntegrationSupport {
         call("POST","/api/conversions/"+second+"/confirm",secondRequest.toString()).andExpect(status().isNotFound());assertEquals(0,jdbc.queryForObject("select count(*) from note where user_id=?",Integer.class,userId));
     }
 
+    @Test void featuresTellConversionEnabledOnlyWhileTheServerCanStartConversions()throws Exception {
+        assertTrue(service.configured());
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false,\"conversionEnabled\":true}",
+                call("GET","/api/features",null).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        converter.enabled=false;
+        assertFalse(service.configured());
+        assertEquals("{\"graphV2Enabled\":false,\"graphV2StarfieldEnabled\":false,\"graphV2SandEnabled\":false}",
+                call("GET","/api/features",null,otherBearer).andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+    }
 }

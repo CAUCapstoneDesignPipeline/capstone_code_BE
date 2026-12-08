@@ -15,13 +15,17 @@ import tools.jackson.databind.JsonNode;
  */
 @Repository
 public class RecommendationRepository {
-    /** 한 작업이 돌려주는 추천 수 상한. 외부 지식도 이 카드에만 부른다. */
+    /**
+     * 한 작업이 돌려주는 추천 수의 예전 상한. 외부 지식도 이 카드에만 부른다.
+     * "찾은 연결"(connections_home)이 켜진 계정의 노트별 장수는 이 상수가 아니라 설정값(RecommendationProperties)이다.
+     */
     public static final int CARD_LIMIT=5;
     /** 답할 수 있는 추천 목록의 상한. */
     public static final int OPEN_LIMIT=500;
+    /** 노트가 지워진 작업은 행이 남아도(V24) 없는 작업과 같게 다룬다(지운 노트의 추천 작업 조회는 404). */
     private static final String JOB="""
         select jsonb_build_object('id',j.id,'noteId',j.note_id,'status',j.status,'lifecycleState',j.lifecycle_state,'createdAt',j.created_at,'finishedAt',j.finished_at)::text
-        from analysis_job j
+        from analysis_job j join note requested on requested.id=j.note_id and requested.user_id=j.user_id
         """;
     private static final String EVIDENCE="""
         (select jsonb_build_object('noteId',s.original_note_id,'noteTitle',coalesce(n.title,s.title),'noteVersion',s.note_version,
@@ -70,6 +74,20 @@ public class RecommendationRepository {
           case when f.action in ('understood','known') then f.created_at end,case when f.action in ('understood','known') then f.id end,
           f.created_at desc,f.id desc)
         """;
+    /**
+     * 검사 결과 순을 정하는 두 값(rules.md "노트별 카드 장수와 순서"). 응답에는 싣지 않고 서비스가 줄 세우는 데만 쓴다.
+     * noConditions는 결과의 조건 목록이 비었는지, checkConfidence는 결과에 저장된 검사 판정(매개 개념의 동일성, 경로의 두 간선)의
+     * 확신도 가운데 가장 낮은 값이다. 판정은 파이프라인이 저장한 detail.assessment 아래(bridge·edges)에 있다.
+     * 판정에 숫자가 없는 결과(도출 결과)는 가장 높은 값 1로 본다.
+     */
+    private static final String CHECK_KEYS="""
+        ,'noConditions',case when jsonb_typeof(r.conditions)='array' then jsonb_array_length(r.conditions)=0 else true end
+        ,'checkConfidence',coalesce((select min((v.value->>'confidence')::double precision) from (
+           select jsonb_array_elements(case when jsonb_typeof(r.detail->'assessment'->'bridge'->'verdicts')='array' then r.detail->'assessment'->'bridge'->'verdicts' else '[]'::jsonb end) as value
+           union all
+           select jsonb_array_elements(case when jsonb_typeof(r.detail->'assessment'->'edges'->'verdicts')='array' then r.detail->'assessment'->'edges'->'verdicts' else '[]'::jsonb end)) v
+          where jsonb_typeof(v.value->'confidence')='number'),1.0)
+        """;
     private static final String KEYWORDS="coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb)";
     private static final String EXTERNAL="(select jsonb_build_object('summary',k.summary,'sourceUrl',k.source_url) from recommendation_external_knowledge k where k.user_id=r.user_id and k.result_id=r.id and k.status='found')";
     /**
@@ -108,7 +126,7 @@ public class RecommendationRepository {
     public List<JsonNode> open(UUID user) {
         return db.rows("with "+MEMBERS+","+LATEST+","+ANSWERED+"""
           select jsonb_build_object('id',r.claim_id,'resultId',r.id,'status',coalesce(a.action,'pending'),'revision',r.claim_revision,
-            'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords',"""+KEYWORDS+",'externalKnowledge',"+EXTERNAL+SIDES+")::text from latest r"+SIDE_JOINS+"""
+            'conclusion',r.conclusion,'createdAt',r.created_at,'relatedKeywords',"""+KEYWORDS+",'externalKnowledge',"+EXTERNAL+CHECK_KEYS+SIDES+")::text from latest r"+SIDE_JOINS+"""
            left join answered a on a.claim_id=r.claim_id
           where (a.action is null or a.action='confused') and ea.v is not null and eb.v is not null and r.intact
           order by r.created_at desc,r.claim_id limit :limit

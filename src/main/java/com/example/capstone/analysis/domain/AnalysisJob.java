@@ -24,10 +24,13 @@ public class AnalysisJob {
     @Column(name="lifecycle_state",columnDefinition="text") private String lifecycleState;
     @Column(name="input_revision") private Long inputRevision;
     @Column(name="failure_code",columnDefinition="text") private String failureCode;
+    /** single(노트 하나를 요청한 작업) 또는 batch(일괄 접수한 작업)(#213) */
+    @Column(name="queue_class",nullable=false,columnDefinition="text") private String queueClass;
 
     public String getLifecycleState() { return lifecycleState; }
     public Long getInputRevision() { return inputRevision; }
     public String getFailureCode() { return failureCode; }
+    public String getQueueClass() { return queueClass; }
     protected AnalysisJob() { }
 
     public UUID getId() { return id; }

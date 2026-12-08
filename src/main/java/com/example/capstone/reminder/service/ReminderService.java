@@ -22,12 +22,14 @@ import com.example.capstone.note.service.NoteService;
 import com.example.capstone.reminder.domain.ReminderCriteria;
 import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
 import com.example.capstone.reminder.domain.ReminderKeyword;
+import com.example.capstone.reminder.domain.ReminderSense;
 import com.example.capstone.reminder.dto.request.ReminderDismissalRequest;
 import com.example.capstone.reminder.dto.request.ReminderEventRequest;
 import com.example.capstone.reminder.dto.response.NoteRemindersResponse;
 import com.example.capstone.reminder.dto.response.ReminderResponse;
 import com.example.capstone.reminder.repository.ReminderDismissalRepository;
 import com.example.capstone.reminder.repository.ReminderEventRepository;
+import com.example.capstone.reminder.repository.ReminderSenseDecisionRepository;
 import com.example.capstone.reminder.repository.ReminderSourceRepository;
 import com.example.capstone.user.repository.AppUserRepository;
 
@@ -47,9 +49,10 @@ public class ReminderService {
     private final ReminderEventRepository events;
     private final ReminderSourceRepository sources;
     private final ReminderCriteria criteria;
+    private final ReminderSenseDecisionRepository decisions;
 
     public ReminderService(FeatureFlagService features, AppUserRepository users, NoteService notes, ReminderDismissalRepository dismissals,
-            ReminderEventRepository events, ReminderSourceRepository sources, ReminderCriteria criteria) {
+            ReminderEventRepository events, ReminderSourceRepository sources, ReminderCriteria criteria, ReminderSenseDecisionRepository decisions) {
         this.features = features;
         this.users = users;
         this.notes = notes;
@@ -57,6 +60,7 @@ public class ReminderService {
         this.events = events;
         this.sources = sources;
         this.criteria = criteria;
+        this.decisions = decisions;
     }
 
     /**
@@ -77,25 +81,21 @@ public class ReminderService {
             return NoteRemindersResponse.empty(noteId);   // 분석된 적이 없다
         }
         Set<String> dismissed = new HashSet<>(dismissals.keywordKeys(user));
+        // 판정 사용 설정이 꺼져 있으면 저장된 판정을 읽지 않는다(아래 계산은 판정을 모르던 때와 같다). 켜져 있으면 이 사용자·이 노트의 판정만 읽는다.
+        Map<List<String>, ReminderSense.Decision> stored = criteria.config().senseDecision().enabled()
+                ? ReminderSense.byPair(decisions.forNote(user, noteId)) : Map.of();
         Set<UUID> wanted = new HashSet<>();
         wanted.add(noteId);
-        criteria.sources(current, corpus, dismissed).forEach(id -> wanted.add(UUID.fromString(id)));
-
-        Map<String, ReminderCriteria.Keys> summaries = new HashMap<>();
-        all.forEach(k -> summaries.put(k.id(), k));
+        // 판정이 있으면 6번 기준 없이 고른 예전 노트의 본문까지 읽는다
+        (stored.isEmpty() ? criteria.sources(current, corpus, dismissed) : criteria.senseSources(current, corpus, dismissed))
+                .forEach(id -> wanted.add(UUID.fromString(id)));
         Map<String, SourceNote> records = new LinkedHashMap<>();
         Map<String, ReminderCriteria.Note> details = new LinkedHashMap<>();
-        for (JsonNode row : sources.notes(user, wanted)) {
-            ReminderCriteria.Keys summary = summaries.get(row.path("noteId").asString());
-            SourceNote record = new SourceNote(row.path("noteVersion").asInt(), row.path("title").asString(), text(row.path("topicId")),
-                    text(row.path("topicName")));
-            records.put(summary.id(), record);
-            details.put(summary.id(), new ReminderCriteria.Note(summary.id(), summary.topic(), summary.when(), row.path("snapshotTitle").asString(),
-                    row.path("snapshotBody").asString(), concepts(row.path("concepts")), row.path("body").asString()));
-        }
+        load(user, wanted, all, records, details);
         List<ReminderCriteria.Mark> marks;
         try {
-            marks = criteria.marks(details.get(current), corpus, details, dismissed);
+            marks = stored.isEmpty() ? criteria.marks(details.get(current), corpus, details, dismissed)
+                    : criteria.marks(details.get(current), corpus, details, dismissed, stored);
         } catch (ReminderCriteria.RegexTimeoutException timeout) {
             // 노트 본문은 남기지 않는다
             log.warn("전에 배운 내용 알림의 정규식이 시간 상한을 넘어 표시 없이 답했다. note={}", noteId);
@@ -109,6 +109,63 @@ public class ReminderService {
                             mark.source().start(), mark.source().end(), mark.source().text()));
         }).toList();
         return new NoteRemindersResponse(noteId, records.get(current).noteVersion(), items);
+    }
+
+    /** 고른 노트의 분석 snapshot과 지금 노트 행을 읽어 응답에 쓰는 값(records)과 기준의 노트(details)를 채운다. 지워진 노트는 빠진다. */
+    private void load(UUID user, Set<UUID> wanted, List<ReminderCriteria.Keys> all, Map<String, SourceNote> records, Map<String, ReminderCriteria.Note> details) {
+        Map<String, ReminderCriteria.Keys> summaries = new HashMap<>();
+        all.forEach(k -> summaries.put(k.id(), k));
+        for (JsonNode row : sources.notes(user, wanted)) {
+            ReminderCriteria.Keys summary = summaries.get(row.path("noteId").asString());
+            if (summary == null) {
+                continue;   // 세는 데 쓴 요약을 읽은 뒤 분석된 노트(같은 트랜잭션의 한 시점에서 읽으면 생기지 않는다)
+            }
+            SourceNote record = new SourceNote(row.path("noteVersion").asInt(), row.path("title").asString(), text(row.path("topicId")),
+                    text(row.path("topicName")), row.path("snapshotTitle").asString());
+            records.put(summary.id(), record);
+            details.put(summary.id(), new ReminderCriteria.Note(summary.id(), summary.topic(), summary.when(), row.path("snapshotTitle").asString(),
+                    row.path("snapshotBody").asString(), concepts(row.path("concepts")), row.path("body").asString()));
+        }
+    }
+
+    /** AI에 보내는 노트 쪽 값: 최상위 주제 이름(미분류는 null)과 가장 최근 성공한 분석이 본 제목. */
+    public record SenseNote(String topicName, String title) {
+    }
+
+    /** 지금 노트의 판정 쌍(표시 순서)과 쌍에 든 노트의 AI에 보내는 값(노트 id 문자열 → 값). 분석된 적이 없는 노트는 둘 다 비어 있다. */
+    public record SensePairs(List<ReminderCriteria.SensePair> pairs, Map<String, SenseNote> notes) {
+        public SensePairs {
+            pairs = List.copyOf(pairs);
+            notes = Map.copyOf(notes);
+        }
+    }
+
+    /**
+     * 다른 뜻 판정 쌍(docs #77, api/rules.md "켜져 있을 때의 계산 차례"의 1·2). 조회와 같은 기록(세는 데 쓰는 키, 고른 노트의 분석 snapshot과 지금 본문,
+     * 그만 보기)으로 {@link ReminderCriteria#sensePairs}를 부른다. 플래그와 판정 사용 설정은 보지 않는다(부르는 쪽이 본다).
+     * 트랜잭션을 열지 않으므로 부르는 쪽의 트랜잭션 안에서 부른다. 정규식이 시간 상한을 넘으면 {@link ReminderCriteria.RegexTimeoutException}이다.
+     */
+    public SensePairs computeSensePairs(UUID user, UUID noteId) {
+        List<ReminderCriteria.Keys> all = summaries(user);
+        ReminderCriteria.Corpus corpus = new ReminderCriteria.Corpus(all);
+        String current = noteId.toString();
+        if (!corpus.contains(current)) {
+            return new SensePairs(List.of(), Map.of());
+        }
+        Set<String> dismissed = new HashSet<>(dismissals.keywordKeys(user));
+        Set<UUID> wanted = new HashSet<>();
+        wanted.add(noteId);
+        criteria.senseSources(current, corpus, dismissed).forEach(id -> wanted.add(UUID.fromString(id)));
+        Map<String, SourceNote> records = new LinkedHashMap<>();
+        Map<String, ReminderCriteria.Note> details = new LinkedHashMap<>();
+        load(user, wanted, all, records, details);
+        if (!details.containsKey(current)) {
+            return new SensePairs(List.of(), Map.of());
+        }
+        List<ReminderCriteria.SensePair> pairs = criteria.sensePairs(details.get(current), corpus, details, dismissed);
+        Map<String, SenseNote> notes = new HashMap<>();
+        records.forEach((id, record) -> notes.put(id, new SenseNote(record.topicName(), record.snapshotTitle())));
+        return new SensePairs(pairs, notes);
     }
 
     /**
@@ -139,8 +196,8 @@ public class ReminderService {
         return all;
     }
 
-    /** 응답에 쓰는 노트 값: 분석 snapshot의 version, 지금 제목, 최상위 주제. */
-    private record SourceNote(int noteVersion, String title, String topicId, String topicName) {
+    /** 응답에 쓰는 노트 값: 분석 snapshot의 version, 지금 제목, 최상위 주제, 분석 snapshot의 제목. */
+    private record SourceNote(int noteVersion, String title, String topicId, String topicName, String snapshotTitle) {
     }
 
     /** 분석 결과의 키워드 이름 → 키. 비었거나 정규화한 키가 200자를 넘으면 쓰지 않는다(null). */

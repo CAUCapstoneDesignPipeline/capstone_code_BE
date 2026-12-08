@@ -21,6 +21,8 @@ public class Topic {
     @Column(name = "term_year") private Short termYear;
     @Column(name = "term", columnDefinition = "text") private String term;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
+    /** 예시 노트 넣기가 만든 주제의 표시(#213). API 응답에는 없다 */
+    @Column(name = "example_set", columnDefinition = "text") private String exampleSet;
     protected Topic() { }
     public Topic(UUID userId,String name,int sortOrder,Instant now) { this(userId,null,name,sortOrder,now); }
     public Topic(UUID userId,UUID parentId,String name,int sortOrder,Instant now) {
@@ -43,4 +45,7 @@ public class Topic {
     public Integer getTermYear() { return termYear==null?null:termYear.intValue(); }
     public String getTerm() { return term; }
     public Instant getCreatedAt() { return createdAt; }
+    /** 예시 노트 넣기가 만든 주제라는 표시. 지울 때 비었으면 함께 지운다. */
+    public void markExample(String set) { this.exampleSet=set; }
+    public String getExampleSet() { return exampleSet; }
 }

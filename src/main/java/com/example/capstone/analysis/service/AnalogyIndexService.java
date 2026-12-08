@@ -43,8 +43,9 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
 /**
  * 비슷한 개념 추천의 문단 색인. 노트를 AI segmentNoteParagraphs로 나누고 문단의 embeddingText를 createEmbeddings로 임베딩해
  * note_paragraph에 둔다. 본문이 바뀐 노트만 다시 나누고, 글이 그대로인 문단의 임베딩은 다시 만들지 않는다.
- * 분석 작업의 흐름(AnalogyFlow)이 요청 노트를 색인하고, 분석할 작업과 채울 외부 지식이 없을 때 worker가 runIdle로
+ * 추천 실행의 흐름(AnalogyFlow)이 요청 노트를 색인하고, 분석할 작업과 채울 외부 지식이 없을 때 worker가 runIdle로
  * 켜진 계정의 노트를 최근에 고친 것부터 한 번에 AI 호출 하나씩 색인한다. 색인 쓰기는 작업 게시와 따로 커밋한다.
+ * 추천용 임베딩 요청은 이 서버에서 한 번에 하나다({@link #embeddingTurn}). 흐름과 한가할 때 채우기가 같은 차례를 쓰고, 한가할 때 채우기는 차례가 없으면 기다리지 않고 넘긴다.
  */
 @Service
 public class AnalogyIndexService {
@@ -72,6 +73,11 @@ public class AnalogyIndexService {
     private volatile long restUntil=System.nanoTime();
     /** 한가할 때 채우기가 마지막으로 색인한 사용자. 다음에는 다른 사용자부터 고른다. */
     private volatile UUID lastUser;
+    /**
+     * 추천용 임베딩 요청의 차례(이 서버에서 하나). AI 서버는 임베딩을 잠금 하나로 하나씩 계산하므로 동시에 보내면 뒤 요청이 AI의 시간 제한에 걸린다.
+     * 추천 실행의 흐름은 기다려 얻고(AnalogyFlow), 한가할 때 채우기는 얻지 못하면 그 차례를 넘긴다(분석 worker를 붙잡지 않는다).
+     */
+    private final java.util.concurrent.Semaphore embeddingTurn=new java.util.concurrent.Semaphore(1);
     private record Ready(boolean ok,long expiresAt) { }
     /** 임베딩할 글. id는 응답의 itemId와 짝을 짓는 값이다. */
     public record Text(String id,String text) { }
@@ -84,6 +90,12 @@ public class AnalogyIndexService {
     }
 
     public String embeddingProfile() { return configuration.profile(AiOperation.EMBEDDINGS); }
+    /** 추천용 임베딩 요청의 차례를 waitMillis 안에 얻으면 true다. 얻었으면 {@link #releaseEmbeddingTurn}으로 돌려준다. */
+    public boolean embeddingTurn(long waitMillis) {
+        try { return embeddingTurn.tryAcquire(Math.max(0,waitMillis),java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return false; }
+    }
+    public void releaseEmbeddingTurn() { embeddingTurn.release(); }
 
     /**
      * AI readiness의 profile 목록에 이 기능의 다섯 profile과 임베딩 profile이 모두 있는지. AI가 이 기능을 끈 채면(503) 재시도에 시간을 쓰지 않도록
@@ -107,12 +119,15 @@ public class AnalogyIndexService {
     }
     public JsonNode state(UUID user,UUID note) { return read(()->paragraphs.index(user,note)); }
 
-    /** 노트를 나눠 문단을 바꿔 쓴다. 글이 같은 예전 문단의 임베딩은 그대로 쓴다. note는 NoteSnapshot 모양이다(snapshotId·graphRevision이 있어도 된다). */
-    public void segment(AnalogyCaller caller,UUID user,JsonNode note) {
+    /**
+     * 노트를 나눠 문단을 바꿔 쓴다. 글이 같은 예전 문단의 임베딩은 그대로 쓴다. note는 NoteSnapshot 모양이다(snapshotId·graphRevision이 있어도 된다).
+     * 나누는 사이 노트가 고쳐져 note의 본문이 지금 본문과 다르면 옛 본문으로 색인을 덮지 않고 false다.
+     */
+    public boolean segment(AnalogyCaller caller,UUID user,JsonNode note) {
         String body=note.path("body").asString(),hash=AiResponseValidator.hash(body);UUID id=UUID.fromString(note.path("noteId").asString());
         ObjectNode request=mapper.createObjectNode();request.set("context",caller.context());request.put("profileVersion",properties.segmentProfile());request.set("note",snapshot(note));
         JsonNode response=caller.call("segment:"+id+":"+hash,AiOperation.ANALOGY_PARAGRAPHS,request,properties.segmentProfile());
-        write(()->{
+        return transaction.execute(status->{
             Map<String,String> previous=paragraphs.embeddings(user,id,embeddingProfile());
             ArrayNode rows=mapper.createArrayNode();
             for(var p:response.path("paragraphs")) {
@@ -123,7 +138,7 @@ public class AnalogyIndexService {
                 row.put("body",p.path("text").asString()).put("textSha256",textHash);
                 if(previous.containsKey(textHash)) row.put("embedding",previous.get(textHash).replace("\n",""));
             }
-            paragraphs.replace(user,id,note.path("noteVersion").asInt(),hash,properties.segmentProfile(),embeddingProfile(),rows);
+            return paragraphs.replace(user,id,note.path("noteVersion").asInt(),hash,properties.segmentProfile(),embeddingProfile(),rows);
         });
     }
 
@@ -153,10 +168,10 @@ public class AnalogyIndexService {
         for(var item:response.path("items")) out.put(item.path("itemId").asString(),unit(item.path("vector")));
         return out;
     }
-    /** 문단 임베딩을 저장한다. 모두 차면 색인 상태가 ready가 된다. */
-    public void store(UUID user,UUID note,Map<String,float[]> vectors) {
+    /** 문단 임베딩을 저장하고 저장한 문단 수를 준다. 모두 차면 색인 상태가 ready가 된다. 그 사이 노트를 다시 나눴으면 vectors보다 적다. */
+    public int store(UUID user,UUID note,Map<String,float[]> vectors) {
         ArrayNode rows=mapper.createArrayNode();vectors.forEach((id,vector)->rows.addObject().put("id",id).put("embedding",encode(vector)));
-        write(()->paragraphs.embed(user,note,rows));
+        return transaction.execute(status->paragraphs.embed(user,note,rows));
     }
 
     /**
@@ -213,7 +228,11 @@ public class AnalogyIndexService {
             if(state.path("note_version").asInt()!=version) write(()->paragraphs.version(user,note,version));
             var batches=missing(user,note);
             if(batches.isEmpty()) write(()->paragraphs.settle(user,note));
-            else store(user,note,embed(caller,batches.getFirst()));
+            else {
+                // 추천 실행이 임베딩을 보내는 중이면 겹쳐 보내지 않고 이 차례를 넘긴다(다음 tick에 다시 본다).
+                if(!embeddingTurn(0)) return false;
+                try { store(user,note,embed(caller,batches.getFirst())); } finally { releaseEmbeddingTurn(); }
+            }
         } catch(AnalogyStop yielded) { /* 양보는 실패로 세지 않는다. */ }
         catch(RuntimeException failure) {
             try {

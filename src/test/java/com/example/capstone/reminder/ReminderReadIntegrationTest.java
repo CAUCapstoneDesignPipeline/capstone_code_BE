@@ -36,6 +36,7 @@ import com.example.capstone.reminder.domain.ReminderCriteria;
 import com.example.capstone.reminder.domain.ReminderCriteriaConfig;
 import com.example.capstone.reminder.repository.ReminderDismissalRepository;
 import com.example.capstone.reminder.repository.ReminderEventRepository;
+import com.example.capstone.reminder.repository.ReminderSenseDecisionRepository;
 import com.example.capstone.reminder.repository.ReminderSourceRepository;
 import com.example.capstone.reminder.service.ReminderService;
 import com.example.capstone.support.ApiIntegrationSupport;
@@ -70,6 +71,7 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
     @Autowired ReminderDismissalRepository dismissals;
     @Autowired ReminderEventRepository events;
     @Autowired ReminderSourceRepository sources;
+    @Autowired ReminderSenseDecisionRepository senseDecisions;
 
     @BeforeEach
     void reset() {
@@ -260,7 +262,7 @@ class ReminderReadIntegrationTest extends ApiIntegrationSupport {
         }
         ((ObjectNode) config.path("timing")).put("source", "created").put("window", 600);
         ReminderService created = new ReminderService(features, users, noteService, dismissals, events, sources,
-                new ReminderCriteria(ReminderCriteriaConfig.parse(config, plain)));
+                new ReminderCriteria(ReminderCriteriaConfig.parse(config, plain)), senseDecisions);
         UUID ds = topic("자료구조", 2030, "first");     // 학기로는 예전 과목이 뒤다
         UUID db = topic("데이터베이스", 2020, "first");
         UUID[] pair = notes(ds, db);

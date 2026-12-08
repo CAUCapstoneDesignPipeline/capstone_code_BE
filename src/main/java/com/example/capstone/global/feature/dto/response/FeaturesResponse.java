@@ -20,5 +20,29 @@ public record FeaturesResponse(
         @Schema(description = "전에 배운 내용 알림(기능 플래그 reminder)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
                 + "analogyEnabled처럼 계정에 따라 다르다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        Boolean reminderEnabled) {
+        Boolean reminderEnabled,
+        @Schema(description = "\"찾은 연결\" 첫 화면(기능 플래그 connections_home)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean connectionsHomeEnabled,
+        @Schema(description = "폴더 연결(기능 플래그 folder_link)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean folderLinkEnabled,
+        @Schema(description = "로그인 튜토리얼(기능 플래그 login_tutorial)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean loginTutorialEnabled,
+        @Schema(description = "노트 안에서 찾기(기능 플래그 in_note_find)가 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean inNoteFindEnabled,
+        @Schema(description = "필기 변환(기능 플래그 convert_handwriting)이 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다. 파일 변환 자체가 꺼진 서버(conversionEnabled 없음)에서는 true여도 변환을 시작할 수 없다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean convertHandwritingEnabled,
+        @Schema(description = "이 서버에서 파일 변환을 시작할 수 있다. 서버 설정이 켜져 있고 저장소·한도·변환 엔진이 갖춰졌을 때만 true로 오고 "
+                + "아니면 필드가 없다. 기능 플래그가 아니라 서버 설정이며 모든 계정에 같다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean conversionEnabled) {
 }

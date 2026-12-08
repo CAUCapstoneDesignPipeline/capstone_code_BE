@@ -76,6 +76,46 @@ public class TopicService {
         save(topic);
         return response(topic,0);
     }
+    /**
+     * 예시 노트 넣기가 쓸 최상위 주제. 같은 이름의 최상위 주제가 있으면 그것을 그대로 쓰고(사용자의 주제라 표시하지 않는다),
+     * 없으면 새로 만들어 예시 표시를 붙인다.
+     */
+    @Transactional
+    public Topic rootForExample(UUID userId,String name,String exampleSet) {
+        lock(userId);
+        for(Topic root:topics.children(userId,null)) if(root.getName().equals(name)) return root;
+        Topic created=owned(userId,create(userId,name).id());
+        created.markExample(exampleSet);
+        topics.saveAndFlush(created);
+        return created;
+    }
+    /**
+     * 폴더 동기화(#216)가 쓸 주제. 같은 부모 아래에서 이름이 같은(NFC, 앞뒤 공백 제거, 대소문자 구별) 주제를 찾고, create가 false면 없을 때 null이다.
+     * create가 true면 없을 때 보통 주제로 만든다(최상위면 빈 색 칸을 받는다). 사용자가 만든 같은 이름의 주제가 있으면 그것을 쓴다.
+     * name은 호출자가 주제 이름 규칙(1~50자, '/' 없음)에 맞는지 이미 확인한 값이다.
+     */
+    @Transactional
+    public UUID childForSync(UUID userId,UUID parentId,String name,boolean create) {
+        lock(userId);
+        for(Topic child:topics.children(userId,parentId)) if(child.getName().equals(name)) return child.getId();
+        return create?create(userId,name,parentId).id():null;
+    }
+    /** 계정의 주제 수(모든 깊이). 폴더 동기화가 새 주제를 만들기 전에 계정 한도를 본다. */
+    @Transactional(readOnly=true)
+    public long count(UUID userId) { return topics.countByUserId(userId); }
+    /** 예시 노트를 지운 뒤 넣기가 만든 주제 가운데 노트와 하위 주제가 모두 없는 것만 지운다. 사용자가 다른 노트를 넣어 둔 주제는 남긴다. */
+    @Transactional
+    public void removeEmptyExampleTopics(UUID userId) {
+        lock(userId);
+        var parents=new java.util.LinkedHashSet<UUID>();
+        for(Topic topic:topics.findByUserIdAndExampleSetIsNotNull(userId)) {
+            UUID id=topic.getId(),parent=topic.getParentId();
+            if(notes.countByUserIdAndTopicId(userId,id)>0 || !topics.children(userId,id).isEmpty()) continue;
+            if(topics.remove(userId,id)!=1) throw new IllegalStateException("Example topic removal changed unexpectedly");
+            parents.add(parent);
+        }
+        for(UUID parent:parents) renumber(userId,parent);
+    }
     @Transactional
     public TopicResponse rename(UUID userId,UUID id,String rawName) { return update(userId,id,rawName,null,TermChange.NONE); }
     /**
