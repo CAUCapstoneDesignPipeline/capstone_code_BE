@@ -1,5 +1,6 @@
 package com.example.capstone.analysis.worker;
 
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -21,6 +22,10 @@ import com.example.capstone.analysis.service.AnalogyRunService;
  * 비슷한 개념 추천 전용 worker(docs #69, api/rules.md "추천 실행 줄"). 분석 작업이 일반 결과를 게시하며 만든 대기 실행을 오래된 순으로 하나씩 선점해
  * AnalogyFlow를 돌리고, 카드를 따로 게시한 뒤 끝난 상태로 닫는다. 분석 worker와 따로 자기 스레드에서 돌아 일반 분석을 기다리게 하지 않는다
  * (스케줄러 스레드는 분석 worker가 오래 쓰므로 tick은 차례만 넘긴다). 실행 중에는 heartbeat(기본 10초)마다 살아 있다는 표시를 늘리고, 표시를 잃으면 흐름이 다음 확인에서 멈춘다.
+ * 선점하기 전에 색인부터 한다(docs #85). 가장 오래된 대기 실행의 계정에서 대기 실행의 요청 노트 가운데 색인이 지금 본문과 맞게 끝나지 않은 것을 대기 순서로 골라
+ * 차례마다 AI 호출 하나만 하고 돌아온다(lease와 흐름 마감이 없으므로 worker 스레드를 오래 붙잡지 않는다). 호출 앞마다 그 계정의 대기 실행에 닫기 규칙을 먼저 적용하고,
+ * 그 계정의 대기 노트가 모두 색인되면(연속 실패가 상한에 닿았거나 너무 긴 노트는 기다리지 않는다) 가장 오래된 대기 실행을 선점한다. 그래서 함께 올린 노트가 서로의 후보가 된다.
+ * 일반 분석이 돌아 임베딩을 보내지 못한 차례는 선점하지 않고 넘긴다.
  * AI가 잠깐 준비되지 않았으면(분석 worker와 같은 기준) 선점하지 않고 대기로 둔다. AI 사용이 꺼지면 대기 중인 실행과 표시가 끊긴 실행 중 행을
  * skipped·AI_UNAVAILABLE로 닫는다(서버가 뜰 때 꺼져 있으면 한 번, 켜져 있다가 꺼지면 그 뒤 CLOSE_WINDOW 동안 tick마다). 서버가 내려갈 때는 새 실행을 선점하지 않고 돌던 흐름을 멈춘 뒤 그 실행을 바로 대기로 되돌린다
  * (흐름이 곧 멈추지 않으면 표시가 끊긴 뒤 다음 프로세스의 선점이 이어받는다).
@@ -78,16 +83,29 @@ public class AnalogyWorker {
         try { runs.skipQueued(); } catch(RuntimeException failure) { log.warn("AI가 꺼져 추천 실행을 닫지 못했다: {}",failure.getClass().getName()); }
     }
 
-    /** 실행 하나를 선점해 끝까지 돌린다. 선점한 것이 있으면(바로 닫은 것 포함) true다. 예외를 던지지 않는다. */
+    /**
+     * 한 차례: 줄의 맨 앞 계정에 색인할 대기 노트가 있으면 AI 호출 하나로 한 걸음 색인하고 돌아온다(선점하지 않는다). 없으면 실행 하나를 선점해 끝까지 돌린다.
+     * 색인했거나 선점했거나 대기 실행을 닫았으면 true다. 예외를 던지지 않는다.
+     */
     public boolean runOne() {
         if(closing.get() || !busy.compareAndSet(false,true)) return false;
         try {
-            // AI가 잠깐 준비되지 않았으면 선점하지 않는다(대기 행은 그대로 남아 돌아오면 돈다). 이 기능만 꺼진 경우는 흐름의 index.ready()가 닫는다.
+            // AI가 잠깐 준비되지 않았으면 색인도 선점도 하지 않는다(대기 행은 그대로 남아 돌아오면 돈다).
             if(!activation.available()) return false;
+            // 줄의 맨 앞 계정의 대기 실행에 닫기 규칙을 먼저 적용하고 그 계정에서 색인할 대기 노트를 고른다. 닫은 실행의 노트는 한가할 때 채우기가 다시 볼 수 있다.
+            AnalogyRunService.Front front;UUID note;
+            try {
+                front=runs.front();
+                if(front.closed()) index.wake();
+                note=front.user()==null?null:index.ahead(front.user());
+            } catch(RuntimeException failure) { log.warn("비슷한 개념 추천의 실행 앞 색인을 고르지 못했다: {}",failure.getClass().getName());return false; }
+            // 색인할 것이 있으면 이 차례는 그것만 한다. 일반 분석이나 다른 임베딩 때문에 보내지 못했어도 선점하지 않고 넘긴다.
+            // AI가 이 기능만 꺼 두었으면(index.ready()가 false) 색인하지 않고 선점해 흐름의 index.ready()가 닫는다(AI_UNAVAILABLE).
+            if(note!=null && index.ready()) return index.indexAhead(front.user(),note,closing::get) || front.closed();
             AnalogyRunService.Claimed run;
-            try { run=runs.claim(); }
+            try { run=runs.claim(front.user()); }
             catch(RuntimeException failure) { log.warn("비슷한 개념 추천 실행을 선점하지 못했다: {}",failure.getClass().getName());return false; }
-            if(run==null) return false;
+            if(run==null) return front.closed();
             // 대기·실행 중 실행의 요청 노트는 한가할 때 채우기가 고르지 않는다. 실행이 끝나면 쉬고 있던 채우기를 깨워 그 노트도 다시 보게 한다.
             if(run.skipped()!=null) { index.wake();return true; }
             current=run;

@@ -43,9 +43,10 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
 /**
  * 비슷한 개념 추천의 문단 색인. 노트를 AI segmentNoteParagraphs로 나누고 문단의 embeddingText를 createEmbeddings로 임베딩해
  * note_paragraph에 둔다. 본문이 바뀐 노트만 다시 나누고, 글이 그대로인 문단의 임베딩은 다시 만들지 않는다.
- * 추천 실행의 흐름(AnalogyFlow)이 요청 노트를 색인하고, 분석할 작업과 채울 외부 지식이 없을 때 worker가 runIdle로
- * 켜진 계정의 노트를 최근에 고친 것부터 한 번에 AI 호출 하나씩 색인한다. 색인 쓰기는 작업 게시와 따로 커밋한다.
- * 추천용 임베딩 요청은 이 서버에서 한 번에 하나다({@link #embeddingTurn}). 흐름과 한가할 때 채우기가 같은 차례를 쓰고, 한가할 때 채우기는 차례가 없으면 기다리지 않고 넘긴다.
+ * 추천 worker가 대기 중인 추천 실행의 요청 노트를 실행에 앞서 한 번에 AI 호출 하나씩 색인하고({@link #indexAhead}, docs #85), 분석할 작업과 채울 외부 지식이 없을 때
+ * 분석 worker가 runIdle로 켜진 계정의 노트를 최근에 고친 것부터 한 번에 AI 호출 하나씩 색인한다. 실행 앞 색인이 기다리지 않은 노트(연속 실패가 상한에 닿은 노트)는
+ * 추천 실행의 흐름(AnalogyFlow)이 1단계에서 다시 색인한다. 색인 쓰기는 작업 게시와 따로 커밋한다.
+ * 추천용 임베딩 요청은 이 서버에서 한 번에 하나다({@link #embeddingTurn}). 흐름·실행 앞 색인·한가할 때 채우기가 같은 차례를 쓰고, 색인의 두 경로는 차례가 없으면 기다리지 않고 넘긴다.
  */
 @Service
 public class AnalogyIndexService {
@@ -216,13 +217,29 @@ public class AnalogyIndexService {
         }
         if(!ready()) return false;
         lastUser=user;
-        return indexStep(user,first.get(user));
+        return indexStep(user,first.get(user),null);
     }
-    private boolean indexStep(UUID user,UUID note) {
+
+    /** 추천 worker가 실행에 앞서 색인할 그 사용자의 노트(대기 실행의 요청 노트 가운데 대기 순서로 첫 노트, docs #85). 기다릴 노트가 없으면 null이다. */
+    public UUID ahead(UUID user) { return read(()->paragraphs.ahead(user,properties.segmentProfile(),embeddingProfile(),properties.attempts())); }
+    /**
+     * 추천 worker가 실행을 선점하기 전에 대기 실행의 요청 노트를 지금 본문으로 한 걸음 색인한다(docs #85). 한가할 때 채우기와 같이 한 번에 AI 호출 하나(분할 또는
+     * 임베딩 묶음 하나)이고 실패는 그 노트의 연속 실패 수로만 남는다(단계 기록은 남기지 않는다). 다른 점은 셋이다. 대기 중인 분석 작업에는 양보하지 않는다.
+     * 호출은 AI 동시 호출의 뒤에서 도는 자리를 써 한 자리를 일반 분석에 남긴다. 임베딩은 일반 분석이 도는 동안 새로 보내지 않는다(재전송 앞에서도 보고, 그때는 실패로 세지
+     * 않고 멈춘다). 일반 분석이나 다른 임베딩 때문에 보내지 못했으면 false다(worker는 그 차례에 실행을 선점하지 않고 넘긴다). stopping이 켜지면(서버가 내려감)
+     * 재전송하지 않는다. 예외를 던지지 않는다.
+     */
+    public boolean indexAhead(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
+        try { return indexStep(user,note,stopping); }
+        catch(RuntimeException failure) { log.warn("비슷한 개념 추천의 실행 앞 색인이 실패했다: {}",failure.getClass().getName());return false; }
+    }
+    /** 노트 하나를 한 걸음 색인한다. stopping이 null이면 한가할 때 채우기, 아니면 추천 worker의 실행 앞 색인({@link #indexAhead})이다. */
+    private boolean indexStep(UUID user,UUID note,java.util.function.BooleanSupplier stopping) {
+        boolean ahead=stopping!=null;
         JsonNode doc=read(()->paragraphs.note(user,note));if(doc==null) return false;
         String hash=AiResponseValidator.hash(doc.path("body").asString());int version=doc.path("noteVersion").asInt();
         JsonNode state=read(()->paragraphs.index(user,note));boolean segmented=segmented(state,hash);
-        var caller=new IdleCaller(user,doc,hash);
+        AnalogyCaller caller=new IndexCaller(user,doc,hash,stopping);
         try {
             if(!segmented) { segment(caller,user,doc);return true; }
             if(state.path("note_version").asInt()!=version) write(()->paragraphs.version(user,note,version));
@@ -231,7 +248,11 @@ public class AnalogyIndexService {
             else {
                 // 추천 실행이 임베딩을 보내는 중이면 겹쳐 보내지 않고 이 차례를 넘긴다(다음 tick에 다시 본다).
                 if(!embeddingTurn(0)) return false;
-                try { store(user,note,embed(caller,batches.getFirst())); } finally { releaseEmbeddingTurn(); }
+                try {
+                    // 실행 앞 색인은 일반 분석이 도는 동안 임베딩을 새로 보내지 않는다(흐름의 임베딩과 같은 규칙). 다음 tick에 다시 본다.
+                    if(ahead && read(runs::analysisRunning)) return false;
+                    store(user,note,embed(caller,batches.getFirst()));
+                } finally { releaseEmbeddingTurn(); }
             }
         } catch(AnalogyStop yielded) { /* 양보는 실패로 세지 않는다. */ }
         catch(RuntimeException failure) {
@@ -243,12 +264,18 @@ public class AnalogyIndexService {
         return true;
     }
 
-    /** 한가할 때 채우기의 호출. 분석 작업이 없으므로 context의 analysisJobId는 그 노트·본문의 색인에 발급한 UUID이고 단계 기록을 쓰지 않는다. */
-    private final class IdleCaller implements AnalogyCaller {
+    /**
+     * 색인 호출. 분석 작업이 없으므로 context의 analysisJobId는 그 노트·본문의 색인에 발급한 UUID이고 단계 기록을 쓰지 않는다.
+     * 한가할 때 채우기(stopping이 null)는 기다리는 분석 작업이 있으면 보내기 전과 재전송 앞에서 양보한다. 추천 worker의 실행 앞 색인은 양보하지 않고
+     * AI 동시 호출의 뒤에서 도는 자리를 쓰며, 임베딩의 재전송 앞에서 일반 분석이 돌고 있으면 보내지 않고 멈춘다(첫 전송 앞은 indexStep이 보았다).
+     */
+    private final class IndexCaller implements AnalogyCaller {
         private final UUID user,run;
         private final JsonNode note;
-        IdleCaller(UUID user,JsonNode note,String hash) {
-            this.user=user;this.note=note;run=UUID.nameUUIDFromBytes(("analogy-index:"+note.path("noteId").asString()+":"+hash).getBytes(StandardCharsets.UTF_8));
+        private final java.util.function.BooleanSupplier stopping;
+        IndexCaller(UUID user,JsonNode note,String hash,java.util.function.BooleanSupplier stopping) {
+            this.user=user;this.note=note;this.stopping=stopping;
+            run=UUID.nameUUIDFromBytes(("analogy-index:"+note.path("noteId").asString()+":"+hash).getBytes(StandardCharsets.UTF_8));
         }
         @Override public ObjectNode context() {
             ObjectNode context=mapper.createObjectNode();context.put("analysisJobId",run.toString());context.put("stageExecutionId",run.toString());context.put("userId",user.toString());
@@ -257,9 +284,20 @@ public class AnalogyIndexService {
         }
         @Override public JsonNode call(String key,AiOperation operation,ObjectNode request,String profile) {
             ((ObjectNode)request.path("context")).put("stageExecutionId",UUID.nameUUIDFromBytes((run+":"+key).getBytes(StandardCharsets.UTF_8)).toString());
-            Runnable yieldToAnalysis=()->{ if(read(runs::waiting)) throw new AnalogyStop(AnalogyStop.YIELDED); };
-            yieldToAnalysis.run();
-            JsonNode body=client.call(operation,request,Instant.now().plus(CALL_LIMIT),yieldToAnalysis,yieldToAnalysis).body();
+            JsonNode body;
+            if(stopping==null) {
+                Runnable yieldToAnalysis=()->{ if(read(runs::waiting)) throw new AnalogyStop(AnalogyStop.YIELDED); };
+                yieldToAnalysis.run();
+                body=client.call(operation,request,Instant.now().plus(CALL_LIMIT),yieldToAnalysis,yieldToAnalysis).body();
+            } else {
+                Instant deadline=Instant.now().plus(CALL_LIMIT);var sent=new java.util.concurrent.atomic.AtomicBoolean();
+                Runnable stop=()->{ if(stopping.getAsBoolean()) throw new AnalogyStop(AnalogyStop.YIELDED); };
+                Runnable reserve=()->{
+                    stop.run();
+                    if(operation==AiOperation.EMBEDDINGS && sent.getAndSet(true) && read(runs::analysisRunning)) throw new AnalogyStop(AnalogyStop.YIELDED);
+                };
+                body=client.call(operation,request,()->deadline,reserve,stop,true).body();
+            }
             if(!configuration.accepts(profile,body.path("meta"))) throw new AiCallException(AiCallException.Reason.PROFILE);
             return body;
         }

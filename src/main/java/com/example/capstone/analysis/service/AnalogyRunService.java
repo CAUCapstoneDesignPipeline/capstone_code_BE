@@ -33,6 +33,9 @@ import com.example.capstone.user.repository.AppUserRepository;
  * 그 노트의 더 새 작업이 성공했는지, 요청 노트가 그 작업을 분석한 뒤 고쳐졌는지 보고, 카드의 두 노트 본문이 흐름이 읽은 것과 같은지 다시 대조해 게시한다.
  * 새 작업의 완료나 노트 수정이 먼저 커밋됐으면 이 확인이 그것을 보고 카드를 버리고, 카드 게시가 먼저 커밋됐으면 그것들은 그 뒤에 일어난다.
  * 그래서 낡은 카드가 새 분석의 완료나 노트 수정 뒤에 붙지 않는다. AI 호출의 단계 기록도 사용자 행을 먼저 잠가 분석 초기화·탈퇴(사용자 → 단계 → 작업)와 순서가 같다.
+ * <p>
+ * 실행 앞 색인(docs #85): 추천 worker는 선점하기 전에 {@link #front}으로 줄의 맨 앞 계정의 대기 실행에 닫기 규칙(DISABLED·SUPERSEDED)을 적용하고,
+ * 그 계정의 대기 노트가 모두 색인되면 {@link #claim(UUID)}로 그 계정의 가장 오래된 실행을 선점한다.
  */
 @Service
 public class AnalogyRunService {
@@ -76,9 +79,12 @@ public class AnalogyRunService {
      * 플래그가 노트 소유자에게 꺼졌으면 skipped·DISABLED로 바로 닫는다.
      */
     @Transactional
-    public Claimed claim() {
+    public Claimed claim() { return claim(null); }
+    /** {@link #claim()}과 같되, owner가 있으면 가장 오래된 대기 실행이 그 사용자의 것일 때만 선점한다(그 사용자의 대기 노트를 모두 색인한 뒤). */
+    @Transactional
+    public Claimed claim(UUID owner) {
         UUID token=UUID.randomUUID();
-        JsonNode row=runs.claim(token,properties.requeues());
+        JsonNode row=runs.claim(token,properties.requeues(),owner);
         if(row==null) return null;
         UUID job=UUID.fromString(row.path("jobId").asString()),user=UUID.fromString(row.path("userId").asString()),note=UUID.fromString(row.path("noteId").asString());
         Work claimed=new Work(job,user,note,token,row.path("graphRevision").asLong(),null,List.of(),row.path("extractor").asString());
@@ -89,6 +95,27 @@ public class AnalogyRunService {
         claimed=new Work(job,user,note,token,claimed.graphRevision(),null,work.snapshots(user,job),claimed.inputPolicy());
         return new Claimed(claimed,token,null,new AtomicBoolean());
     }
+    /** 줄의 맨 앞 계정(가장 오래된 대기 실행의 사용자, 대기 실행이 없으면 null)과, 그 앞에서 닫은 대기 실행이 있었는가. */
+    public record Front(UUID user,boolean closed) { }
+    /**
+     * 추천 worker가 실행에 앞서 색인하기 전(AI 호출 하나를 보내기 전마다)에 줄의 맨 앞 계정의 대기 실행에 닫기 규칙을 적용하고 그 계정을 준다(docs #85).
+     * 기능이 그 계정에 꺼졌으면 대기 실행을 모두 skipped·DISABLED로, 아니면 낡은 실행(선점 때와 같은 판정)을 skipped·SUPERSEDED로 닫는다.
+     * 닫은 실행의 노트는 기다리지 않는다. 닫아서 맨 앞 계정이 바뀌면 새 맨 앞 계정에 다시 적용한다(몇 번까지만, 남은 것은 다음 차례와 선점이 본다).
+     */
+    @Transactional
+    public Front front() {
+        boolean closed=false;
+        for(int round=0;round<FRONT_ROUNDS;round++) {
+            UUID user=runs.head();
+            if(user==null) return new Front(null,closed);
+            int count=features.analogyEnabled(user)?runs.closeQueued(user,AnalogyStop.SUPERSEDED,true):runs.closeQueued(user,"DISABLED",false);
+            if(count==0) return new Front(user,closed);
+            closed=true;
+        }
+        return new Front(runs.head(),closed);
+    }
+    /** {@link #front}이 한 번에 닫기 규칙을 적용하는 계정 수의 상한. */
+    static final int FRONT_ROUNDS=20;
     @Transactional public boolean heartbeat(Claimed run) { return runs.heartbeat(run.jobId(),run.userId(),run.token()); }
     /** 그 실행의 결과가 낡았는가(더 새 작업의 성공, 요청 노트의 삭제나 수정). */
     @Transactional(readOnly=true) public boolean stale(Claimed run) { return runs.stale(run.jobId(),run.userId()); }
