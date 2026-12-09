@@ -95,7 +95,8 @@ public class RecommendationService {
     private RecommendationJobResponse get(UUID user,UUID id,boolean analogy,boolean link,boolean byCheckResult) {
         JsonNode job=repository.job(user,id);if(job==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천 작업을 찾을 수 없습니다.");
         UUID note=UUID.fromString(job.path("noteId").asString());JsonNode effective=job;
-        if("superseded".equals(text(job,"lifecycleState"))) {
+        // 물린 작업(#269)도 대체된 작업처럼 같은 노트의 더 새 살아 있는 작업을 따른다. 없으면 자기 상태 그대로이고 카드는 노트 기준이라 이전 카드가 돌아온다.
+        if("superseded".equals(text(job,"lifecycleState")) || job.path("retracted").asBoolean(false)) {
             JsonNode newer=repository.newestAfter(user,id);
             if(newer!=null) effective=newer;
             else if(work.rerequested(user,note)) return response(job,"pending",null,List.of(),null);

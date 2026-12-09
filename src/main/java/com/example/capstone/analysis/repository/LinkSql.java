@@ -13,12 +13,17 @@ final class LinkSql {
         exists(select 1 from note na join note nb on nb.user_id=l.user_id and nb.id=l.b_note_id
           where na.user_id=l.user_id and na.id=l.a_note_id and strpos(na.body,l.a_quote)>0 and strpos(nb.body,l.b_quote)>0)
         """;
-    /** 주장마다 가장 새 결과(구성원). 근거가 살아 있는지(intact)도 그 결과 기준이다. */
+    /**
+     * 주장마다 가장 새 결과(구성원). 근거가 살아 있는지(intact)도 그 결과 기준이다.
+     * 물린 작업이나 물린 카드 실행(#269)의 결과는 고르기 전에 빼서 같은 주장의 더 오래된 살아 있는 결과가 구성원이 된다. 답한 주장은 빼지 않는다.
+     */
     static final String MEMBERS="l_members as(select distinct on(r.claim_id) r.id,r.user_id,r.claim_id,r.recommendation_revision,r.conclusion,r.created_at,"
             +"l.a_note_id,l.b_note_id,l.a_note_version,l.b_note_version,l.a_start_offset,l.a_end_offset,l.a_quote,l.b_start_offset,l.b_end_offset,l.b_quote,"
             +"l.reach,l.warnings,l.pair_fingerprint,"+INTACT+" intact"
             +" from analysis_result r join analysis_link l on l.result_id=r.id and l.user_id=r.user_id"
             +" where r.user_id=:user and r.kind='link' and r.derivation_status='conclusion' and r.soundness='sound' and r.review_status<>'rejected'"
+            +" and (("+LiveJob.resultJobLive("r")+" and "+LiveJob.linkRunLive("r")+") or exists(select 1 from analysis_result x join recommendation_feedback f on f.result_id=x.id and f.user_id=x.user_id"
+            +" where x.user_id=r.user_id and x.claim_id=r.claim_id and x.kind='link'))"
             +" order by r.claim_id,r.created_at desc,r.id desc)";
     /**
      * 주장마다 상태를 정한 답. 기존 추천과 같은 규칙이다: 최종 답(이해함·알고 있던 내용)이 있으면 그 가운데 처음 것, 없으면 가장 최근 답.

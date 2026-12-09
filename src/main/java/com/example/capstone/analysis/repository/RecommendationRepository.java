@@ -12,6 +12,7 @@ import tools.jackson.databind.JsonNode;
  * 온전한 것이 없으면 가장 새 것. 답은 주장에 붙어 묶인 지문 전부에 적용된다.
  * 추천을 보일지와 답할 수 있는지는 작업이 아니라 근거 문장이 지금 노트 본문에 그대로 있는지({@link #INTACT})로 정하고,
  * 묶인 결과 가운데 하나라도 온전하면 주장은 살아 있다.
+ * 물린 작업(#269, {@link LiveJob})의 결과는 답하지 않은 주장의 모든 조회에서 빠지고, 답한 주장은 지금처럼 남는다.
  */
 @Repository
 public class RecommendationRepository {
@@ -22,9 +23,13 @@ public class RecommendationRepository {
     public static final int CARD_LIMIT=5;
     /** 답할 수 있는 추천 목록의 상한. */
     public static final int OPEN_LIMIT=500;
-    /** 노트가 지워진 작업은 행이 남아도(V24) 없는 작업과 같게 다룬다(지운 노트의 추천 작업 조회는 404). */
+    /**
+     * 노트가 지워진 작업은 행이 남아도(V24) 없는 작업과 같게 다룬다(지운 노트의 추천 작업 조회는 404).
+     * retracted는 물린 작업(#269)인지다. 서비스는 대체된 작업처럼 같은 노트의 더 새 살아 있는 작업을 따른다.
+     */
     private static final String JOB="""
-        select jsonb_build_object('id',j.id,'noteId',j.note_id,'status',j.status,'lifecycleState',j.lifecycle_state,'createdAt',j.created_at,'finishedAt',j.finished_at)::text
+        select jsonb_build_object('id',j.id,'noteId',j.note_id,'status',j.status,'lifecycleState',j.lifecycle_state,'createdAt',j.created_at,'finishedAt',j.finished_at,
+          'retracted',j.retracted_at is not null)::text
         from analysis_job j join note requested on requested.id=j.note_id and requested.user_id=j.user_id
         """;
     private static final String EVIDENCE="""
@@ -50,11 +55,22 @@ public class RecommendationRepository {
            left join note n on n.id=s.original_note_id and n.user_id=s.user_id
           where e.result_id=r.id and e.user_id=r.user_id and (n.id is null or strpos(n.body,e.quote)=0)))
         """;
+    /** 결과 r의 주장이나 지문에 답(recommendation_feedback)이 있다. {@link #ANSWERED}가 주장의 답으로 보는 범위와 같다. */
+    static String answered(String r) {
+        return "exists(select 1 from analysis_result ax join recommendation_feedback af on af.result_id=ax.id and af.user_id=ax.user_id"
+                +" where ax.user_id="+r+".user_id and (ax.claim_id="+r+".claim_id or ax.recommendation_id="+r+".recommendation_id))";
+    }
     /**
      * 지문마다 가장 새 결과(주장의 구성원). 재분석에서 결론 문장이 바뀐 지문은 가장 새 결과의 주장에만 들어가, 옛 문장이 다른 주장으로 되살아나지 않는다.
      * intact는 그 결과의 근거가 온전한지다.
+     * 물린 작업(#269)의 결과는 고르기 전에 뺀다. 그러면 같은 지문의 더 오래된 살아 있는 결과가 구성원이 되어 노트를 더하기 전의 대표가 돌아온다.
+     * 다만 물린 결과를 빼지 않고 고른 구성원의 주장 가운데 답이 있는 주장(answered_claims)의 결과는 빼지 않는다. 답한 주장은 지금과 같게 보인다.
      */
-    private static final String MEMBERS="members as(select distinct on(r.recommendation_id) r.*,"+INTACT+" intact from analysis_result r where r.user_id=:user and "+ELIGIBLE
+    private static final String MEMBERS="observed as(select distinct on(r.recommendation_id) r.user_id,r.claim_id,r.recommendation_id from analysis_result r where r.user_id=:user and "+ELIGIBLE
+            +" order by r.recommendation_id,r.created_at desc,r.id desc),"
+            +"answered_claims as(select o.claim_id from observed o where "+answered("o")+"),"
+            +"members as(select distinct on(r.recommendation_id) r.*,"+INTACT+" intact from analysis_result r where r.user_id=:user and "+ELIGIBLE
+            +" and ("+LiveJob.resultJobLive("r")+" or r.claim_id in(select c.claim_id from answered_claims c))"
             +" order by r.recommendation_id,r.created_at desc,r.id desc)";
     /**
      * 주장마다 대표: 구성원 가운데 근거가 온전한 가장 새 결과, 없으면 가장 새 결과. intact가 true면 주장이 살아 있다.
@@ -110,12 +126,12 @@ public class RecommendationRepository {
     private final AnalysisStore db;
     public RecommendationRepository(AnalysisStore db) { this.db=db; }
     public JsonNode job(UUID user,UUID job) { return db.one(JOB+" where j.id=:job and j.user_id=:user",Map.of("user",user,"job",job)); }
-    /** 같은 노트에서 이 작업 뒤에 만들어진 가장 새 작업. 대체된 작업의 조회는 이 작업을 따른다. */
+    /** 같은 노트에서 이 작업 뒤에 만들어진 가장 새 작업. 물린 작업(#269)은 건너뛴다. 대체된 작업과 물린 작업의 조회는 이 작업을 따른다. */
     public JsonNode newestAfter(UUID user,UUID job) {
         return db.one(JOB+"""
            join analysis_job base on base.id=:job and base.user_id=:user and base.note_id=j.note_id
-          where j.user_id=:user and (j.created_at,j.id)>(base.created_at,base.id) order by j.created_at desc,j.id desc limit 1
-          """,Map.of("user",user,"job",job));
+          where j.user_id=:user and (j.created_at,j.id)>(base.created_at,base.id)"""+" and "+LiveJob.live("j")+" order by j.created_at desc,j.id desc limit 1",
+                Map.of("user",user,"job",job));
     }
     /**
      * 사용자가 지금 답할 수 있는 추천: 최종 답이 없고(답하지 않았거나 이해가 안 됨만 남김) 근거가 온전한 결과가 하나라도 있는 주장.
@@ -145,8 +161,10 @@ public class RecommendationRepository {
         coalesce((select m.claim_id from members m where m.claim_id=:id or m.recommendation_id=:id limit 1),
           (select x.claim_id from analysis_result x where x.user_id=:user and x.kind not in ('analogy','link') and (x.claim_id=:id or x.recommendation_id=:id) order by x.created_at desc,x.id desc limit 1))
         """;
+    /** 구성원이 없는 주장의 갈래도 물린 작업의 결과는 답이 있을 때만 고른다(답하지 않은 물린 주장은 없는 추천과 같은 404). */
     private static final String REPRESENTATIVE="coalesce((select m.id from members m where m.claim_id=("+TARGET+") order by m.intact desc,m.created_at desc,m.id desc limit 1),"
-            +"(select y.id from analysis_result y where y.user_id=:user and y.claim_id=("+TARGET+") and "+ELIGIBLE.replace("r.","y.")+" order by y.created_at desc,y.id desc limit 1))";
+            +"(select y.id from analysis_result y where y.user_id=:user and y.claim_id=("+TARGET+") and "+ELIGIBLE.replace("r.","y.")
+            +" and ("+LiveJob.resultJobLive("y")+" or "+answered("y")+") order by y.created_at desc,y.id desc limit 1))";
     /**
      * 추천 id의 대표 결과를 잠근다. 피드백은 이 결과에 기록한다. intact는 대표의 근거가 온전한지로, 주장에 온전한 구성원이 하나라도 있으면 true다.
      * claim_id로 주장을 돌려준다.
