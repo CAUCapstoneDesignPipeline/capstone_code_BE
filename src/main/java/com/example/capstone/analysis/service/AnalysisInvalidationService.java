@@ -11,7 +11,10 @@ import com.example.capstone.user.repository.AppUserRepository;
 public class AnalysisInvalidationService {
     private final AnalysisInvalidationRepository repository;
     private final AppUserRepository users;
-    public AnalysisInvalidationService(AnalysisInvalidationRepository repository,AppUserRepository users) { this.repository=repository;this.users=users; }
+    private final RetractionService retraction;
+    public AnalysisInvalidationService(AnalysisInvalidationRepository repository,AppUserRepository users,RetractionService retraction) {
+        this.repository=repository;this.users=users;this.retraction=retraction;
+    }
     @Transactional public void policyChanged(UUID user) { users.lockById(user).orElseThrow();repository.policyChanged(user); }
     @Transactional public void noteChanged(UUID user,UUID note,boolean inputChanged) {
         users.lockById(user).orElseThrow();repository.invalidate(user,List.of(note),inputChanged);
@@ -25,6 +28,8 @@ public class AnalysisInvalidationService {
      */
     @Transactional public void notesDeleted(UUID user,List<UUID> notes) {
         users.lockById(user).orElseThrow();
+        // 지울 노트의 그래프 항목이 남아 있을 때 물린 작업을 표시하고 그 노트를 거친 개념 합치기를 푼다(#269). 아래 정리는 지금 규칙 그대로다.
+        retraction.retractFor(user,notes);
         for(int from=0;from<notes.size();from+=CHUNK) {
             List<UUID> chunk=notes.subList(from,Math.min(notes.size(),from+CHUNK));
             repository.invalidate(user,chunk,false);repository.requesterDeleted(user,chunk);repository.evidenceDeleted(user,chunk);

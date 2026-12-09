@@ -22,11 +22,14 @@ final class AnalogySql {
     /**
      * 주장마다 가장 새 결과(구성원). 비슷한 개념 카드는 지문 하나가 주장 하나라 같은 문단 쌍의 결과는 작업마다 쌓이고 가장 새 것이 카드다.
      * 근거가 살아 있는지(intact)도 그 결과 기준이다.
+     * 물린 작업이나 물린 추천 실행(#269)의 결과는 고르기 전에 빼서 같은 주장의 더 오래된 살아 있는 결과가 구성원이 된다. 답한 주장은 빼지 않는다.
      */
     static final String MEMBERS="a_members as(select distinct on(r.claim_id) r.id,r.user_id,r.claim_id,r.recommendation_revision,r.revision,r.conclusion,r.created_at,"
             +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.a_text_sha256,g.b_text_sha256,g.difference,g.similarity,"+INTACT+" intact"
             +" from analysis_result r join analysis_analogy g on g.result_id=r.id and g.user_id=r.user_id"
             +" where r.user_id=:user and r.kind='analogy' and r.derivation_status='conclusion' and r.soundness='sound' and r.review_status<>'rejected'"
+            +" and ("+LiveJob.resultJobLive("r")+" or exists(select 1 from analysis_result x join recommendation_feedback f on f.result_id=x.id and f.user_id=x.user_id"
+            +" where x.user_id=r.user_id and x.claim_id=r.claim_id and x.kind='analogy'))"
             +" order by r.claim_id,r.created_at desc,r.id desc)";
     /**
      * 주장마다 상태를 정한 답. 기존 추천과 같은 규칙이다: 최종 답(이해함·알고 있던 내용)이 있으면 그 가운데 처음 것, 없으면 가장 최근 답.

@@ -26,12 +26,16 @@ public class ExternalKnowledgeRepository {
           on conflict do nothing
           """,Map.of("user",user,"result",result));
     }
-    /** 대기 중이거나 5분 넘게 멈춘 행 하나를 가져간다. 호출에 쓸 결론·근거 문장·경로 개념 이름과 작업 context를 함께 준다. */
+    /**
+     * 대기 중이거나 5분 넘게 멈춘 행 하나를 가져간다. 호출에 쓸 결론·근거 문장·경로 개념 이름과 작업 context를 함께 준다.
+     * 물린 작업(#269)의 결과는 답이 없으면 어느 조회에도 보이지 않으므로 가져가지 않는다(행은 대기 그대로 둔다).
+     */
     public JsonNode claim(UUID token) {
         return db.one("""
-          with candidate as(select user_id,result_id from recommendation_external_knowledge
-            where status='pending' or (status='running' and claimed_at<clock_timestamp()-interval '5 minutes')
-            order by created_at,result_id for update skip locked limit 1),
+          with candidate as(select k.user_id,k.result_id from recommendation_external_knowledge k
+            where (k.status='pending' or (k.status='running' and k.claimed_at<clock_timestamp()-interval '5 minutes'))
+             and exists(select 1 from analysis_result r where r.id=k.result_id and r.user_id=k.user_id and ("""+LiveJob.resultJobLive("r")+" or "+RecommendationRepository.answered("r")+"))"+"""
+            order by k.created_at,k.result_id for update of k skip locked limit 1),
           claimed as(update recommendation_external_knowledge k set status='running',attempts=k.attempts+1,lease_token=:token,
             claimed_at=clock_timestamp(),updated_at=clock_timestamp()
             from candidate c where k.user_id=c.user_id and k.result_id=c.result_id returning k.user_id,k.result_id,k.attempts)

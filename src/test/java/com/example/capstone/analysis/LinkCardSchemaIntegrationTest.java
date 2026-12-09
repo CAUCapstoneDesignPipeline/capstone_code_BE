@@ -53,7 +53,7 @@ class LinkCardSchemaIntegrationTest {
 
         migrate(null);
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("36");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("37");
         assertThat(query("select string_agg(to_jsonb(r)::text, '|' order by id) from analysis_result r")).containsExactly(before);
         assertThat(query("select pg_get_constraintdef(oid) from pg_constraint where conrelid='analysis_result'::regclass and conname='analysis_result_kind'"))
                 .singleElement().asString().contains("'graph'", "'derivation'", "'analogy'", "'link'");
