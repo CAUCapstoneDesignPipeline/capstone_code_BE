@@ -39,6 +39,7 @@ import com.example.capstone.analysis.domain.AnalogyCard;
 import com.example.capstone.analysis.repository.AnalogyResultRepository;
 import com.example.capstone.analysis.service.AnalogyRunService;
 import com.example.capstone.analysis.service.AnalysisWorkService;
+import com.example.capstone.analysis.support.RankSummarySupport;
 import com.example.capstone.analysis.support.SyntheticPipelineServer;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
 import com.example.capstone.analysis.worker.AnalogyWorker;
@@ -1327,6 +1328,58 @@ class AnalogyFlowIntegrationTest extends ApiIntegrationSupport {
         var timedOut=new AnalogyRunService.Finished("partial","TIMEOUT",1,1,1,List.of(),null,null,Instant.now(),Instant.now(),Map.of());
         assertThrows(AnalogyRunService.LeaseLostException.class,()->runs.finish(stale,timedOut));
         assertEquals(List.of("running","0"),run(lost,"status","timeout_retries"));
+    }
+
+    // ---- 순위 요청의 구조 요약(#260): 설정이 꺼진 기본값. 켜진 경우는 AnalogyRankSummaryIntegrationTest
+
+    @Test void 꺼짐_후보에_요약_행이_있어도_순위_요청의_후보_글은_원문_앞_700자이고_질의_문단의_요약은_저장된다() throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));
+        UUID b=note("B",topic("운영체제"),RankSummarySupport.longBody("개요","독점","상한")),c=note("C",topic("데이터베이스"),RankSummarySupport.longBody("개요","독점","상한"));
+        drainIdle();
+        var candidates=jdbc.queryForList("select id from note_paragraph where note_id in (?,?)",UUID.class,b,c);
+        assertEquals(4,candidates.size());
+        for(UUID paragraph:candidates) RankSummarySupport.seedSummary(jdbc,userId,paragraph,"독점 구조 요약 "+paragraph);
+        server.paths.clear();server.requests.clear();
+        UUID job=submit(a);run(job);
+        var requests=RankSummarySupport.rankingRequests(server.requests);
+        assertFalse(requests.isEmpty());
+        int sent=0;
+        for(JsonNode request:requests) for(JsonNode query:request.path("queries")) {
+            assertEquals(RankSummarySupport.paragraphBody(jdbc,query.path("paragraphId").asString()),query.path("text").asString(),"질의 문단은 늘 원문");
+            assertFalse(query.path("candidates").isEmpty());
+            for(JsonNode candidate:query.path("candidates")) {
+                String original=RankSummarySupport.paragraphBody(jdbc,candidate.path("candidateId").asString());
+                assertTrue(original.length()>700,"원문이 700자를 넘어야 자름을 가린다");
+                assertEquals(com.example.capstone.analysis.client.AnalogyText.cut(original,700),candidate.path("text").asString());
+                assertFalse(candidate.path("text").asString().contains("구조 요약"));sent++;
+            }
+        }
+        assertTrue(sent>0);
+        // 질의 문단(A)의 요약은 설정과 상관없이 저장된다: stage, 키, 값 모양, other_note_id·vectors 없음.
+        var own=jdbc.queryForList("select id from note_paragraph where note_id=? order by ordinal",UUID.class,a);
+        assertEquals(2,own.size());
+        for(UUID paragraph:own) {
+            String sha=jdbc.queryForObject("select text_sha256 from note_paragraph where id=?",String.class,paragraph);
+            var row=jdbc.queryForMap("select note_id,other_note_id,stage,value::text value,vectors from analogy_memo where user_id=? and input_sha256=?",userId,RankSummarySupport.summaryKey(a,sha));
+            assertEquals("summary",row.get("stage"));assertEquals(a,row.get("note_id"));assertNull(row.get("other_note_id"));assertNull(row.get("vectors"));
+            JsonNode value=mapper.readTree((String)row.get("value"));
+            assertEquals(List.of("summary"),value.propertyNames().stream().toList());
+            assertEquals(RankSummarySupport.paragraphBody(jdbc,paragraph.toString()).contains("독점")?"독점":"상한",value.path("summary").asString());
+        }
+    }
+
+    @Test void 꺼짐_순위_보관_키는_요약을_쓰기_전_식과_같고_요약_행에_좌우되지_않는다() throws Exception {
+        UUID a=note("A",topic("네트워크"),body("개요","독점","상한"));
+        UUID b=note("B",topic("운영체제"),RankSummarySupport.longBody("개요","독점","상한")),c=note("C",topic("데이터베이스"),RankSummarySupport.longBody("개요","독점","상한"));
+        drainIdle();
+        for(UUID paragraph:jdbc.queryForList("select id from note_paragraph where note_id in (?,?)",UUID.class,b,c)) RankSummarySupport.seedSummary(jdbc,userId,paragraph,"독점 구조 요약");
+        server.paths.clear();server.requests.clear();
+        UUID job=submit(a);run(job);
+        var expected=new HashSet<String>();
+        for(JsonNode request:RankSummarySupport.rankingRequests(server.requests)) for(JsonNode query:request.path("queries"))
+            expected.add(RankSummarySupport.preSummaryRankingKey(mapper,jdbc,analogyProperties.rankProfile(),request,query));
+        assertEquals(2,expected.size());
+        assertEquals(expected,new HashSet<>(jdbc.queryForList("select input_sha256 from analogy_memo where user_id=? and stage='ranking'",String.class,userId)));
     }
 
     // ---- helpers
