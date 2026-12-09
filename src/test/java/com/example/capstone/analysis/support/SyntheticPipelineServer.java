@@ -29,6 +29,8 @@ public final class SyntheticPipelineServer implements AutoCloseable {
     public volatile String mode="normal";
     /** null이 아니면 /extract가 본문에 글자 그대로 있는 이 이름들을 개념으로 낸다(언급은 나오는 곳마다, 근거·관계는 없다). 알림 시험용. */
     public volatile List<String> keywords;
+    /** 표기가 달라도 같은 개념으로 판정할 표기 쌍(순서 없음). /merge-decisions만 쓴다. 비어 있으면 표기가 같을 때만 같다. */
+    public final java.util.Set<java.util.Set<String>> sameLabels=java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** 경로(/internal/v1 뒤) → 처리기. 있으면 인증을 확인한 뒤 그 경로의 요청을 이 처리기가 답한다. */
     public final java.util.Map<String,com.sun.net.httpserver.HttpHandler> handlers=new java.util.concurrent.ConcurrentHashMap<>();
     public volatile String readiness="ready";
@@ -133,7 +135,8 @@ public final class SyntheticPipelineServer implements AutoCloseable {
             }
             case "/merge-decisions", "/verifications/bridges" -> {
                 boolean merge=path.equals("/merge-decisions");ArrayNode decisions=r.putArray(merge?"decisions":"verdicts");
-                for(var pair:q.path("pairs")) decisions.addObject().put("pairId",pair.path("pairId").asString()).put("decision",merge?(mode.equals("bridge-chain")?"uncertain":pair.path("left").path("label").equals(pair.path("right").path("label"))?"same":"different"):(mode.equals("bridge-uncertain")?"uncertain":"same")).put("confidence",0.8).put("reason","합성 판정");
+                for(var pair:q.path("pairs")) decisions.addObject().put("pairId",pair.path("pairId").asString()).put("decision",merge?(mode.equals("bridge-chain")?"uncertain":pair.path("left").path("label").equals(pair.path("right").path("label"))
+                        || sameLabels.contains(java.util.Set.of(pair.path("left").path("label").asString(),pair.path("right").path("label").asString()))?"same":"different"):(mode.equals("bridge-uncertain")?"uncertain":"same")).put("confidence",0.8).put("reason","합성 판정");
             }
             case "/note-links" -> {
                 ArrayNode links=r.putArray("links");JsonNode note=q.path("note");String body=note.path("body").asString();

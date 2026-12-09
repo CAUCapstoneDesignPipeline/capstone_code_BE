@@ -46,8 +46,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 물린 작업과 물린 추천·카드 실행의 결과를 읽는 조회(#269). 노트 N을 더해 분석한 작업이 다른 두 노트 A·B 사이에 낸 결과는
- * N을 지우면 답하지 않은 것만 목록·그래프 v2·답하기·외부 지식에서 빠지고, 같은 주장을 예전 살아 있는 작업이 찾았으면 그 결과가 대표로 돌아온다.
+ * 물린 작업의 결과를 읽는 조회(#269). 노트 N을 지우면 N이 요청한 작업만 물린다. 그 작업이 다른 두 노트 A·B 사이에 낸 결과는
+ * 답하지 않은 것만 목록·그래프 v2·답하기·외부 지식에서 빠지고, 같은 주장을 예전 살아 있는 작업이 찾았으면 그 결과가 대표로 돌아온다.
+ * N을 입력으로 봤어도 다른 노트가 요청한 작업과 그 추천·카드 실행은 물리지 않는다. 모든 경우 N은 API로 지운다.
  */
 @SpringBootTest(properties={"capstone.ai.execution.readiness-cache=0s","capstone.ai.enabled=true","capstone.ai.execution.budget-microunits=1000","capstone.ai.execution.currency=KRW",
         "capstone.ai.execution.required-profiles=fixture","capstone.ai.execution.worker-enabled=false","capstone.ai.external-knowledge.enabled=true"})
@@ -121,51 +122,67 @@ class RetractedRecommendationReadIntegrationTest extends ApiIntegrationSupport {
         assertEquals(oldResult,jdbc.queryForObject("select result_id from recommendation_feedback where user_id=?",UUID.class,userId));
     }
 
-    @Test void 노트의_물린_작업은_이전_작업의_카드로_돌아가고_외부_지식도_가져가지_않는다() throws Exception {
+    @Test void 지운_노트가_요청한_작업의_결과만_빠지고_노트의_카드_묶음은_이전_결과로_돌아간다() throws Exception {
         N a=newNote("재시도","# 재시도\n\n"+A_QUOTE+"\n"),b=newNote("멱등성","# 멱등성\n\n"+B_QUOTE+"\n");
         String before=analyze(a.id(),w->List.of(result(w,List.of(a.id(),b.id()),"이전")),List.of(),List.of());
         N n=newNote("새 노트","# 새 노트\n\n잠깐 더한 노트다.\n");
-        String after=analyze(a.id(),w->List.of(result(w,List.of(a.id(),b.id()),"새로")),List.of(),List.of());
-        assertEquals(Set.of("이전","새로"),conclusions(job(after)));
+        String added=analyze(n.id(),w->List.of(result(w,List.of(a.id(),b.id()),"새로")),List.of(),List.of());
+        // A가 N이 있을 때 다시 분석한 작업. N을 입력으로 봤어도 요청 노트가 A라 물리지 않는다.
+        String rerun=analyze(a.id(),w->List.of(result(w,List.of(a.id(),b.id()),"다시")),List.of(),List.of());
+        assertEquals(Set.of("이전","새로","다시"),conclusions(job(rerun)));
 
         call("DELETE","/api/notes/"+n.id(),null).andExpect(status().isNoContent());
-        assertNotNull(jdbc.queryForObject("select retracted_at from analysis_job where id=?",java.sql.Timestamp.class,UUID.fromString(after)));
-        assertEquals(Set.of("이전"),conclusions(job(after)));
-        assertEquals(Set.of("이전"),conclusions(job(before)));
-        // 대기 중인 외부 지식 가운데 물린 작업의 결과는 가져가지 않는다
+        assertEquals(Set.of(UUID.fromString(added)),new HashSet<>(jdbc.queryForList("select id from analysis_job where user_id=? and retracted_at is not null",UUID.class,userId)));
+        assertEquals(Set.of("이전","다시"),conclusions(job(rerun)));
+        assertEquals(Set.of("이전","다시"),conclusions(job(before)));
+        // 요청 노트가 지워진 작업은 없는 작업과 같다(V24부터의 규칙)
+        call("GET","/api/recommendation-jobs/"+added,null).andExpect(status().isNotFound());
+        // 노트 삭제가 대기 중인 외부 지식 행을 지우지만, 그 뒤에 물린 작업의 결과가 다시 대기에 들어와도 가져가지 않는다
+        tx.executeWithoutResult(s->externalKnowledge.enqueue(userId,resultOf(added,"새로")));
         var claimed=new HashSet<UUID>();
         for(JsonNode row;(row=tx.execute(s->externalKnowledge.claim(UUID.randomUUID())))!=null;) claimed.add(UUID.fromString(row.path("resultId").asString()));
-        assertTrue(claimed.contains(resultOf(before,"이전")));assertFalse(claimed.contains(resultOf(after,"새로")));
+        assertTrue(claimed.contains(resultOf(before,"이전")));assertTrue(claimed.contains(resultOf(rerun,"다시")));assertFalse(claimed.contains(resultOf(added,"새로")));
     }
 
-    @Test void 물린_추천_실행의_비슷한_개념_카드는_빠지고_답한_카드는_남는다() throws Exception {
+    @Test void 지운_노트가_요청한_작업의_비슷한_개념_카드는_함께_지워지고_다른_노트가_요청한_작업의_카드는_물리지_않는다() throws Exception {
         N e=newNote("이더넷","# 이더넷\n\n여러 노드가 버스 하나를 함께 쓴다.\n"),s=newNote("스케줄링","# 스케줄링\n\nFCFS에서는 먼저 온 프로세스가 CPU를 쓴다.\n"),
-          t=newNote("캐시","# 캐시\n\n자주 쓰는 값을 가까운 곳에 둔다.\n");
-        String job=analyze(e.id(),null,List.of(analogy(e,s,"p1","숨길 발상"),analogy(e,t,"p2","답한 발상")),List.of());
-        UUID hidden=analogyClaim("숨길 발상"),answered=analogyClaim("답한 발상");
+          n=newNote("캐시","# 캐시\n\n자주 쓰는 값을 가까운 곳에 둔다.\n");
+        // E가 N이 있을 때 분석한 작업: E–S 카드와 N을 인용한 E–N 카드
+        analyze(e.id(),null,List.of(analogy(e,s,"p1","남을 발상"),analogy(e,n,"p2","근거 잃을 발상")),List.of());
+        // N이 요청한 작업: N–S 카드(답하지 않음)와 N–E 카드(답함)
+        String added=analyze(n.id(),null,List.of(analogy(n,s,"p3","숨길 발상"),analogy(n,e,"p4","답한 발상")),List.of());
+        UUID kept=analogyClaim("남을 발상"),lost=analogyClaim("근거 잃을 발상"),hidden=analogyClaim("숨길 발상"),answered=analogyClaim("답한 발상");
         feedback(answered,"understood");
-        assertEquals(1,jdbc.update("update analysis_analogy_run set retracted_at=statement_timestamp() where job_id=?",UUID.fromString(job)));
 
-        assertTrue(analogies.open(userId).isEmpty());assertTrue(analogies.openFor(userId,e.id(),3).isEmpty());assertEquals(0,analogies.openCount(userId,e.id()));
-        assertEquals(Set.of(answered),ids(analogies.bridges(userId)));
-        assertFalse(listIds().contains(hidden));
-        assertEquals(404,feedbackStatus(hidden,"understood"));
-        assertEquals(204,feedbackStatus(answered,"understood"));
+        call("DELETE","/api/notes/"+n.id(),null).andExpect(status().isNoContent());
+        assertNotNull(jdbc.queryForObject("select retracted_at from analysis_job where id=?",java.sql.Timestamp.class,UUID.fromString(added)));
+        // 비슷한 개념 카드는 검토 이력이 없어 요청 노트를 지우면 답과 함께 결과를 지운다(AnalysisInvalidationRepository.requesterDeleted, #269 이전 규칙 그대로)
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,UUID.fromString(added)));
+        assertEquals(404,feedbackStatus(hidden,"understood"));assertEquals(404,feedbackStatus(answered,"understood"));
+        // E의 작업은 N을 입력으로 봤어도 물리지 않는다. N을 인용한 카드는 지금처럼 근거 소실이다
+        assertEquals(Set.of(kept),ids(analogies.open(userId)));assertEquals(Set.of(kept),ids(analogies.openFor(userId,e.id(),3)));assertEquals(1,analogies.openCount(userId,e.id()));
+        assertEquals(409,feedbackStatus(lost,"understood"));
+        assertEquals(204,feedbackStatus(kept,"understood"));
     }
 
-    @Test void 물린_카드_실행의_연결형_카드는_같은_주장의_예전_카드로_돌아간다() throws Exception {
-        N a=newNote("재시도","# 재시도\n\n"+A_QUOTE+"\n"),b=newNote("멱등성","# 멱등성\n\n"+B_QUOTE+"\n");
-        String old=analyze(a.id(),null,List.of(),List.of(link(a,b,"r1","derived")));
-        String latest=analyze(a.id(),null,List.of(),List.of(link(a,b,"r1","hop")));
-        JsonNode card=linkCards.open(userId).getFirst();
-        assertEquals(linkResult(latest).toString(),card.path("resultId").asString());assertEquals("hop",card.path("link").path("reach").asString());
+    @Test void 지운_노트가_요청한_작업의_연결형_카드는_함께_지워지고_다른_노트가_요청한_작업의_카드는_물리지_않는다() throws Exception {
+        N a=newNote("재시도","# 재시도\n\n"+A_QUOTE+"\n"),b=newNote("멱등성","# 멱등성\n\n"+B_QUOTE+"\n"),n=newNote("새 노트","# 새 노트\n\n"+B_QUOTE+"\n");
+        // A가 N이 있을 때 분석한 작업: A–B 카드와 N을 인용한 A–N 카드
+        String own=analyze(a.id(),null,List.of(),List.of(link(a,b,"r1","derived"),link(a,n,"r2","hop")));
+        // N이 요청한 작업: N–B 카드. 연결형 카드의 a는 늘 요청 노트라 N이 요청한 작업의 카드는 모두 N을 인용한다
+        String added=analyze(n.id(),null,List.of(),List.of(link(n,b,"r3","derived")));
+        UUID kept=linkClaim(own,b),lost=linkClaim(own,n),hidden=linkClaim(added,b);
+        assertEquals(Set.of(kept,lost,hidden),ids(linkCards.open(userId)));
 
-        assertEquals(1,jdbc.update("update analysis_link_run set retracted_at=statement_timestamp() where job_id=?",UUID.fromString(latest)));
-        card=linkCards.open(userId).getFirst();
-        assertEquals(linkResult(old).toString(),card.path("resultId").asString());assertEquals("derived",card.path("link").path("reach").asString());
-        // 예전 카드 실행도 물리면 답하지 않은 카드는 없다
-        jdbc.update("update analysis_link_run set retracted_at=statement_timestamp() where job_id=?",UUID.fromString(old));
-        assertTrue(linkCards.open(userId).isEmpty());assertEquals(0,linkCards.openCount(userId,a.id()));
+        call("DELETE","/api/notes/"+n.id(),null).andExpect(status().isNoContent());
+        assertNotNull(jdbc.queryForObject("select retracted_at from analysis_job where id=?",java.sql.Timestamp.class,UUID.fromString(added)));
+        assertNull(jdbc.queryForObject("select retracted_at from analysis_job where id=?",java.sql.Timestamp.class,UUID.fromString(own)));
+        // 연결형 카드도 요청 노트를 지우면 결과를 지운다(requesterDeleted)
+        assertEquals(0,jdbc.queryForObject("select count(*) from analysis_result where job_id=?",Integer.class,UUID.fromString(added)));
+        assertEquals(404,feedbackStatus(hidden,"understood"));
+        assertEquals(Set.of(kept),ids(linkCards.open(userId)));assertEquals(1,linkCards.openCount(userId,a.id()));
+        assertEquals(409,feedbackStatus(lost,"understood"));
+        assertEquals(204,feedbackStatus(kept,"understood"));
     }
 
     // ---- 보조 ----
@@ -205,14 +222,18 @@ class RetractedRecommendationReadIntegrationTest extends ApiIntegrationSupport {
     }
     private static AnalogyCard.Side side(N n,String key) { return new AnalogyCard.Side(n.id(),0,List.of(n.title()),n.title()+"|"+key+"|0",AiResponseValidator.hash(n.body()+key)); }
     private static LinkCard link(N a,N b,String pair,String reach) {
-        int as=a.body().indexOf(A_QUOTE),bs=b.body().indexOf(B_QUOTE);
-        return new LinkCard(new LinkCard.Side(a.id(),0,as,as+A_QUOTE.length(),A_QUOTE),new LinkCard.Side(b.id(),0,bs,bs+B_QUOTE.length(),B_QUOTE),"다시 보낸 요청도 멱등하면 안전하다.",
+        String aQuote=quote(a),bQuote=quote(b);int as=a.body().indexOf(aQuote),bs=b.body().indexOf(bQuote);
+        return new LinkCard(new LinkCard.Side(a.id(),0,as,as+aQuote.length(),aQuote),new LinkCard.Side(b.id(),0,bs,bs+bQuote.length(),bQuote),"다시 보낸 요청도 멱등하면 안전하다. "+pair,
                 new LinkCard.Source("멱등한 요청은 다시 보내도 된다.","https://www.rfc-editor.org/rfc/rfc9110"),reach,List.of(),AiResponseValidator.hash("link-pair-fixture:"+pair));
     }
+    private static String quote(N n) { return n.body().lines().filter(l->!l.isBlank() && !l.startsWith("#")).findFirst().orElseThrow(); }
     private UUID claim(String conclusion) { return jdbc.queryForObject("select claim_id from analysis_result where user_id=? and conclusion=? limit 1",UUID.class,userId,conclusion); }
     private UUID analogyClaim(String idea) { return jdbc.queryForObject("select claim_id from analysis_result where user_id=? and kind='analogy' and conclusion=?",UUID.class,userId,idea); }
     private UUID resultOf(String job,String conclusion) { return jdbc.queryForObject("select id from analysis_result where job_id=? and conclusion=?",UUID.class,UUID.fromString(job),conclusion); }
-    private UUID linkResult(String job) { return jdbc.queryForObject("select id from analysis_result where job_id=? and kind='link'",UUID.class,UUID.fromString(job)); }
+    /** 작업 job이 b 노트와 이은 연결형 카드의 주장 id. */
+    private UUID linkClaim(String job,N b) {
+        return jdbc.queryForObject("select r.claim_id from analysis_result r join analysis_link l on l.result_id=r.id where r.job_id=? and r.kind='link' and l.b_note_id=?",UUID.class,UUID.fromString(job),b.id());
+    }
     private JsonNode job(String id) throws Exception { return json(call("GET","/api/recommendation-jobs/"+id,null).andExpect(status().isOk())); }
     private static Set<String> conclusions(JsonNode job) { return new HashSet<>(job.path("recommendations").valueStream().map(x->x.path("conclusion").asString()).toList()); }
     private Set<UUID> listIds() throws Exception { return ids(json(call("GET","/api/recommendations",null).andExpect(status().isOk())).path("recommendations").valueStream().toList()); }
