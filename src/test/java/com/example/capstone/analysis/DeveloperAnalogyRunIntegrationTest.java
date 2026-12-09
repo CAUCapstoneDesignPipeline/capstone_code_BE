@@ -64,7 +64,7 @@ class DeveloperAnalogyRunIntegrationTest extends ApiIntegrationSupport {
         String before = call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertFalse(before.contains("analogy"));
         assertEquals(List.of("id", "user", "noteId", "noteVersion", "status", "lifecycleState", "failureCode", "attempt", "createdAt",
-                "startedAt", "finishedAt", "durationMs", "extractor", "deadline", "stages", "inputs", "results"), names(mapper.readTree(before)));
+                "retractedAt", "startedAt", "finishedAt", "durationMs", "extractor", "deadline", "stages", "inputs", "results"), names(mapper.readTree(before)));
 
         run(job, "completed", null, 3, 40, 2, 2, 1200L, 90L);
         String during = call("GET", LIST + "/" + job, null, developer).andReturn().getResponse().getContentAsString();
