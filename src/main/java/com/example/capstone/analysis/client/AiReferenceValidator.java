@@ -42,6 +42,9 @@ final class AiReferenceValidator {
             case ANALOGY_RANKINGS -> AiAnalogyReferences.rankings(request,response);
             case ANALOGY_MAPPINGS -> AiAnalogyReferences.mapping(request,response);
             case ANALOGY_VERIFICATIONS -> AiAnalogyReferences.verification(request,response);
+            case LINK_SENTENCES -> AiLinkReferences.sentences(request,response);
+            case LINK_SCREENINGS -> AiLinkReferences.screenings(request,response);
+            case LINK_CARDS -> AiLinkReferences.card(request,response);
         }
         // 생성과 검증의 모델·프롬프트가 모두 같은 경우 독립 검증으로 승격하지 않는다.
         for(var generation:request.path("generationProvenance")) require(!generation.path("model").equals(response.path("meta").path("model"))
@@ -53,7 +56,8 @@ final class AiReferenceValidator {
         Map<String,JsonNode> evidence=new HashMap<>(),documents=new HashMap<>();
         for(var e:request.path("evidence")) require(evidence.put(e.path("evidenceId").asString(),e)==null);
         for(var doc:request.path("documents")) documents.put(doc.path("noteId").asString(),doc);
-        for(var pair:request.path("pairs")) for(String side:new String[]{"left","right"}) {
+        // 연결형 카드 선별의 쌍(a·b에 키워드와 글만 있다)은 근거 id를 싣지 않는다.
+        for(var pair:request.path("pairs")) if(!(pair.has("a") && pair.has("b"))) for(String side:new String[]{"left","right"}) {
             JsonNode occurrence=pair.path(side),span=evidence.get(occurrence.path("evidenceId").asString());require(span!=null);
             JsonNode document=documents.get(span.path("noteId").asString());require(document!=null);
             require(occurrence.path("topicId").equals(document.path("topic").path("id")) && span.path("quote").asString().contains(occurrence.path("surface").asString()));

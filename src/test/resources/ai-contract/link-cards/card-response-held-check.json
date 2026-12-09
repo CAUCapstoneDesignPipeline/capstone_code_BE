@@ -1,0 +1,49 @@
+{
+  "context": {
+    "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+    "stageExecutionId": "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f70",
+    "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140",
+    "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+    "noteVersion": 3,
+    "inputRevision": 4,
+    "graphRevision": 7,
+    "pipelineVersion": "pipeline-fixture-1"
+  },
+  "meta": {
+    "profileVersion": "link-card-llm-1",
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "modelRevision": "claude-opus-5-5",
+    "promptVersion": "newknowledge-llm-4",
+    "schemaVersion": "1.0",
+    "preprocessingVersion": "markdown-source-map-1",
+    "durationMs": 21400
+  },
+  "newKeyword": "멱등한 재전송",
+  "conclusion": "타임아웃이 나면 클라이언트는 같은 요청을 다시 보내기 때문에 서버는 같은 요청을 두 번 받을 수 있어요. 쓰기 요청을 멱등하게(여러 번 실행해도 결과가 같게) 만들면 다시 보낸 요청이 중복 결제나 중복 행을 만들지 않아요.",
+  "fromA": "응답 시간이 초과되면 같은 요청을 재전송한다",
+  "fromB": "여러 번 실행해도 한 번 실행한 것과 결과가 같다",
+  "fingerprint": "f6340712da1c07fb0cfd5dfd8cca0606f9dc8c4041807e41398e8e880bbf8c3a",
+  "basisHash": "4cb2991129cc43e4bc2e660b59259c0838933bf6bccbb3ad1102129dd6ca5226",
+  "status": "held",
+  "reasons": [
+    "off_topic",
+    "unsupported_sources"
+  ],
+  "sources": [],
+  "droppedSources": 1,
+  "reach": "hop",
+  "warnings": [],
+  "reason": "결론이 재전송과 멱등성에서 분산 트랜잭션의 2단계 커밋으로 주제를 옮겼다.",
+  "check": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "modelRevision": "claude-sonnet-5-5",
+    "promptVersion": "knowledgecheck-llm-3"
+  },
+  "usage": {
+    "searches": 1,
+    "inputTokens": 5300,
+    "outputTokens": 1250
+  }
+}

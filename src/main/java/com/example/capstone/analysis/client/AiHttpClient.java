@@ -169,6 +169,11 @@ public final class AiHttpClient {
                         try { if("UNSUPPORTED_PROFILE".equals(mapper.readTree(response.body()).path("error").path("code").asString())) throw new AiCallException(AiCallException.Reason.PROFILE); }
                         catch(AiCallException profile) { throw profile; }catch(RuntimeException invalid) { throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE); }
                     }
+                    // 503 WEB_SEARCH_UNAVAILABLE(연결형 카드 만들기의 웹 검색이 꺼짐)은 재시도해도 같으므로 다시 보내지 않고 설정 문제로 끝낸다.
+                    if(status==503) {
+                        try { if("WEB_SEARCH_UNAVAILABLE".equals(mapper.readTree(response.body()).path("error").path("code").asString())) throw new AiCallException(AiCallException.Reason.CONFIGURATION); }
+                        catch(AiCallException configuration) { throw configuration; } catch(RuntimeException unreadable) { /* 본문을 읽지 못한 503은 지금처럼 다시 보낸다. */ }
+                    }
                     // 504는 AI의 MODEL_TIMEOUT(재시도 가능)이다. 응답이 틀린 것이 아니라 시간이 모자란 것이라 503처럼 다시 보낸다.
                     if (status != 429 && status != 503 && status != 504) throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
                     last = new AiCallException(status == 504 ? AiCallException.Reason.TIMEOUT : AiCallException.Reason.UNAVAILABLE);

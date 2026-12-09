@@ -321,6 +321,9 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
         jdbc.update("insert into analogy_memo(user_id,note_id,stage,input_sha256,value) values(?,?,'ranking',?,'{}'::jsonb)",user,n1,hex("memo"+key));
         jdbc.update("insert into note_paragraph_index(note_id,user_id,note_version,body_sha256,segment_profile,embedding_profile,status) values(?,?,0,?,'p','e','ready')",n1,user,hex("index"+key));
         jdbc.update("insert into note_paragraph(id,user_id,note_id,ordinal,heading_path,position_key,start_offset,end_offset,start_line,end_line,body,text_sha256) values(gen_random_uuid(),?,?,0,'[]'::jsonb,'k',0,1,1,1,'첫',?)",user,n1,hex("paragraph"+key));
+        jdbc.update("insert into analysis_link_run(job_id,user_id,status,reason,started_at,finished_at) values(?,?,'skipped','FIXTURE',now(),now())",job,user);
+        jdbc.update("insert into note_link_sentence_index(note_id,user_id,note_version,body_sha256,sentence_profile,embedding_profile,status) values(?,?,0,?,'s','e','ready')",n1,user,hex("link-index"+key));
+        jdbc.update("insert into note_link_sentence(id,user_id,note_id,ordinal,keyword,aliases,text,start_offset,end_offset,quote,terms,text_sha256) values(gen_random_uuid(),?,?,0,'첫','[]'::jsonb,'첫',0,1,'첫','[]'::jsonb,?)",user,n1,hex("link-sentence"+key));
         jdbc.update("insert into reminder_dismissal(user_id,keyword_key) values(?,?)",user,"키워드 "+tag);
         jdbc.update("insert into reminder_event(id,user_id,note_id,source_note_id,keyword_key,type) values(gen_random_uuid(),?,?,?,'키워드','opened')",user,n1,n2);
         jdbc.update("insert into reminder_sense_decision(user_id,note_id,keyword_key,source_note_id,sentence_sha256,prompt_version,model,sense,explains) values(?,?,'키워드',?,?,'reminder-sense-1','fixture',0.5,0.6)",user,n1,n2,hex("sense"+key));

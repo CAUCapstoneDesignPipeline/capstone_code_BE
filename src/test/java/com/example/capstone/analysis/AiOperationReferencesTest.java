@@ -33,6 +33,9 @@ class AiOperationReferencesTest {
                 case ANALOGY_RANKINGS -> ((tools.jackson.databind.node.ArrayNode)object(response,"rankings",0).path("ranked")).set(0,"00000000-0000-4000-8000-000000000099");
                 case ANALOGY_MAPPINGS -> { ObjectNode item=(ObjectNode)response.path("card").path("items").get(0);item.set("bEvidence",item.path("aEvidence").deepCopy()); }
                 case ANALOGY_VERIFICATIONS -> ((ObjectNode)response.path("meta")).set("model",request.path("generationProvenance").get(0).path("model"));
+                case LINK_SENTENCES -> object(response,"sentences",0).put("ordinal",5);
+                case LINK_SCREENINGS -> object(response,"results",0).put("pairId","00000000-0000-4000-8000-000000000099");
+                case LINK_CARDS -> response.put("fingerprint","0".repeat(64));
                 default -> fail();
             }
             assertThrows(AiCallException.class,()->validator.validate(operation,request,response),operation.name());

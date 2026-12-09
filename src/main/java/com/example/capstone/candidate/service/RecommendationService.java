@@ -58,6 +58,8 @@ public class RecommendationService {
     private final FeatureFlagService features;
     private final RecommendationProperties properties;
     private final AnalogyRunRepository runs;
+    private final com.example.capstone.analysis.repository.LinkRunRepository linkRuns;
+    private final com.example.capstone.analysis.service.LinkCardFlag linkCards;
     /**
      * 검사 결과 순(rules.md "노트별 카드 장수와 순서"): ① 조건 목록이 빈 결과 먼저 ② 검사 확신도가 높은 것 먼저 ③ 지금 순서.
      * 정렬이 안정적이라 같은 값은 목록의 원래 순서(가장 새 결과, id)를 지킨다.
@@ -65,7 +67,9 @@ public class RecommendationService {
     private static final java.util.Comparator<JsonNode> CHECK_ORDER=java.util.Comparator.<JsonNode,Boolean>comparing(row->!row.path("noConditions").asBoolean(true))
             .thenComparing(java.util.Comparator.comparingDouble((JsonNode row)->row.path("checkConfidence").asDouble(1.0)).reversed());
     public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper,
-            AnalogyRecommendationRepository analogies,FeatureFlagService features,RecommendationProperties properties,AnalogyRunRepository runs) {
+            AnalogyRecommendationRepository analogies,FeatureFlagService features,RecommendationProperties properties,AnalogyRunRepository runs,
+            com.example.capstone.analysis.repository.LinkRunRepository linkRuns,com.example.capstone.analysis.service.LinkCardFlag linkCards) {
+        this.linkRuns=linkRuns;this.linkCards=linkCards;
         this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;this.analogies=analogies;this.features=features;this.properties=properties;this.runs=runs;
     }
     /** 같은 노트에 끝나지 않은 작업이 있으면 그 작업을 준다. AI가 꺼져 있으면 분석 요청과 같은 503 AI_UNAVAILABLE이다. */
@@ -77,11 +81,12 @@ public class RecommendationService {
      * outcome도 두 종류를 합쳐 정한다. "찾은 연결"이 켜진 계정은 새 결론 추천을 검사 결과 순으로 설정한 장수만큼만 준다.
      */
     @Transactional(readOnly=true)
-    public RecommendationJobResponse get(UUID user,UUID id) { return get(user,id,features.analogyEnabled(user),features.connectionsHomeEnabled(user)); }
+    public RecommendationJobResponse get(UUID user,UUID id) { return get(user,id,features.analogyEnabled(user),features.connectionsHomeEnabled(user),linkCards.enabled(user)); }
     /** 켜져 있어도 새 결론 추천만 주고 outcome도 그 카드만으로 정한다. 비슷한 개념 카드만 있는 작업이 카드 0개에 RECOMMENDED가 되지 않게 한다. */
     @Transactional(readOnly=true)
-    public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false,false); }
-    private RecommendationJobResponse get(UUID user,UUID id,boolean analogy,boolean byCheckResult) {
+    public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false,false,false); }
+    /** link가 켜져 있으면 연결형 카드 실행의 진행 상태(linkStatus)를 analogyStatus와 같은 규칙으로 준다(docs #92). */
+    private RecommendationJobResponse get(UUID user,UUID id,boolean analogy,boolean byCheckResult,boolean link) {
         JsonNode job=repository.job(user,id);if(job==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천 작업을 찾을 수 없습니다.");
         UUID note=UUID.fromString(job.path("noteId").asString());JsonNode effective=job;
         if("superseded".equals(text(job,"lifecycleState"))) {
@@ -96,11 +101,12 @@ public class RecommendationService {
                 // 진행 상태는 카드보다 먼저 읽는다. completed로 읽었다면 그 실행의 카드는 이미 게시돼 있어 아래에서 읽힌다(카드 게시와 실행 종료는 한 트랜잭션이다).
                 // 이어 실행 작업의 값을 따를 때는 그 작업(effective)의 실행을 본다. 예전 작업을 조회하면 그 작업 자신의 실행이다.
                 String analogyStatus=analogy?analogyStatus(runs.status(user,UUID.fromString(effective.path("id").asString()))):null;
+                String linkStatus=link?analogyStatus(linkRuns.status(user,UUID.fromString(effective.path("id").asString()))):null;
                 // 이 작업이 낸 결과가 아니라, 끝난 시점에 이 노트가 근거인 답할 수 있는 추천을 준다(재분석에서 다시 나오지 않아도 근거가 남아 있으면 남는다).
                 int limit=byCheckResult?properties.cardLimit():LIMIT;
                 List<RecommendationResponse> cards=new java.util.ArrayList<>(forNote(user,note,analogy,byCheckResult).stream().limit(limit).map(RecommendationListResponse.Item::card).toList());
                 if(analogy) analogies.openFor(user,note,ANALOGY_LIMIT).stream().map(row->item(row,null,ANALOGY).anchoredTo(note).card()).forEach(cards::add);
-                yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt")).withAnalogyStatus(analogyStatus);
+                yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt")).withAnalogyStatus(analogyStatus).withLinkStatus(linkStatus);
             }
             // 연속 대체 상한에 걸려 이어 실행하지 않은 작업은 결과 없이 끝난 것으로 본다.
             case "superseded" -> response(job,"completed",NONE,List.of(),instant(effective,"finishedAt"));

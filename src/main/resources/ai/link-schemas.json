@@ -1,0 +1,1166 @@
+{
+  "LinkCardRequest": {
+    "$defs": {
+      "AiLinkCardSide": {
+        "additionalProperties": false,
+        "properties": {
+          "keyword": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteTitle": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sentenceId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 600,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sentenceId",
+          "noteId",
+          "noteTitle",
+          "keyword",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "a": {
+        "$ref": "#/$defs/AiLinkCardSide"
+      },
+      "b": {
+        "$ref": "#/$defs/AiLinkCardSide"
+      },
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "a",
+      "b"
+    ],
+    "type": "object"
+  },
+  "LinkCardResponse": {
+    "$defs": {
+      "AiExternalKnowledgeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "retrievedAt": {
+            "type": "string"
+          },
+          "sourceUrl": {
+            "maxLength": 2048,
+            "pattern": "^https?://\\S+$",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "support": {
+            "enum": [
+              "yes",
+              "partly"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "summary",
+          "sourceUrl",
+          "title",
+          "retrievedAt",
+          "support"
+        ],
+        "type": "object"
+      },
+      "AiLinkCardUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "searches": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "searches",
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "AiLinkCheckStamp": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "promptVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 80,
+            "minLength": 1
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "basisHash": {
+        "maxLength": 64,
+        "minLength": 64,
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "check": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AiLinkCheckStamp"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "conclusion": {
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "droppedSources": {
+        "maximum": 10,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "fingerprint": {
+        "maxLength": 64,
+        "minLength": 64,
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "fromA": {
+        "maxLength": 600,
+        "type": "string"
+      },
+      "fromB": {
+        "maxLength": 600,
+        "type": "string"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "newKeyword": {
+        "maxLength": 100,
+        "type": "string"
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "enum": [
+          "derived",
+          "extended",
+          "hop",
+          null
+        ]
+      },
+      "reason": {
+        "maxLength": 300,
+        "type": "string"
+      },
+      "reasons": {
+        "items": {
+          "enum": [
+            "no_new_knowledge",
+            "conflict",
+            "conclusion_too_short",
+            "quote_a_mismatch",
+            "quote_b_mismatch",
+            "no_sources",
+            "off_topic",
+            "one_sided",
+            "no_new_info",
+            "not_self_contained",
+            "unsupported_sources",
+            "check_unavailable",
+            "same_as_note"
+          ],
+          "type": "string"
+        },
+        "maxItems": 13,
+        "type": "array"
+      },
+      "sources": {
+        "items": {
+          "$ref": "#/$defs/AiExternalKnowledgeItem"
+        },
+        "maxItems": 3,
+        "type": "array"
+      },
+      "status": {
+        "enum": [
+          "ready",
+          "held",
+          "known"
+        ],
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/AiLinkCardUsage"
+      },
+      "warnings": {
+        "items": {
+          "enum": [
+            "conclusion_may_be_wrong",
+            "note_may_be_wrong"
+          ],
+          "type": "string"
+        },
+        "maxItems": 2,
+        "type": "array"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "status",
+      "reasons",
+      "newKeyword",
+      "conclusion",
+      "fromA",
+      "fromB",
+      "sources",
+      "droppedSources",
+      "reach",
+      "warnings",
+      "reason",
+      "check",
+      "fingerprint",
+      "basisHash"
+    ],
+    "type": "object"
+  },
+  "LinkScreenRequest": {
+    "$defs": {
+      "AiLinkScreenPair": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "$ref": "#/$defs/AiLinkScreenSide"
+          },
+          "b": {
+            "$ref": "#/$defs/AiLinkScreenSide"
+          },
+          "pairId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pairId",
+          "a",
+          "b"
+        ],
+        "type": "object"
+      },
+      "AiLinkScreenSide": {
+        "additionalProperties": false,
+        "properties": {
+          "keyword": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 600,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "keyword",
+          "text"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "pairs": {
+        "items": {
+          "$ref": "#/$defs/AiLinkScreenPair"
+        },
+        "maxItems": 90,
+        "minItems": 1,
+        "type": "array"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "pairs"
+    ],
+    "type": "object"
+  },
+  "LinkScreenResponse": {
+    "$defs": {
+      "AiLinkScreenResult": {
+        "additionalProperties": false,
+        "properties": {
+          "conclusion": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "label": {
+            "enum": [
+              "useful",
+              "vague",
+              "redundant",
+              "unrelated",
+              "unusable",
+              "unsure"
+            ],
+            "type": "string"
+          },
+          "pairId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pairId",
+          "label",
+          "conclusion"
+        ],
+        "type": "object"
+      },
+      "AiLinkUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "inputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outputTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputTokens",
+          "outputTokens"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 80,
+            "minLength": 1
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "results": {
+        "items": {
+          "$ref": "#/$defs/AiLinkScreenResult"
+        },
+        "maxItems": 90,
+        "minItems": 1,
+        "type": "array"
+      },
+      "usage": {
+        "$ref": "#/$defs/AiLinkUsage"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "results"
+    ],
+    "type": "object"
+  },
+  "LinkSentencesRequest": {
+    "$defs": {
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "NoteSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 50000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "bodySha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "topic": {
+            "$ref": "#/$defs/TopicSnapshot"
+          }
+        },
+        "required": [
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "title",
+          "body",
+          "bodySha256",
+          "topic"
+        ],
+        "type": "object"
+      },
+      "TopicSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "note": {
+        "$ref": "#/$defs/NoteSnapshot"
+      },
+      "profileVersion": {
+        "maxLength": 80,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "context",
+      "profileVersion",
+      "note"
+    ],
+    "type": "object"
+  },
+  "LinkSentencesResponse": {
+    "$defs": {
+      "AiLinkSentence": {
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "endOffset": {
+            "maximum": 100000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "keyword": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ordinal": {
+            "maximum": 399,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quote": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startOffset": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "terms": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 3,
+              "type": "string"
+            },
+            "maxItems": 80,
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 300,
+            "minLength": 20,
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "keyword",
+          "aliases",
+          "text",
+          "startOffset",
+          "endOffset",
+          "quote",
+          "confidence",
+          "terms"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisJobId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "graphRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inputRevision": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noteId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "noteVersion": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pipelineVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "stageExecutionId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
+          "userId": {
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysisJobId",
+          "stageExecutionId",
+          "userId",
+          "noteId",
+          "noteVersion",
+          "inputRevision",
+          "graphRevision",
+          "pipelineVersion"
+        ],
+        "type": "object"
+      },
+      "ResponseMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 120000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "modelRevision": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "profileVersion": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "promptVersion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 80,
+            "minLength": 1
+          },
+          "provider": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "schemaVersion": {
+            "const": "1.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profileVersion",
+          "provider",
+          "model",
+          "modelRevision",
+          "promptVersion",
+          "schemaVersion",
+          "preprocessingVersion",
+          "durationMs"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "context": {
+        "$ref": "#/$defs/Context"
+      },
+      "excluded": {
+        "additionalProperties": false,
+        "properties": {
+          "unreadable": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unreadable"
+        ],
+        "type": "object"
+      },
+      "meta": {
+        "$ref": "#/$defs/ResponseMeta"
+      },
+      "sentences": {
+        "items": {
+          "$ref": "#/$defs/AiLinkSentence"
+        },
+        "maxItems": 400,
+        "type": "array"
+      }
+    },
+    "required": [
+      "context",
+      "meta",
+      "sentences",
+      "excluded"
+    ],
+    "type": "object"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "WEB_SEARCH_UNAVAILABLE",
+    "message": "웹 검색을 쓸 수 없는 설정입니다.",
+    "retryable": false,
+    "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce"
+  }
+}
