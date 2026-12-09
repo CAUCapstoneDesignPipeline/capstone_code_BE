@@ -1,6 +1,7 @@
 -- 연결형 카드 실행 줄(docs #92, api/rules.md "연결형 카드" 1단계). 비슷한 개념의 analysis_analogy_run(V20·V28)과 같은 모양이고 따로 둔다.
 -- 분석 작업이 일반 결과를 게시할 때 노트 소유자에게 link_cards가 켜져 있으면 대기(queued) 행을 만들고, 연결형 카드 worker가 하나씩 실행(running)한 뒤 끝난 상태로 닫는다.
--- 카드 만들기 호출 수(attempts)는 부르기 직전에 올려, 사용자당 하루 한도를 이 표의 합으로 센다(하루는 한국 시간 자정에 바뀐다).
+-- 카드 만들기 호출은 부르기 직전에 실행 행의 attempts를 올리고 analysis_link_call에 부른 시각을 남긴다. 사용자당 하루 한도는 이 시각으로 센다
+-- (하루는 한국 시간 자정에 바뀐다. 자정을 넘겨 도는 실행의 호출도 부른 날에 센다).
 -- 보류(held)·이미 아는 내용(known)은 추천 결과로 저장하지 않고 수와 이유 코드별 수(held_reasons)만 남긴다. 새 표를 더하기만 한다.
 SET LOCAL lock_timeout = '5s';
 
@@ -43,5 +44,14 @@ CREATE TABLE analysis_link_run (
 CREATE INDEX analysis_link_run_queue ON analysis_link_run (queued_at, job_id) WHERE status = 'queued';
 -- 살아 있다는 표시가 끊긴 실행 중 행 찾기.
 CREATE INDEX analysis_link_run_lease ON analysis_link_run (lease_until) WHERE status = 'running';
+
+-- 카드 만들기 호출 하나. 실행 행을 지우면(작업 삭제·탈퇴) 함께 지워진다.
+CREATE TABLE analysis_link_call (
+    id        uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id   uuid        NOT NULL,
+    job_id    uuid        NOT NULL,
+    called_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT analysis_link_call_run_fk FOREIGN KEY (job_id) REFERENCES analysis_link_run (job_id) ON DELETE CASCADE
+);
 -- 사용자당 하루 카드 만들기 호출 수.
-CREATE INDEX analysis_link_run_user_started ON analysis_link_run (user_id, started_at);
+CREATE INDEX analysis_link_call_user ON analysis_link_call (user_id, called_at);

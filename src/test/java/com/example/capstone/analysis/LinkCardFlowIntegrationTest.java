@@ -87,10 +87,7 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         jdbc.update("update analysis_job set status='failed',lifecycle_state='cancelled',failure_code='CANCELLED',lease_token=null,lease_until=null,finished_at=clock_timestamp() where lifecycle_state in ('queued','running')");
         jdbc.update("update note set analysis_rerequested=false where analysis_rerequested");
         jdbc.update("delete from analysis_link_run where status in ('queued','running')");
-        server.handlers.put("/health/ready",LinkCardFlowIntegrationTest::ready);
-        server.handlers.put("/link-cards/sentences",exchange->reply(exchange,LinkCardFlowIntegrationTest::sentences));
-        server.handlers.put("/link-cards/pair-screenings",exchange->reply(exchange,LinkCardFlowIntegrationTest::screen));
-        server.handlers.put("/link-cards/cards",exchange->reply(exchange,LinkCardFlowIntegrationTest::card));
+        install(server);
         flag(true);
     }
 
@@ -170,7 +167,52 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals("completed",job(job).path("linkStatus").asString());
     }
 
+    @Test void 카드_만들기는_다시_보내지_않고_호출마다_한도를_쓴다() throws Exception {
+        UUID network=topic("네트워크"),web=topic("웹");
+        UUID b=note("HTTP 메서드",web,B_BODY);analyze(b,bearer);
+        fail(server,"/link-cards/cards",503,"SERVICE_UNAVAILABLE");linkRequests.clear();
+        UUID a=note("재시도 정책",network,A_BODY);
+        UUID job=analyze(a,bearer);
+        assertEquals(1,linkRequests.stream().filter(r->r[0].equals("/link-cards/cards")).count(),"503이어도 카드 만들기는 한 번만 보낸다");
+        assertEquals(List.of("failed","AI_UNAVAILABLE","1"),run(job,"status","reason","attempts"));
+        assertEquals(1,jdbc.queryForObject("select count(*) from analysis_link_call where job_id=?",Integer.class,job));
+    }
+
+    @Test void 하루_한도는_한국_시간_자정을_기준으로_부른_시각으로_센다() throws Exception {
+        UUID a=note("재시도 정책",null,A_BODY);UUID job=submit(a,bearer);assertTrue(worker.runOne());
+        String midnight="(date_trunc('day',clock_timestamp() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul')";
+        // 어제 시작한 실행이 자정 직전과 자정에 한 번씩 불렀다. 자정 직전 호출은 어제 몫이고 자정의 호출은 오늘 몫이다.
+        jdbc.update("update analysis_link_run set status='completed',reason=null,started_at="+midnight+"-interval '1 hour',finished_at=clock_timestamp() where job_id=?",job);
+        jdbc.update("insert into analysis_link_call(user_id,job_id,called_at) values(?,?,"+midnight+"-interval '1 microsecond'),(?,?,"+midnight+")",userId,job,userId,job);
+        assertEquals(1,used(userId));
+        jdbc.update("insert into analysis_link_call(user_id,job_id,called_at) values(?,?,clock_timestamp())",userId,job);
+        assertEquals(2,used(userId));
+        assertEquals(0,used(otherId),"다른 사용자의 호출은 세지 않는다");
+        // 오늘 한도를 다 쓴 사용자의 실행은 돌리지 않고 닫는다.
+        jdbc.update("insert into analysis_link_call(user_id,job_id,called_at) select cast(? as uuid),cast(? as uuid),clock_timestamp() from generate_series(1,28)",userId,job);
+        UUID next=submit(note("다른 노트",null,B_BODY),bearer);assertTrue(worker.runOne());
+        assertTrue(linkWorker.runOne());
+        assertEquals(List.of("skipped","DAILY_LIMIT"),run(next,"status","reason"));
+    }
+
+    @Test void 문장_색인이_연달아_실패한_노트는_본문이_바뀔_때까지_다시_부르지_않는다() throws Exception {
+        fail(server,"/link-cards/sentences",500,"INTERNAL");
+        UUID a=note("재시도 정책",null,A_BODY);
+        for(int i=0;i<3;i++) assertEquals(List.of("failed","INVALID_RESPONSE"),run(analyze(a,bearer),"status","reason"));
+        assertEquals(List.of("failed","3"),index(a));
+        linkRequests.clear();
+        assertEquals(List.of("failed","INDEX_FAILED"),run(analyze(a,bearer),"status","reason"));
+        assertTrue(linkRequests.isEmpty());
+    }
+
     // ---- 도우미 ----
+
+    @Autowired com.example.capstone.analysis.repository.LinkRunRepository linkRuns;
+    @Autowired org.springframework.transaction.support.TransactionTemplate transaction;
+    private int used(UUID user) { return transaction.execute(status->linkRuns.usedToday(user)); }
+    private List<String> index(UUID note) {
+        var row=jdbc.queryForMap("select status,attempts from note_link_sentence_index where note_id=?",note);return List.of(String.valueOf(row.get("status")),String.valueOf(row.get("attempts")));
+    }
 
     private void flag(boolean enabled) {
         jdbc.update("insert into feature_flag(key,enabled,audience) values('link_cards',?,'all') on conflict(key) do update set enabled=excluded.enabled,audience=excluded.audience",enabled);
@@ -203,8 +245,22 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
 
     // ---- AI 대역: 계약 예시를 요청에 맞춰 돌려준다 ----
 
-    private interface Responder { JsonNode respond(JsonNode request); }
-    private static void reply(HttpExchange exchange,Responder responder) throws java.io.IOException {
+    interface Responder { JsonNode respond(JsonNode request); }
+    /** 연결형 카드 세 경로와 readiness를 계약 예시로 답하게 한다. */
+    static void install(SyntheticPipelineServer server) {
+        server.handlers.put("/health/ready",LinkCardFlowIntegrationTest::ready);
+        server.handlers.put("/link-cards/sentences",exchange->reply(exchange,LinkCardFlowIntegrationTest::sentences));
+        server.handlers.put("/link-cards/pair-screenings",exchange->reply(exchange,LinkCardFlowIntegrationTest::screen));
+        server.handlers.put("/link-cards/cards",exchange->reply(exchange,LinkCardFlowIntegrationTest::card));
+    }
+    /** 이 경로의 요청을 기록하고 상태 status의 AI 오류(code)로 답한다. */
+    static void fail(SyntheticPipelineServer server,String path,int status,String code) {
+        server.handlers.put(path,exchange->{
+            String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);linkRequests.add(new String[]{path,body});
+            send(exchange,status,"{\"error\":{\"code\":\""+code+"\",\"message\":\"x\",\"retryable\":true,\"requestId\":\"x\"}}");
+        });
+    }
+    static void reply(HttpExchange exchange,Responder responder) throws java.io.IOException {
         String path=exchange.getRequestURI().getPath().replaceFirst("^/internal/v1","");
         String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
         linkRequests.add(new String[]{path,body});
@@ -214,19 +270,19 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         ((ObjectNode)response.path("meta")).put("profileVersion",request.path("profileVersion").asString()).put("provider","fixture");
         send(exchange,200,json.writeValueAsString(response));
     }
-    private static void send(HttpExchange exchange,int status,String body) throws java.io.IOException {
+    static void send(HttpExchange exchange,int status,String body) throws java.io.IOException {
         byte[] raw=body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(status,raw.length);exchange.getResponseBody().write(raw);exchange.close();
     }
-    private static void ready(HttpExchange exchange) throws java.io.IOException { exchange.getRequestBody().readAllBytes();send(exchange,200,readiness(true)); }
-    private static String readiness(boolean link) {
+    static void ready(HttpExchange exchange) throws java.io.IOException { exchange.getRequestBody().readAllBytes();send(exchange,200,readiness(true)); }
+    static String readiness(boolean link) {
         var profiles=new ArrayList<>(List.of("extract-det-3","embeddings-bge-m3-1","merge-det-1","bridges-det-1","edges-det-1","explain-llm-8","explanation-det-3","links-det-1","facts-llm-3","derive-sound-1","explanation-hybrid-3"));
         if(link) profiles.addAll(List.of("link-sentences-student-1","link-screen-llm-1","link-card-llm-1"));
         ObjectNode ready=json.createObjectNode().put("status","ready").put("schemaVersion","1.0");ready.set("profileVersions",json.valueToTree(profiles));
         return ready.toString();
     }
     /** 예시 응답의 문장과 예시 선별 요청의 상대 문장, 다른 사용자의 문장 가운데 본문에 있는 것을 문장으로 낸다. */
-    private static JsonNode sentences(JsonNode request) {
+    static JsonNode sentences(JsonNode request) {
         ObjectNode response=(ObjectNode)example("sentences-response.json").deepCopy();ArrayNode out=response.putArray("sentences");
         var table=new ArrayList<String[]>();
         for(JsonNode s:example("sentences-response.json").path("sentences")) table.add(new String[]{s.path("keyword").asString(),s.path("quote").asString()});
@@ -244,7 +300,7 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         return response;
     }
     /** 예시 선별 요청의 두 글이 같은 쌍에는 예시 응답의 라벨을, 그 밖에는 unrelated를 준다. */
-    private static JsonNode screen(JsonNode request) {
+    static JsonNode screen(JsonNode request) {
         ObjectNode response=(ObjectNode)example("screen-response.json").deepCopy();ArrayNode out=response.putArray("results");
         JsonNode exampleRequest=example("screen-request.json"),exampleResponse=example("screen-response.json");
         for(JsonNode pair:request.path("pairs")) {
@@ -260,14 +316,14 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         return response;
     }
     /** 예시의 ready 카드. 지문은 요청의 문장 id로 다시 계산한다. */
-    private static JsonNode card(JsonNode request) {
+    static JsonNode card(JsonNode request) {
         ObjectNode response=(ObjectNode)example("card-response-ready.json").deepCopy();
         JsonNode a=request.path("a"),b=request.path("b");
         response.put("fingerprint",AiLinkReferences.fingerprint(a.path("sentenceId").asString(),b.path("sentenceId").asString()));
         response.put("basisHash",AiLinkReferences.basisHash(a.path("sentenceId").asString(),a.path("text").asString(),b.path("sentenceId").asString(),b.path("text").asString()));
         return response;
     }
-    private static JsonNode example(String file) {
+    static JsonNode example(String file) {
         try(var in=LinkCardFlowIntegrationTest.class.getResourceAsStream("/ai-contract/link-cards/"+file)) { return json.readTree(in); }
         catch(java.io.IOException e) { throw new IllegalStateException(e); }
     }

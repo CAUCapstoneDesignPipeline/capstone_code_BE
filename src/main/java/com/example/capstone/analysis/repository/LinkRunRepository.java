@@ -107,18 +107,21 @@ public class LinkRunRepository {
           where job_id=:job and user_id=:user and status='running' and lease_token=:token and lease_until>clock_timestamp() for update
           """,Map.of("job",job,"user",user,"token",token))!=null;
     }
-    /** 카드 만들기를 부르기 직전에 호출 수를 하나 올린다(하루 한도가 이 합으로 센다). 표시를 잃었으면 false다. */
+    /** 카드 만들기를 부르기 직전에 호출 수를 하나 올리고 부른 시각을 남긴다(하루 한도가 이 시각으로 센다). 표시를 잃었으면 false다. */
     public boolean countAttempt(UUID job,UUID user,UUID token) {
-        return db.write("""
+        var key=Map.of("job",job,"user",user,"token",token);
+        if(db.write("""
           update analysis_link_run set attempts=attempts+1
           where job_id=:job and user_id=:user and status='running' and lease_token=:token and lease_until>clock_timestamp()
-          """,Map.of("job",job,"user",user,"token",token))==1;
+          """,key)!=1) return false;
+        db.write("insert into analysis_link_call(user_id,job_id) values(:user,:job)",Map.of("job",job,"user",user));
+        return true;
     }
-    /** 이 사용자가 오늘(한국 시간 자정부터) 부른 카드 만들기 수. */
+    /** 이 사용자가 오늘(한국 시간 자정부터) 부른 카드 만들기 수. 실행이 언제 시작했든 부른 시각으로 센다. */
     public int usedToday(UUID user) {
         JsonNode row=db.one("""
-          select to_jsonb(coalesce(sum(attempts),0))::text from analysis_link_run
-          where user_id=:user and started_at>=(date_trunc('day',clock_timestamp() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul')
+          select to_jsonb(count(*))::text from analysis_link_call
+          where user_id=:user and called_at>=(date_trunc('day',clock_timestamp() at time zone 'Asia/Seoul') at time zone 'Asia/Seoul')
           """,Map.of("user",user));
         return row==null?0:row.asInt();
     }
@@ -143,17 +146,13 @@ public class LinkRunRepository {
         return row==null?null:row.asString();
     }
     /**
-     * 이 노트가 근거인 답 대기 연결형 카드 수(노트당 빈자리 계산). 저장 모양은 저장소 쪽(LinkCardPublisher 구현)이 정하므로 여기서는 공통 표만 본다:
-     * kind=link인 지금 결과 가운데 근거 스냅숏의 원래 노트가 이 노트이고 최종 답(이해함·알고 있던 내용)이 없는 것. 저장소가 생기기 전에는 0이다.
+     * 근거가 살아 있는 답 대기 연결형 카드(analysis_link)의 쌍 지문. 답 대기는 저장 쪽 조회(LinkRecommendationRepository)와 같은 규칙(LinkSql.OPEN)이다.
+     * 후보 찾기가 이 쌍을 다시 만들지 않는다(api/rules.md "연결형 카드" 4단계).
      */
-    public int openCards(UUID user,UUID note) {
-        JsonNode row=db.one("""
-          select to_jsonb(count(*))::text from analysis_result r
-          where r.user_id=:user and r.kind='link' and r.freshness='current'
-           and exists(select 1 from analysis_result_evidence e join analysis_snapshot s on s.id=e.snapshot_id and s.user_id=e.user_id
-             where e.result_id=r.id and e.user_id=r.user_id and s.original_note_id=:note)
-           and not exists(select 1 from recommendation_feedback f where f.user_id=r.user_id and f.result_id=r.id and f.action in ('understood','known'))
-          """,Map.of("user",user,"note",note));
-        return row==null?0:row.asInt();
+    public java.util.Set<String> openPairFingerprints(UUID user) {
+        var out=new java.util.HashSet<String>();
+        for(JsonNode row:db.rows("with "+LinkSql.MEMBERS+","+LinkSql.ANSWERED+" select distinct to_jsonb(r.pair_fingerprint)::text from l_members r"
+                +" left join l_answered a on a.claim_id=r.claim_id where "+LinkSql.OPEN,Map.of("user",user))) out.add(row.asString());
+        return out;
     }
 }

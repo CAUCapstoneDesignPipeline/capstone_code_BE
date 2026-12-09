@@ -13,7 +13,7 @@ import org.springframework.stereotype.Repository;
  * 사용자를 가리키는 표(V1~V27, user_id 열 또는 app_user FK)와 지우는 자리:
  * <ul>
  *   <li>분석(reset이 지움): analysis_review_event, recommendation_feedback, recommendation_external_knowledge, analysis_result_evidence,
- *       analysis_dependency, analysis_result(analysis_analogy·analysis_analogy_item 함께), analysis_graph_item, analysis_fact, analogy_memo,
+ *       analysis_dependency, analysis_result(analysis_analogy·analysis_analogy_item·analysis_link 함께), analysis_graph_item, analysis_fact, analogy_memo,
  *       analysis_stage, analysis_snapshot, analysis_job(analysis_analogy_run 함께)</li>
  *   <li>가져오기: conversion_submission, conversion_confirmation, conversion_job, source_file(저장소의 파일은 커밋 뒤 서비스가 지운다),
  *       conversion_page_usage(V27). 서버 전체의 conversion_spend는 사용자와 묶이지 않아 남긴다</li>

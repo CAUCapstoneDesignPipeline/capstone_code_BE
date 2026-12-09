@@ -22,7 +22,7 @@ public class AcceptedKnowledgeRepository {
         return db.rows("""
           with answered as(select distinct on(r.recommendation_id) r.recommendation_id,f.action,f.result_id,f.created_at
             from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id
-           where f.user_id=:user and r.kind<>'analogy' order by r.recommendation_id,f.created_at desc,f.id desc)
+           where f.user_id=:user and r.kind not in ('analogy','link') order by r.recommendation_id,f.created_at desc,f.id desc)
           select jsonb_build_object('id',a.recommendation_id,'conclusion',r.conclusion,
            'labels',coalesce((select jsonb_agg(c.value->>'label' order by c.ordinality) from jsonb_array_elements(
              case when jsonb_typeof(r.detail->'path'->'concepts')='array' then r.detail->'path'->'concepts' else '[]'::jsonb end) with ordinality c),'[]'::jsonb),

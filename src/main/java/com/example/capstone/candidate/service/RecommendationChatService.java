@@ -14,6 +14,7 @@ import com.example.capstone.analysis.client.AiHttpClient;
 import com.example.capstone.analysis.config.AiFeatureGate;
 import com.example.capstone.analysis.config.AiPipelineConfiguration;
 import com.example.capstone.analysis.repository.AnalogyRecommendationRepository;
+import com.example.capstone.analysis.repository.LinkRecommendationRepository;
 import com.example.capstone.analysis.repository.RecommendationRepository;
 import com.example.capstone.candidate.dto.request.RecommendationChatRequest;
 import com.example.capstone.global.exception.ApiException;
@@ -23,7 +24,7 @@ import com.example.capstone.global.feature.service.FeatureFlagService;
 /**
  * 추천 카드를 배경 자료로 AI 챗봇과 여러 턴 대화한다. 대화는 저장하지 않는다(FE가 매번 전체 대화를 보낸다).
  * 첫 글자 전의 오류는 HTTP 오류로, 글이 나온 뒤의 오류는 SSE error 이벤트로 알린다.
- * 비슷한 개념 카드는 같은 경로를 쓰고 BE가 카드로 배경 자료를 채운다. 그 기능이 이 사용자에게 꺼져 있으면 그 카드의 id는 없는 추천과 같게 404다.
+ * 비슷한 개념 카드와 연결형 카드는 같은 경로를 쓰고 BE가 카드로 배경 자료를 채운다. 그 기능이 이 사용자에게 꺼져 있으면 그 카드의 id는 없는 추천과 같게 404다.
  */
 @Service
 public class RecommendationChatService {
@@ -31,18 +32,21 @@ public class RecommendationChatService {
     static final long STREAM_TIMEOUT_MS=180_000;
     private final RecommendationRepository repository;
     private final AnalogyRecommendationRepository analogies;
+    private final LinkRecommendationRepository links;
     private final FeatureFlagService features;
     private final AiHttpClient client;
     private final ObjectMapper mapper;
     private final ChatRelay relay;
     private final AiFeatureGate gate;
     private final AiPipelineConfiguration configuration;
-    public RecommendationChatService(RecommendationRepository repository,AnalogyRecommendationRepository analogies,FeatureFlagService features,AiHttpClient client,ObjectMapper mapper,AiFeatureGate gate,AiPipelineConfiguration configuration) {
-        this.repository=repository;this.analogies=analogies;this.features=features;this.client=client;this.mapper=mapper;this.relay=new ChatRelay(mapper);this.gate=gate;this.configuration=configuration;
+    public RecommendationChatService(RecommendationRepository repository,AnalogyRecommendationRepository analogies,FeatureFlagService features,AiHttpClient client,ObjectMapper mapper,AiFeatureGate gate,AiPipelineConfiguration configuration,
+            LinkRecommendationRepository links) {
+        this.repository=repository;this.analogies=analogies;this.links=links;this.features=features;this.client=client;this.mapper=mapper;this.relay=new ChatRelay(mapper);this.gate=gate;this.configuration=configuration;
     }
     public SseEmitter chat(UUID user,UUID recommendation,RecommendationChatRequest request) {
         JsonNode card=repository.chatCard(user,recommendation);
         if(card==null && features.analogyEnabled(user)) card=analogies.chatCard(user,recommendation);
+        if(card==null && features.linkCardsEnabled(user)) card=links.chatCard(user,recommendation);
         if(card==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천을 찾을 수 없습니다.");
         if(!client.configured()) throw unavailable("NOT_DEPLOYED");
         // 분석과 같은 끄기 수단(release 승인·suspension 파일·응답 불일치 격리)을 따른다.
@@ -69,6 +73,7 @@ public class RecommendationChatService {
         ObjectNode body=mapper.createObjectNode();body.put("conversationId",request.conversationId().toString());body.put("stream",true);
         ObjectNode knowledge=body.putObject("knowledge");
         if(card.path("analogy").asBoolean()) analogyKnowledge(knowledge,card);
+        else if(card.path("link").asBoolean()) linkKnowledge(knowledge,card);
         else conclusionKnowledge(knowledge,card);
         var messages=body.putArray("messages");
         for(var message:request.messages()) messages.addObject().put("role",message.role()).put("content",message.content());
@@ -101,6 +106,21 @@ public class RecommendationChatService {
             evidence.addObject().put("label","B").put("keyword",cut(item.path("itemB").asString(),200)).put("note",cut(card.path("noteTitleB").asString(),200)).put("text",cut(item.path("quoteB").asString(),2000));
         }
         knowledge.putArray("external");
+    }
+    /**
+     * 연결형 카드의 배경 자료. 결론 자리에 결론을, 근거 자리에 두 문장을, 외부 자리에 첫 웹 출처를 넣는다.
+     * 저장한 카드에 키워드가 없어 newKeyword에는 두 노트 제목을 " ↔ "로 이어 넣고 근거의 keyword는 비운다. 내부 /chat 계약은 바꾸지 않는다.
+     */
+    private void linkKnowledge(ObjectNode knowledge,JsonNode card) {
+        String titleA=card.path("noteTitleA").asString(),titleB=card.path("noteTitleB").asString();
+        knowledge.put("newKeyword",cut(titleA+" ↔ "+titleB,200));
+        knowledge.put("conclusion",cut(card.path("conclusion").asString(),2000));
+        var evidence=knowledge.putArray("evidence");
+        evidence.addObject().put("label","A").put("keyword","").put("note",cut(titleA,200)).put("text",cut(card.path("quoteA").asString(),2000));
+        evidence.addObject().put("label","B").put("keyword","").put("note",cut(titleB,200)).put("text",cut(card.path("quoteB").asString(),2000));
+        var external=knowledge.putArray("external");
+        JsonNode source=card.path("externalKnowledge");
+        if(source.isObject()) external.addObject().put("url",source.path("sourceUrl").asString()).put("quote",cut(source.path("summary").asString(),600));
     }
     private static String heading(JsonNode path,String noteTitle) { return path.isArray() && !path.isEmpty()?path.get(path.size()-1).asString():noteTitle; }
     private static String cut(String value,int max) { return value.codePointCount(0,value.length())<=max?value:value.substring(0,value.offsetByCodePoints(0,max)); }

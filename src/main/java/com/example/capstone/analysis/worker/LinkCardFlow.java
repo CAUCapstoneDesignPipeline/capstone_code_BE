@@ -103,7 +103,7 @@ public class LinkCardFlow {
             List<LinkCandidates.Sentence> query=all.stream().filter(s->s.noteId().equals(run.noteId())).toList();
             state.sentences=query.size();
             var limits=new LinkCandidates.Limits(properties.queries(),properties.perSentence(),properties.pairs(),properties.neighborLimit(),properties.minCosine());
-            List<LinkCandidates.Pair> pairs=LinkCandidates.find(run.noteId(),query,all,runs.answered(run.userId()),limits);
+            List<LinkCandidates.Pair> pairs=LinkCandidates.find(run.noteId(),query,all,runs.excludedPairs(run.userId()),limits);
             state.candidates=pairs.size();
             if(pairs.isEmpty()) return state.finish("completed",null);
             List<LinkCandidates.Pair> useful=screen(state,doc,pairs);
@@ -144,6 +144,10 @@ public class LinkCardFlow {
         JsonNode current=read(()->sentences.index(run.userId(),run.noteId()));
         boolean extracted=current!=null && hash.equals(current.path("body_sha256").asString()) && properties.sentencesProfile().equals(current.path("sentence_profile").asString())
                 && index.embeddingProfile().equals(current.path("embedding_profile").asString()) && !"failed".equals(current.path("status").asString());
+        // 같은 본문·profile로 indexAttempts번 연속 실패한 노트는 본문이 바뀔 때까지 다시 부르지 않는다(실행은 INDEX_FAILED로 끝난다).
+        if(current!=null && "failed".equals(current.path("status").asString()) && hash.equals(current.path("body_sha256").asString())
+                && properties.sentencesProfile().equals(current.path("sentence_profile").asString()) && current.path("attempts").asInt()>=properties.indexRetries())
+            throw new Stop("INDEX_FAILED");
         try {
             if(!extracted) {
                 ObjectNode request=request(state,doc,properties.sentencesProfile());request.set("note",snapshot(doc));

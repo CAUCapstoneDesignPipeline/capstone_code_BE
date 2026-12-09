@@ -32,10 +32,9 @@ public class AnalysisWorkService {
     private final com.example.capstone.analysis.config.AnalysisBatchProperties batch;
     private final com.example.capstone.reminder.service.ReminderSenseQueue reminderSense;
     private final com.example.capstone.analysis.repository.LinkRunRepository linkRuns;
-    private final LinkCardFlag linkCards;
     private final org.springframework.beans.factory.ObjectProvider<LinkCardPublisher> linkPublishers;
     public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyRunRepository analogyRuns,com.example.capstone.global.feature.service.FeatureFlagService features,com.example.capstone.analysis.config.AnalysisBatchProperties batch,com.example.capstone.reminder.service.ReminderSenseQueue reminderSense,
-            com.example.capstone.analysis.repository.LinkRunRepository linkRuns,LinkCardFlag linkCards,org.springframework.beans.factory.ObjectProvider<LinkCardPublisher> linkPublishers) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogyRuns=analogyRuns;this.features=features;this.batch=batch;this.reminderSense=reminderSense;this.linkRuns=linkRuns;this.linkCards=linkCards;this.linkPublishers=linkPublishers; }
+            com.example.capstone.analysis.repository.LinkRunRepository linkRuns,org.springframework.beans.factory.ObjectProvider<LinkCardPublisher> linkPublishers) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogyRuns=analogyRuns;this.features=features;this.batch=batch;this.reminderSense=reminderSense;this.linkRuns=linkRuns;this.linkPublishers=linkPublishers; }
     @Transactional
     public JsonNode submit(UUID user,UUID note) { return submit(user,note,null); }
     @Transactional
@@ -188,7 +187,7 @@ public class AnalysisWorkService {
         analogyRuns.supersedeQueued(work.userId(),work.noteId(),work.id());
         if(features.analogyEnabled(work.userId())) analogyRuns.enqueue(work.id(),work.userId());
         linkRuns.supersedeQueued(work.userId(),work.noteId(),work.id());
-        if(linkPublishers.getIfAvailable()!=null && linkCards.enabled(work.userId())) linkRuns.enqueue(work.id(),work.userId());
+        if(linkPublishers.getIfAvailable()!=null && features.linkCardsEnabled(work.userId())) linkRuns.enqueue(work.id(),work.userId());
         reminderSense.enqueue(work.userId(),work.noteId(),work.id());
         return true;
     }

@@ -45,9 +45,9 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
         UUID old = job(user, note, "2026-12-07T01:00:00Z");
         execute("insert into analysis_analogy_run(job_id,user_id,status,reason,started_at,finished_at) values (?,?,'partial','TIMEOUT','2026-12-07T01:00:00Z','2026-12-07T01:05:00Z')", old, user);
 
-        migrate(null);
+        migrate("32");
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("36");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("32");
         assertThat(query("select data_type||':'||is_nullable||':'||column_default from information_schema.columns where table_name='analysis_analogy_run' and column_name='timeout_retries'"))
                 .containsExactly("integer:NO:0");
         assertThat(query("select pg_get_constraintdef(oid) from pg_constraint where conrelid='analysis_analogy_run'::regclass and conname='analysis_analogy_run_timeout_retries'"))
@@ -81,9 +81,9 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
         execute(none, user, note, null, "ranking", "a".repeat(64));
         rejects("23514", none, user, note, null, "summary", "b".repeat(64));
 
-        migrate(null);
+        migrate("32");
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("36");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("32");
         assertThat(query("select pg_get_constraintdef(oid) from pg_constraint where conrelid='analogy_memo'::regclass and conname='analogy_memo_stage'"))
                 .singleElement().asString().contains("'hypothesis'", "'ranking'", "'mapping'", "'summary'");
         assertThat(query("select count(*) from pg_constraint where conrelid='analogy_memo'::regclass and contype='c' and not convalidated")).containsExactly("0");

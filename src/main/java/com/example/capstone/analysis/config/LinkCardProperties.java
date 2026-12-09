@@ -11,7 +11,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * 응답 meta는 AiPipelineConfiguration.accepts로만 확인한다(비슷한 개념과 같다).
  * cardsPerNote는 노트당 답 대기 카드 수, pairLimit·pairsPerSentence·querySentences는 후보 찾기의 상한, neighbors·minCosine은 임베딩 근접 신호,
  * attemptLimit은 한 실행의 카드 만들기 호출 상한, dailyLimit은 사용자당 하루(한국 시간) 카드 만들기 호출 상한이다.
- * runLimit은 실행 하나가 돌 수 있는 시간, indexAttempts는 문장 색인이 연속으로 실패해도 다시 해 보는 횟수, requeueLimit은 표시가 끊긴 실행을 대기로 되돌리는 횟수다.
+ * runLimit은 실행 하나가 돌 수 있는 시간, indexAttempts는 같은 본문의 문장 색인이 연속으로 실패하면 더 부르지 않는 횟수, requeueLimit은 표시가 끊긴 실행을 대기로 되돌리는 횟수다.
  */
 @ConfigurationProperties("capstone.ai.link-cards")
 public record LinkCardProperties(

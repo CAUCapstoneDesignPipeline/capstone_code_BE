@@ -44,5 +44,9 @@ public record FeaturesResponse(
         @Schema(description = "이 서버에서 파일 변환을 시작할 수 있다. 서버 설정이 켜져 있고 저장소·한도·변환 엔진이 갖춰졌을 때만 true로 오고 "
                 + "아니면 필드가 없다. 기능 플래그가 아니라 서버 설정이며 모든 계정에 같다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        Boolean conversionEnabled) {
+        Boolean conversionEnabled,
+        @Schema(description = "연결형 카드(기능 플래그 link_cards)가 이 계정에 켜져 있다. 켜져 있을 때만 true로 오고 꺼져 있으면 필드가 없다. "
+                + "analogyEnabled처럼 계정에 따라 다르다. 추천·그래프 응답의 kind=link 카드와 link 필드는 이 값이 true인 계정에만 온다")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean linkCardsEnabled) {
 }

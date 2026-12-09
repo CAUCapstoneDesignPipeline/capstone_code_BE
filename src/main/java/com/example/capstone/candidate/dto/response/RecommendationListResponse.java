@@ -30,24 +30,26 @@ public record RecommendationListResponse(@Schema(requiredMode=Schema.RequiredMod
             @Schema(description="가장 새 결과가 나온 시각") Instant createdAt,
             @Schema(minimum="0",description="같은 두 근거 노트에서 이미 최종 답(이해함·알고 있던 내용)을 받은 같은 종류의 다른 주장 수") int answeredSameNotes,
             @JsonInclude(JsonInclude.Include.NON_NULL)
-            @Schema(allowableValues={"conclusion","analogy"},description="비슷한 개념 추천이 이 사용자에게 켜져 있을 때만 모든 카드에 온다") String kind,
+            @Schema(allowableValues={"conclusion","analogy","link"},description="비슷한 개념 추천이나 연결형 카드가 이 사용자에게 켜져 있을 때만 모든 카드에 온다") String kind,
             @JsonInclude(JsonInclude.Include.NON_NULL)
             @Schema(description="kind=analogy인 카드에만 온다") RecommendationResponse.Analogy analogy,
             @JsonInclude(JsonInclude.Include.NON_NULL)
-            @Schema(minimum="0",description="\"찾은 연결\"이 켜진 계정의 새 결론 추천에만 온다. 목록의 새 결론 추천을 검사 결과 순으로 줄 세운 자리(0부터, 겹치지 않음)이며 작을수록 앞이다. 목록 자체의 순서는 그대로다") Integer checkRank) {
+            @Schema(description="kind=link인 카드에만 온다") RecommendationResponse.Link link,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(minimum="0",description="\"찾은 연결\"이 켜진 계정의 새 결론 추천에만 온다(비슷한 개념 추천과 연결형 카드에는 없다). 목록의 새 결론 추천을 검사 결과 순으로 줄 세운 자리(0부터, 겹치지 않음)이며 작을수록 앞이다. 목록 자체의 순서는 그대로다") Integer checkRank) {
         public Item withAnsweredSameNotes(int count) {
-            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,count,kind,analogy,checkRank);
+            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,count,kind,analogy,link,checkRank);
         }
         public Item withCheckRank(int rank) {
-            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,answeredSameNotes,kind,analogy,rank);
+            return new Item(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,status,topicA,topicB,createdAt,answeredSameNotes,kind,analogy,link,rank);
         }
         /** evidenceA가 이 노트가 되게 A·B를 돌린다(비슷한 개념 카드면 analogy 안의 A·B도 함께). 이미 이 노트가 A면 그대로다. */
         public Item anchoredTo(UUID note) {
             if(note.equals(evidenceA.noteId())) return this;
-            return new Item(id,revision,freshness,evidenceB,evidenceA,externalKnowledge,conclusion,relatedKeywords,status,topicB,topicA,createdAt,answeredSameNotes,kind,analogy==null?null:analogy.flipped(),checkRank);
+            return new Item(id,revision,freshness,evidenceB,evidenceA,externalKnowledge,conclusion,relatedKeywords,status,topicB,topicA,createdAt,answeredSameNotes,kind,analogy==null?null:analogy.flipped(),link,checkRank);
         }
         public RecommendationResponse card() {
-            return new RecommendationResponse(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,kind,analogy);
+            return new RecommendationResponse(id,revision,freshness,evidenceA,evidenceB,externalKnowledge,conclusion,relatedKeywords,kind,analogy,link);
         }
     }
 }

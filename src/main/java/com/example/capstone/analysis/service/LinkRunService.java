@@ -18,7 +18,9 @@ import com.example.capstone.analysis.config.LinkCardProperties;
 import com.example.capstone.analysis.domain.LinkCard;
 import com.example.capstone.analysis.repository.AnalogyRunRepository;
 import com.example.capstone.analysis.repository.AnalysisWorkRepository;
+import com.example.capstone.analysis.repository.LinkRecommendationRepository;
 import com.example.capstone.analysis.repository.LinkRunRepository;
+import com.example.capstone.global.feature.service.FeatureFlagService;
 import com.example.capstone.user.repository.AppUserRepository;
 
 /**
@@ -34,16 +36,17 @@ public class LinkRunService {
     private final AnalogyRunRepository analogyRuns;
     private final AnalysisWorkRepository work;
     private final AppUserRepository users;
-    private final LinkCardFlag flag;
+    private final FeatureFlagService features;
+    private final LinkRecommendationRepository links;
     private final AiFeatureGate gate;
     private final LinkCardProperties properties;
     private final ObjectProvider<LinkCardPublisher> publishers;
     private final ObjectMapper mapper;
     private final TransactionTemplate transaction;
 
-    public LinkRunService(LinkRunRepository runs,AnalogyRunRepository analogyRuns,AnalysisWorkRepository work,AppUserRepository users,LinkCardFlag flag,AiFeatureGate gate,
+    public LinkRunService(LinkRunRepository runs,AnalogyRunRepository analogyRuns,AnalysisWorkRepository work,AppUserRepository users,FeatureFlagService features,LinkRecommendationRepository links,AiFeatureGate gate,
             LinkCardProperties properties,ObjectProvider<LinkCardPublisher> publishers,ObjectMapper mapper,TransactionTemplate transaction) {
-        this.runs=runs;this.analogyRuns=analogyRuns;this.work=work;this.users=users;this.flag=flag;this.gate=gate;this.properties=properties;this.publishers=publishers;
+        this.runs=runs;this.analogyRuns=analogyRuns;this.work=work;this.users=users;this.features=features;this.links=links;this.gate=gate;this.properties=properties;this.publishers=publishers;
         this.mapper=mapper;this.transaction=transaction;
     }
 
@@ -76,10 +79,10 @@ public class LinkRunService {
         JsonNode row=runs.claim(token,properties.requeues());
         if(row==null) return null;
         UUID job=UUID.fromString(row.path("jobId").asString()),user=UUID.fromString(row.path("userId").asString()),note=UUID.fromString(row.path("noteId").asString());
-        int used=runs.usedToday(user),slots=properties.cards()-runs.openCards(user,note);
+        int used=runs.usedToday(user),slots=properties.cards()-links.openCount(user,note);
         String skipped=null;
         if(analogyRuns.stale(job,user)) skipped=AnalogyStop.SUPERSEDED;
-        else if(!flag.enabled(user)) skipped="DISABLED";
+        else if(!features.linkCardsEnabled(user)) skipped="DISABLED";
         else if(used>=properties.daily()) skipped="DAILY_LIMIT";
         else if(slots<=0) skipped="CARD_LIMIT";
         if(skipped!=null) runs.skip(job,user,token,skipped);
@@ -96,8 +99,16 @@ public class LinkRunService {
     @Transactional(readOnly=true) public boolean analysisRunning() { return analogyRuns.analysisRunning(); }
     /** 카드 만들기를 부르기 직전에 호출 수를 센다. 표시를 잃었으면 LeaseLostException이다. */
     @Transactional public void countAttempt(Claimed run) { if(!runs.countAttempt(run.jobId(),run.userId(),run.token())) throw new LeaseLostException(); }
-    /** 이미 답한 쌍의 지문. 저장할 쪽이 없으면 빈 집합이다. */
-    public java.util.Set<String> answered(UUID user) { var publisher=publisher();return publisher==null?java.util.Set.of():publisher.answeredPairFingerprints(user); }
+    /**
+     * 후보에서 뺄 쌍 지문: 이해함·알고 있던 내용으로 답한 쌍(저장할 쪽의 answeredPairFingerprints)과, 근거가 살아 있는 답 대기 카드의 쌍(rules.md 4단계).
+     * 문장 id는 노트·키워드·text로 정해지므로 근거가 살아 있는 답 대기 카드와 지문이 같으면 basisHash도 같다.
+     */
+    public java.util.Set<String> excludedPairs(UUID user) {
+        var publisher=publisher();var out=new java.util.HashSet<String>();
+        if(publisher!=null) out.addAll(publisher.answeredPairFingerprints(user));
+        out.addAll(transaction.execute(status->runs.openPairFingerprints(user)));
+        return out;
+    }
 
     /**
      * 끝난 흐름의 모양. cards는 확인을 통과한 카드, heldReasons는 보류 이유 코드별 수, read는 흐름이 읽은 노트 본문의 SHA-256(노트 id마다)이다.
