@@ -13,17 +13,20 @@ import tools.jackson.databind.ObjectMapper;
  * /ai/analogy-schemas.json에 둔다. AI 자동 배포는 schemas.json의 이름만 대조하므로 그 파일은 배포 검사에 들어가지 않는다.
  * 필기 변환(docs #73)의 쪽 변환 요청·응답도 같은 방식으로 AiConversion*에서 Ai를 뺀 이름으로 /ai/conversion-schemas.json에 둔다(AI 573bf64의 app/schemas/conversion.py).
  * 알림의 다른 뜻 판정(docs #77)의 요청·응답도 같은 방식으로 AiReminderSense*에서 Ai를 뺀 이름으로 /ai/reminder-schemas.json에 둔다(AI 5f46833의 app/schemas/reminder.py).
+ * 연결형 카드(docs #92)의 세 operation도 같은 방식으로 계약의 AiLink*에서 Ai를 뺀 이름으로 /ai/link-schemas.json에 둔다(docs 00964fc의 ai-openapi.yaml).
  * Implements only the keywords in that pinned schema set; no remote reference resolution. */
 @Component
 public final class AiSchemaValidator {
     private final JsonNode schemas;
     public AiSchemaValidator(ObjectMapper mapper) {
         try (var in = getClass().getResourceAsStream("/ai/schemas.json");var extra = getClass().getResourceAsStream("/ai/analogy-schemas.json");
-             var conversion = getClass().getResourceAsStream("/ai/conversion-schemas.json");var reminder = getClass().getResourceAsStream("/ai/reminder-schemas.json")) {
+             var conversion = getClass().getResourceAsStream("/ai/conversion-schemas.json");var reminder = getClass().getResourceAsStream("/ai/reminder-schemas.json");
+             var link = getClass().getResourceAsStream("/ai/link-schemas.json")) {
             var merged = (tools.jackson.databind.node.ObjectNode) mapper.readTree(in);
             for (var entry : mapper.readTree(extra).properties()) if (merged.putIfAbsent(entry.getKey(), entry.getValue()) != null) throw new IllegalStateException();
             for (var entry : mapper.readTree(conversion).properties()) if (merged.putIfAbsent(entry.getKey(), entry.getValue()) != null) throw new IllegalStateException();
             for (var entry : mapper.readTree(reminder).properties()) if (merged.putIfAbsent(entry.getKey(), entry.getValue()) != null) throw new IllegalStateException();
+            for (var entry : mapper.readTree(link).properties()) if (merged.putIfAbsent(entry.getKey(), entry.getValue()) != null) throw new IllegalStateException();
             schemas = merged;
         } catch (Exception exception) { throw new IllegalStateException("Pinned AI schemas unavailable"); }
     }

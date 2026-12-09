@@ -17,7 +17,11 @@ public enum AiOperation {
     ANALOGY_HYPOTHESES("analogy/hypotheses", "AnalogyHypothesesRequest", "AnalogyHypothesesResponse"),
     ANALOGY_RANKINGS("analogy/rankings", "AnalogyRankingsRequest", "AnalogyRankingsResponse"),
     ANALOGY_MAPPINGS("analogy/mappings", "AnalogyMappingRequest", "AnalogyMappingResponse"),
-    ANALOGY_VERIFICATIONS("verifications/analogies", "AnalogyVerifyRequest", "AnalogyVerifyResponse");
+    ANALOGY_VERIFICATIONS("verifications/analogies", "AnalogyVerifyRequest", "AnalogyVerifyResponse"),
+    // 연결형 카드(docs #92). 스키마 사본은 ai/link-schemas.json이고 분석에 필요한 profile 목록에는 넣지 않는다.
+    LINK_SENTENCES("link-cards/sentences", "LinkSentencesRequest", "LinkSentencesResponse"),
+    LINK_SCREENINGS("link-cards/pair-screenings", "LinkScreenRequest", "LinkScreenResponse"),
+    LINK_CARDS("link-cards/cards", "LinkCardRequest", "LinkCardResponse");
 
     private final String path;
     private final String requestSchema;

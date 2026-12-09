@@ -55,7 +55,8 @@ public final class AiResponseValidator {
         require(depth < 80);
         if (node.isObject()) {
             JsonNode doc = fallback;
-            if (node.has("noteId") && !node.has("analysisJobId")) {
+            // 연결형 카드 요청의 문장(a·b)은 노트 스냅숏 없이 noteId만 싣는다(sentenceId가 있다). 문서 대조는 그 문장을 만든 색인이 이미 했다.
+            if (node.has("noteId") && !node.has("analysisJobId") && !node.has("sentenceId")) {
                 doc = documents.get(node.path("noteId").asString());
                 require(doc != null);
                 for (String key : new String[]{"noteVersion", "inputRevision", "bodySha256"}) {

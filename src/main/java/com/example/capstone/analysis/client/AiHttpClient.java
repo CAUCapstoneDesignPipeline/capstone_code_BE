@@ -90,7 +90,7 @@ public final class AiHttpClient {
     /** readiness는 분석 호출의 동시 실행 자리를 쓰지 않는다. 호출 빈도는 AiActivationService의 짧은 캐시가 줄인다. */
     public void ready(Set<String> requiredProfiles) {
         Instant until = Instant.now().plusSeconds(3);
-        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), () -> until, () -> { }, null, false, false);
+        var response = exchange("health/ready", null, UUID.randomUUID().toString(), Duration.ofSeconds(3), () -> until, () -> { }, null, false, false, config.maxAttempts());
         schemas.validate("Readiness", response.body());
         Set<String> actual = new HashSet<>(); response.body().path("profileVersions").forEach(n -> actual.add(n.asString()));
         if (!actual.containsAll(requiredProfiles)) throw new AiCallException(AiCallException.Reason.PROFILE);
@@ -124,12 +124,14 @@ public final class AiHttpClient {
         // from dispatch, so connect/header/body together cannot exceed 125s (embedding 35s).
         Duration callLimit=operation == AiOperation.EMBEDDINGS ? config.embeddingTimeout() : config.callTimeout();
         Duration readCeiling=Duration.ofSeconds(operation == AiOperation.EMBEDDINGS ? 35 : 125);
+        // 연결형 카드 만들기는 호출마다 사용자의 하루 한도를 쓰므로 HTTP 재전송을 하지 않는다(실패하면 흐름이 다음 쌍으로 넘어가거나 멈춘다).
+        int attempts = operation == AiOperation.LINK_CARDS ? 1 : config.maxAttempts();
         var result = exchange(operation.path(), body, requestId,
-                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,beforeWait,true,background);
+                callLimit.compareTo(readCeiling)<0?callLimit:readCeiling, deadline,reserveAttempt,beforeWait,true,background,attempts);
         validator.validate(operation, payload, result.body());
         return result;
     }
-    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, java.util.function.Supplier<Instant> deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited,boolean behind) {
+    private CallResult exchange(String path, byte[] body, String requestId, Duration timeout, java.util.function.Supplier<Instant> deadline,Runnable reserveAttempt,Runnable beforeWait,boolean limited,boolean behind,int maxAttempts) {
         if (!configured()) throw configuration();
         // 한 작업이 여러 호출을 동시에 보내므로 자리가 빌 때까지 마감 안에서 기다린다. 마감까지 자리가 없으면 UNAVAILABLE이다.
         // 뒤에서 도는 추천은 자기 몫의 자리를 먼저 얻고 전체 자리를 얻는다(얻는 순서가 늘 같아 서로 막히지 않는다).
@@ -140,7 +142,7 @@ public final class AiHttpClient {
         long started = System.nanoTime();
         try {
             AiCallException last = new AiCallException(AiCallException.Reason.UNAVAILABLE);
-            for (int attempt = 1; attempt <= config.maxAttempts(); attempt++) {
+            for (int attempt = 1; attempt <= maxAttempts; attempt++) {
                 Duration remaining = Duration.between(Instant.now(), deadline.get());
                 if (remaining.isNegative() || remaining.isZero()) throw new AiCallException(AiCallException.Reason.TIMEOUT);
                 Duration limit = remaining.compareTo(timeout) < 0 ? remaining : timeout;
@@ -169,6 +171,11 @@ public final class AiHttpClient {
                         try { if("UNSUPPORTED_PROFILE".equals(mapper.readTree(response.body()).path("error").path("code").asString())) throw new AiCallException(AiCallException.Reason.PROFILE); }
                         catch(AiCallException profile) { throw profile; }catch(RuntimeException invalid) { throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE); }
                     }
+                    // 503 WEB_SEARCH_UNAVAILABLE(연결형 카드 만들기의 웹 검색이 꺼짐)은 재시도해도 같으므로 다시 보내지 않고 설정 문제로 끝낸다.
+                    if(status==503) {
+                        try { if("WEB_SEARCH_UNAVAILABLE".equals(mapper.readTree(response.body()).path("error").path("code").asString())) throw new AiCallException(AiCallException.Reason.CONFIGURATION); }
+                        catch(AiCallException configuration) { throw configuration; } catch(RuntimeException unreadable) { /* 본문을 읽지 못한 503은 지금처럼 다시 보낸다. */ }
+                    }
                     // 504는 AI의 MODEL_TIMEOUT(재시도 가능)이다. 응답이 틀린 것이 아니라 시간이 모자란 것이라 503처럼 다시 보낸다.
                     if (status != 429 && status != 503 && status != 504) throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
                     last = new AiCallException(status == 504 ? AiCallException.Reason.TIMEOUT : AiCallException.Reason.UNAVAILABLE);
@@ -189,7 +196,7 @@ public final class AiHttpClient {
                 } catch (InterruptedException interrupted) {
                     future.cancel(true); Thread.currentThread().interrupt(); throw new AiCallException(AiCallException.Reason.UNAVAILABLE);
                 }
-                if (attempt == config.maxAttempts()) throw last;
+                if (attempt == maxAttempts) throw last;
                 delay += delay == 0 ? 0 : ThreadLocalRandom.current().nextLong(Math.min(250, delay) + 1);
                 if (beforeWait != null) beforeWait.run();
                 if (!Instant.now().plusMillis(delay).isBefore(deadline.get())) throw new AiCallException(AiCallException.Reason.TIMEOUT);

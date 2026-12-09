@@ -64,6 +64,7 @@ public class RecommendationService {
     private final RecommendationProperties properties;
     private final AnalogyRunRepository runs;
     private final LinkRecommendationRepository links;
+    private final com.example.capstone.analysis.repository.LinkRunRepository linkRuns;
     /**
      * 검사 결과 순(rules.md "노트별 카드 장수와 순서"): ① 조건 목록이 빈 결과 먼저 ② 검사 확신도가 높은 것 먼저 ③ 지금 순서.
      * 정렬이 안정적이라 같은 값은 목록의 원래 순서(가장 새 결과, id)를 지킨다.
@@ -72,7 +73,8 @@ public class RecommendationService {
             .thenComparing(java.util.Comparator.comparingDouble((JsonNode row)->row.path("checkConfidence").asDouble(1.0)).reversed());
     public RecommendationService(AnalysisService analysis,RecommendationRepository repository,AnalysisWorkRepository work,AnalysisReviewRepository reviews,AppUserRepository users,TopicService topics,ObjectMapper mapper,
             AnalogyRecommendationRepository analogies,FeatureFlagService features,RecommendationProperties properties,AnalogyRunRepository runs,
-            LinkRecommendationRepository links) {
+            LinkRecommendationRepository links,com.example.capstone.analysis.repository.LinkRunRepository linkRuns) {
+        this.linkRuns=linkRuns;
         this.analysis=analysis;this.repository=repository;this.work=work;this.reviews=reviews;this.users=users;this.topics=topics;this.mapper=mapper;this.analogies=analogies;this.features=features;this.properties=properties;this.runs=runs;
         this.links=links;
     }
@@ -89,6 +91,7 @@ public class RecommendationService {
     /** 켜져 있어도 새 결론 추천만 주고 outcome도 그 카드만으로 정한다. 비슷한 개념 카드만 있는 작업이 카드 0개에 RECOMMENDED가 되지 않게 한다. */
     @Transactional(readOnly=true)
     public RecommendationJobResponse getConclusions(UUID user,UUID id) { return get(user,id,false,false,false); }
+    /** link가 켜져 있으면 연결형 카드와 실행의 진행 상태(linkStatus, analogyStatus와 같은 규칙)를 준다(docs #92). */
     private RecommendationJobResponse get(UUID user,UUID id,boolean analogy,boolean link,boolean byCheckResult) {
         JsonNode job=repository.job(user,id);if(job==null) throw new ApiException(ErrorCode.NOT_FOUND,"추천 작업을 찾을 수 없습니다.");
         UUID note=UUID.fromString(job.path("noteId").asString());JsonNode effective=job;
@@ -104,12 +107,13 @@ public class RecommendationService {
                 // 진행 상태는 카드보다 먼저 읽는다. completed로 읽었다면 그 실행의 카드는 이미 게시돼 있어 아래에서 읽힌다(카드 게시와 실행 종료는 한 트랜잭션이다).
                 // 이어 실행 작업의 값을 따를 때는 그 작업(effective)의 실행을 본다. 예전 작업을 조회하면 그 작업 자신의 실행이다.
                 String analogyStatus=analogy?analogyStatus(runs.status(user,UUID.fromString(effective.path("id").asString()))):null;
+                String linkStatus=link?analogyStatus(linkRuns.status(user,UUID.fromString(effective.path("id").asString()))):null;
                 // 이 작업이 낸 결과가 아니라, 끝난 시점에 이 노트가 근거인 답할 수 있는 추천을 준다(재분석에서 다시 나오지 않아도 근거가 남아 있으면 남는다).
                 int limit=byCheckResult?properties.cardLimit():LIMIT;
                 List<RecommendationResponse> cards=new java.util.ArrayList<>(forNote(user,note,analogy || link,byCheckResult).stream().limit(limit).map(RecommendationListResponse.Item::card).toList());
                 if(analogy) analogies.openFor(user,note,ANALOGY_LIMIT).stream().map(row->item(row,null,ANALOGY).anchoredTo(note).card()).forEach(cards::add);
                 if(link) links.openFor(user,note,LINK_LIMIT).stream().map(row->item(row,null,LINK).anchoredTo(note).card()).forEach(cards::add);
-                yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt")).withAnalogyStatus(analogyStatus);
+                yield response(job,"completed",cards.isEmpty()?NONE:RECOMMENDED,cards,instant(effective,"finishedAt")).withAnalogyStatus(analogyStatus).withLinkStatus(linkStatus);
             }
             // 연속 대체 상한에 걸려 이어 실행하지 않은 작업은 결과 없이 끝난 것으로 본다.
             case "superseded" -> response(job,"completed",NONE,List.of(),instant(effective,"finishedAt"));

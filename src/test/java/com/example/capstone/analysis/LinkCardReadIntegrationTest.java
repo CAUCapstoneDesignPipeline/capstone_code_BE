@@ -91,8 +91,9 @@ class LinkCardReadIntegrationTest extends McpIntegrationSupport {
         String jobId=analyze(a.id(),w->List.of(result(w,List.of(a.id(),b.id()),"결론1")),List.of(card(a,A_QUOTE,b,B_QUOTE,CONCLUSION,SOURCE,"derived",List.of(),pair("p1"))));
 
         JsonNode job=job(jobId);
-        // linkStatus는 실행 표를 가진 쪽이 더한다. 이 저장소만으로는 기존 필드 그대로다.
-        assertEquals(List.of("id","noteId","status","outcome","recommendations","createdAt","completedAt"),fields(job));
+        // 켜진 계정의 완료한 작업에는 연결형 카드 실행이 줄에 들어가 linkStatus가 온다(이 시험은 worker를 돌리지 않아 대기 중이다).
+        assertEquals(List.of("id","noteId","status","outcome","recommendations","linkStatus","createdAt","completedAt"),fields(job));
+        assertEquals("pending",job.path("linkStatus").asString());
         assertEquals("RECOMMENDED",job.path("outcome").asString());
         JsonNode cards=job.path("recommendations");
         assertEquals(List.of("conclusion","link"),cards.valueStream().map(c->c.path("kind").asString()).toList());

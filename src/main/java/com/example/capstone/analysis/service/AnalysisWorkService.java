@@ -31,7 +31,10 @@ public class AnalysisWorkService {
     private final com.example.capstone.global.feature.service.FeatureFlagService features;
     private final com.example.capstone.analysis.config.AnalysisBatchProperties batch;
     private final com.example.capstone.reminder.service.ReminderSenseQueue reminderSense;
-    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyRunRepository analogyRuns,com.example.capstone.global.feature.service.FeatureFlagService features,com.example.capstone.analysis.config.AnalysisBatchProperties batch,com.example.capstone.reminder.service.ReminderSenseQueue reminderSense) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogyRuns=analogyRuns;this.features=features;this.batch=batch;this.reminderSense=reminderSense; }
+    private final com.example.capstone.analysis.repository.LinkRunRepository linkRuns;
+    private final org.springframework.beans.factory.ObjectProvider<LinkCardPublisher> linkPublishers;
+    public AnalysisWorkService(AnalysisWorkRepository repository,AppUserRepository users,com.example.capstone.analysis.repository.AnalysisResultRepository results,AnalysisInvalidationService invalidation,com.example.capstone.analysis.config.AiFeatureGate gate,com.example.capstone.analysis.config.AiPipelineConfiguration configuration,ExternalKnowledgeService externalKnowledge,com.example.capstone.analysis.repository.AnalogyRunRepository analogyRuns,com.example.capstone.global.feature.service.FeatureFlagService features,com.example.capstone.analysis.config.AnalysisBatchProperties batch,com.example.capstone.reminder.service.ReminderSenseQueue reminderSense,
+            com.example.capstone.analysis.repository.LinkRunRepository linkRuns,org.springframework.beans.factory.ObjectProvider<LinkCardPublisher> linkPublishers) { this.repository=repository;this.users=users;this.results=results;this.invalidation=invalidation;this.gate=gate;this.configuration=configuration;this.externalKnowledge=externalKnowledge;this.analogyRuns=analogyRuns;this.features=features;this.batch=batch;this.reminderSense=reminderSense;this.linkRuns=linkRuns;this.linkPublishers=linkPublishers; }
     @Transactional
     public JsonNode submit(UUID user,UUID note) { return submit(user,note,null); }
     @Transactional
@@ -164,6 +167,7 @@ public class AnalysisWorkService {
      * 같은 트랜잭션에서 그 노트의 더 오래된 작업의 대기 중인 추천 실행을 skipped·SUPERSEDED로 닫고, 비슷한 개념 추천이 노트 소유자에게 켜져 있으면
      * 이 작업의 추천 실행을 대기로 만든다(docs #69 "추천 실행 줄"). 완료와 대기 행이 함께 커밋되므로 앱은 "완료인데 진행 상태 없음"을 보지 않는다.
      * 비슷한 개념 카드는 추천 전용 worker가 따로 게시한다(AnalogyRunService.finish).
+     * 연결형 카드(docs #92)도 같은 방식이다. 같은 노트의 더 오래된 대기 실행을 닫고, link_cards가 노트 소유자에게 켜져 있고 카드를 저장할 쪽이 있으면 이 작업의 실행을 대기로 만든다.
      * 알림의 다른 뜻 판정(docs #77)도 같은 트랜잭션에서 그 노트의 판정 실행을 대기로 만든다. 판정 사용 설정이 꺼져 있으면 설정만 보고 DB를 보지 않으며,
      * 켜져 있으면 reminder 플래그를 읽어 켜진 계정일 때만 노트당 한 행을 UPSERT한다(ReminderSenseQueue). 판정은 판정 전용 worker가 따로 받는다.
      */
@@ -182,6 +186,8 @@ public class AnalysisWorkService {
         externalKnowledge.enqueue(work.userId(),work.id(),work.noteId());
         analogyRuns.supersedeQueued(work.userId(),work.noteId(),work.id());
         if(features.analogyEnabled(work.userId())) analogyRuns.enqueue(work.id(),work.userId());
+        linkRuns.supersedeQueued(work.userId(),work.noteId(),work.id());
+        if(linkPublishers.getIfAvailable()!=null && features.linkCardsEnabled(work.userId())) linkRuns.enqueue(work.id(),work.userId());
         reminderSense.enqueue(work.userId(),work.noteId(),work.id());
         return true;
     }

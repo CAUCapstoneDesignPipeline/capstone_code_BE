@@ -1,0 +1,65 @@
+{
+  "context": {
+    "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+    "stageExecutionId": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+    "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140",
+    "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+    "noteVersion": 3,
+    "inputRevision": 4,
+    "graphRevision": 7,
+    "pipelineVersion": "pipeline-fixture-1"
+  },
+  "meta": {
+    "profileVersion": "link-sentences-student-1",
+    "provider": "local",
+    "model": "extract-student-1",
+    "modelRevision": "fixture-revision-1",
+    "promptVersion": "link-sentences-rules-1",
+    "schemaVersion": "1.0",
+    "preprocessingVersion": "markdown-source-map-1",
+    "durationMs": 140
+  },
+  "sentences": [
+    {
+      "ordinal": 0,
+      "keyword": "타임아웃",
+      "aliases": [],
+      "text": "타임아웃은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다.",
+      "startOffset": 22,
+      "endOffset": 69,
+      "quote": "**타임아웃**은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다.",
+      "confidence": 0.82,
+      "terms": [
+        "타임아웃은",
+        "정해진",
+        "응답이",
+        "않으면",
+        "요청을",
+        "실패로",
+        "규칙이다"
+      ]
+    },
+    {
+      "ordinal": 1,
+      "keyword": "재전송",
+      "aliases": [
+        "retransmission"
+      ],
+      "text": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다.",
+      "startOffset": 71,
+      "endOffset": 103,
+      "quote": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다.",
+      "confidence": 0.74,
+      "terms": [
+        "클라이언트는",
+        "시간이",
+        "초과되면",
+        "요청을",
+        "재전송한다"
+      ]
+    }
+  ],
+  "excluded": {
+    "unreadable": 1
+  }
+}

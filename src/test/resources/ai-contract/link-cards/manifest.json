@@ -1,0 +1,87 @@
+{
+  "contractRevision": "ai-link-cards-2026-12-09.1",
+  "description": "연결형 카드 내부 operation의 인공 예시. 노트·출처·모델 이름은 예시이며 확정값이 아니다. tools/validate-design.py가 스키마와 의미 규칙으로 검사한다.",
+  "examples": [
+    {
+      "file": "sentences-request.json",
+      "operationId": "extractLinkSentences",
+      "schema": "AiLinkSentencesRequest",
+      "case": "normal"
+    },
+    {
+      "file": "sentences-response.json",
+      "operationId": "extractLinkSentences",
+      "schema": "AiLinkSentencesResponse",
+      "case": "normal",
+      "request": "sentences-request.json"
+    },
+    {
+      "file": "screen-request.json",
+      "operationId": "screenLinkPairs",
+      "schema": "AiLinkScreenRequest",
+      "case": "normal"
+    },
+    {
+      "file": "screen-response.json",
+      "operationId": "screenLinkPairs",
+      "schema": "AiLinkScreenResponse",
+      "case": "normal",
+      "request": "screen-request.json"
+    },
+    {
+      "file": "card-request.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardRequest",
+      "case": "normal"
+    },
+    {
+      "file": "card-response-ready.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardResponse",
+      "case": "normal",
+      "request": "card-request.json"
+    },
+    {
+      "file": "card-response-warnings.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardResponse",
+      "case": "warnings",
+      "request": "card-request.json"
+    },
+    {
+      "file": "card-response-held-no-sources.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardResponse",
+      "case": "heldNoSources",
+      "request": "card-request.json"
+    },
+    {
+      "file": "card-response-held-check.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardResponse",
+      "case": "heldByCheck",
+      "request": "card-request.json"
+    },
+    {
+      "file": "card-response-known.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiLinkCardResponse",
+      "case": "known",
+      "request": "card-request.json"
+    },
+    {
+      "file": "error-web-search-unavailable.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiError",
+      "case": "webSearchUnavailable",
+      "status": 503
+    },
+    {
+      "file": "error-feature-off.json",
+      "operationId": "generateLinkCard",
+      "schema": "AiError",
+      "case": "featureOff",
+      "status": 503
+    }
+  ]
+}
