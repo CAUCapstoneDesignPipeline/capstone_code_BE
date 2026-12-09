@@ -2,9 +2,9 @@ package com.example.capstone.analysis.repository;
 
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.JsonNode;
@@ -59,7 +59,8 @@ public class AnalogyMemoRepository {
      * other_note_id·vectors는 null이다(docs #90).
      */
     public void saveSummaries(UUID user,Collection<Summary> summaries) {
-        var unique=new LinkedHashMap<String,Summary>();for(Summary summary:summaries) unique.put(summary.input(),summary);
+        // 동시에 도는 묶음끼리 같은 행들을 다른 순서로 잠그지 않도록 키 순으로 넣는다.
+        var unique=new TreeMap<String,Summary>();for(Summary summary:summaries) unique.put(summary.input(),summary);
         if(unique.isEmpty()) return;
         var rows=JsonNodeFactory.instance.arrayNode();
         for(Summary summary:unique.values()) rows.addObject().put("note",summary.note().toString()).put("input",summary.input()).put("summary",summary.text());
