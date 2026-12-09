@@ -11,16 +11,21 @@ import tools.jackson.databind.JsonNode;
 public class AnalysisGraphRepository {
     private final AnalysisStore db;
     public AnalysisGraphRepository(AnalysisStore db) { this.db=db; }
+    /**
+     * 항목의 스냅숏이 current이고 같은 작업에 낡은 스냅숏이 없을 때만 살아 있는 항목이다. 노트를 고치면 그 작업 전체를 다시 분석할 때까지 낡은 것으로 본다.
+     * 지운 노트의 스냅숏(note_id가 비었다)은 세지 않는다(#269). 추출은 노트마다 따로 하므로 다른 노트의 항목은 지운 노트에 기대지 않고,
+     * 지운 노트를 거친 개념 합치기는 지울 때 {@link RetractionRepository#splitMerges}가 푼다. aliases·reusableAliases도 같은 규칙이다.
+     */
     public List<JsonNode> items(UUID user,String scope,UUID note,UUID topic,boolean unassigned,String kind) {
         var p=parameters(user,scope,note,topic,unassigned);p.put("kind",kind);
         return db.rows("""
-          select (g.value || case when g.kind='relation' then jsonb_build_object('status',case when s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current') then 'active' else 'evidence_lost' end,
-           'evidence',coalesce((select jsonb_agg(e || jsonb_build_object('status',case when s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current') then 'valid' else 'lost' end)) from jsonb_array_elements(g.value->'evidence') e),'[]'::jsonb)) else '{}'::jsonb end)::text
+          select (g.value || case when g.kind='relation' then jsonb_build_object('status',case when s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current' and stale.note_id is not null) then 'active' else 'evidence_lost' end,
+           'evidence',coalesce((select jsonb_agg(e || jsonb_build_object('status',case when s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current' and stale.note_id is not null) then 'valid' else 'lost' end)) from jsonb_array_elements(g.value->'evidence') e),'[]'::jsonb)) else '{}'::jsonb end)::text
           from analysis_graph_item g join analysis_snapshot s on s.id=g.snapshot_id and s.user_id=g.user_id and s.job_id=g.job_id
           join analysis_job j on j.id=g.job_id and j.user_id=g.user_id
           left join note current_note on current_note.id=s.note_id and current_note.user_id=s.user_id
           where g.user_id=:user and g.kind=:kind and j.status='succeeded'
-           and (:kind<>'concept' or (s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current')))
+           and (:kind<>'concept' or (s.freshness='current' and not exists(select 1 from analysis_snapshot stale where stale.job_id=g.job_id and stale.user_id=g.user_id and stale.freshness<>'current' and stale.note_id is not null)))
            and (:scope='all' or (:scope='note' and s.original_note_id=cast(:note as uuid))
              or (:scope='topic' and (current_note.topic_id=cast(:topic as uuid) or (:unassigned=true and current_note.topic_id is null))))
            and not exists(select 1 from analysis_snapshot newer join analysis_job nj on nj.id=newer.job_id and nj.user_id=newer.user_id
@@ -83,14 +88,14 @@ public class AnalysisGraphRepository {
           select g.value::text from analysis_graph_item g join analysis_job j on j.id=g.job_id and j.user_id=g.user_id
           where g.user_id=:user and g.kind='concept' and j.status='succeeded' and jsonb_typeof(g.value->'aliases')='array'
            and not exists(select 1 from analysis_snapshot s where s.job_id=g.job_id and s.user_id=g.user_id
-            and (s.freshness<>'current' or s.original_note_id not in (:notes))) order by g.id
+            and s.note_id is not null and (s.freshness<>'current' or s.original_note_id not in (:notes))) order by g.id
           """,Map.of("user",user,"notes",notes));
     }
     public List<JsonNode> aliases(UUID user) {
         return db.rows("""
           select g.value::text from analysis_graph_item g join analysis_job j on j.id=g.job_id and j.user_id=g.user_id
           where g.user_id=:user and g.kind='concept' and j.status='succeeded' and jsonb_typeof(g.value->'aliases')='array'
-           and not exists(select 1 from analysis_snapshot s where s.job_id=g.job_id and s.user_id=g.user_id and s.freshness<>'current') order by g.id
+           and not exists(select 1 from analysis_snapshot s where s.job_id=g.job_id and s.user_id=g.user_id and s.freshness<>'current' and s.note_id is not null) order by g.id
           """,Map.of("user",user));
     }
     public List<JsonNode> legacyConcepts(UUID user,String scope,UUID note,UUID topic,boolean unassigned) {
