@@ -134,16 +134,16 @@ class LinkCardReadIntegrationTest extends McpIntegrationSupport {
         assertFalse(json(call("GET","/api/features",null)).has("analogyEnabled"));
     }
 
-    @Test void 상대_노트에서_분석한_작업은_A_B를_돌려_주고_경고와_출처_없음도_그대로_준다() throws Exception {
+    @Test void 상대_노트에서_분석한_작업은_A_B를_돌려_주고_경고는_겹치지_않게_준다() throws Exception {
         N a=newNote("재시도 정책",null,A_BODY),b=newNote("HTTP 메서드",null,B_BODY);
-        analyze(a.id(),null,List.of(card(a,A_QUOTE,b,B_QUOTE,CONCLUSION,null,null,List.of("note_may_be_wrong","conclusion_may_be_wrong","note_may_be_wrong"),pair("w1"))));
+        analyze(a.id(),null,List.of(card(a,A_QUOTE,b,B_QUOTE,CONCLUSION,SOURCE,"extended",List.of("note_may_be_wrong","conclusion_may_be_wrong","note_may_be_wrong"),pair("w1"))));
         String other=analyze(b.id(),null,List.of());
         JsonNode flipped=job(other).path("recommendations").get(0);
         assertEquals(CARD_FIELDS,fields(flipped));
         assertEquals(b.id().toString(),flipped.path("evidenceA").path("noteId").asString());assertEquals(B_QUOTE,flipped.path("evidenceA").path("quote").asString());
         assertEquals(a.id().toString(),flipped.path("evidenceB").path("noteId").asString());
-        assertTrue(flipped.path("externalKnowledge").isNull());
-        assertEquals(mapper.readTree("{\"reach\":null,\"warnings\":[\"note_may_be_wrong\",\"conclusion_may_be_wrong\"]}"),flipped.path("link"));
+        assertEquals(SOURCE.url(),flipped.path("externalKnowledge").path("sourceUrl").asString());
+        assertEquals(mapper.readTree("{\"reach\":\"extended\",\"warnings\":[\"note_may_be_wrong\",\"conclusion_may_be_wrong\"]}"),flipped.path("link"));
         // 목록은 가장 새 결과를 낸 작업의 요청 노트가 A다
         assertEquals(a.id().toString(),json(call("GET","/api/recommendations",null)).path("recommendations").get(0).path("evidenceA").path("noteId").asString());
     }
@@ -204,8 +204,10 @@ class LinkCardReadIntegrationTest extends McpIntegrationSupport {
         var longSummary=card(a,A_QUOTE,b,B_QUOTE,CONCLUSION+"4",new LinkCard.Source("가".repeat(301),SOURCE.url()),"derived",List.of(),pair("x4"));
         var sameNote=card(a,A_QUOTE,a,A_QUOTE,CONCLUSION+"5",SOURCE,"derived",List.of(),pair("x5"));
         var notThisJob=card(b,B_QUOTE,c,B_QUOTE,CONCLUSION+"6",SOURCE,"derived",List.of(),pair("x6"));
+        var noReach=card(a,A_QUOTE,b,B_QUOTE,CONCLUSION+"9",SOURCE,null,List.of(),pair("x9"));
+        var noSource=card(a,A_QUOTE,b,B_QUOTE,CONCLUSION+"10",null,"derived",List.of(),pair("x10"));
         var missingNote=new LinkCard(side(a,A_QUOTE),new LinkCard.Side(UUID.randomUUID(),0,0,3,"없음"),CONCLUSION+"7",SOURCE,"derived",List.of(),pair("x7"));
-        String jobId=analyze(a.id(),null,List.of(badPair,badReach,badWarning,longSummary,sameNote,notThisJob,missingNote,good));
+        String jobId=analyze(a.id(),null,List.of(badPair,badReach,noReach,noSource,badWarning,longSummary,sameNote,notThisJob,missingNote,good));
         assertEquals("succeeded",jdbc.queryForObject("select status from analysis_job where id=?",String.class,UUID.fromString(jobId)));
         assertEquals(List.of(CONCLUSION),jdbc.queryForList("select conclusion from analysis_result where kind='link' and user_id=?",String.class,userId));
         // 다른 사용자의 이름으로 이 작업에 게시해도 아무것도 쓰지 않는다
@@ -333,7 +335,7 @@ class LinkCardReadIntegrationTest extends McpIntegrationSupport {
         // 이전 결과의 freshness가 stale로 바뀌어 연결형 카드와 상관없이 응답이 달라진다.
         flag(true,"all");
         String dJob=analyze(d.id(),null,List.of(card(d,B_QUOTE,a,A_QUOTE,"연결 이해",SOURCE,"derived",List.of(),pair("z1")),card(d,B_QUOTE,a,A_QUOTE,"연결 앎",SOURCE,"hop",List.of(),pair("z2")),
-                card(d,B_QUOTE,b,B_QUOTE,"연결 모름",null,null,List.of("note_may_be_wrong"),pair("z3")),card(d,B_QUOTE,a,A_QUOTE,"연결 대기",SOURCE,"extended",List.of(),pair("z4"))));
+                card(d,B_QUOTE,b,B_QUOTE,"연결 모름",SOURCE,"extended",List.of("note_may_be_wrong"),pair("z3")),card(d,B_QUOTE,a,A_QUOTE,"연결 대기",SOURCE,"extended",List.of(),pair("z4"))));
         UUID linkUnderstood=byConclusion("연결 이해"),linkKnown=byConclusion("연결 앎"),linkConfused=byConclusion("연결 모름");
         feedback(linkUnderstood,"understood");feedback(linkKnown,"known");feedback(linkConfused,"confused");
         assertEquals(4,jdbc.queryForObject("select count(*) from analysis_result where kind='link' and user_id=?",Integer.class,userId));

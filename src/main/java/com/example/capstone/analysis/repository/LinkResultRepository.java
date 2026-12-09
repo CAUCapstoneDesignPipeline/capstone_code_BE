@@ -80,10 +80,12 @@ public class LinkResultRepository {
         }
         if(card.conclusion()==null || card.conclusion().isBlank()) return false;
         if(card.pairFingerprint()==null || !card.pairFingerprint().matches("[0-9a-f]{64}")) return false;
-        if(card.reach()!=null && !REACH.contains(card.reach())) return false;
+        // 계약의 RecommendationLink.reach는 null이 아니다. 확인을 통과한(ready) 카드만 게시되므로 reach가 없으면 저장하지 않는다.
+        if(card.reach()==null || !REACH.contains(card.reach())) return false;
         if(!WARNINGS.containsAll(card.warnings())) return false;
+        // 연결형 카드의 externalKnowledge는 늘 값이 있다(rules.md). ready 카드는 출처가 하나 이상이므로 출처가 없으면 저장하지 않는다.
         var source=card.source();
-        if(source!=null && (source.summary()==null || source.url()==null || length(source.summary())<1 || length(source.summary())>300
+        if(source==null || (source.summary()==null || source.url()==null || length(source.summary())<1 || length(source.summary())>300
                 || length(source.url())<1 || length(source.url())>2048)) return false;
         return true;
     }
