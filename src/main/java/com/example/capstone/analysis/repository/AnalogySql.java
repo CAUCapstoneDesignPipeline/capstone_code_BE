@@ -28,7 +28,7 @@ final class AnalogySql {
             +"g.a_note_id,g.b_note_id,g.a_note_version,g.b_note_version,g.a_heading_path,g.b_heading_path,g.a_text_sha256,g.b_text_sha256,g.difference,g.similarity,"+INTACT+" intact"
             +" from analysis_result r join analysis_analogy g on g.result_id=r.id and g.user_id=r.user_id"
             +" where r.user_id=:user and r.kind='analogy' and r.derivation_status='conclusion' and r.soundness='sound' and r.review_status<>'rejected'"
-            +" and (("+LiveJob.resultJobLive("r")+" and "+LiveJob.analogyRunLive("r")+") or exists(select 1 from analysis_result x join recommendation_feedback f on f.result_id=x.id and f.user_id=x.user_id"
+            +" and ("+LiveJob.resultJobLive("r")+" or exists(select 1 from analysis_result x join recommendation_feedback f on f.result_id=x.id and f.user_id=x.user_id"
             +" where x.user_id=r.user_id and x.claim_id=r.claim_id and x.kind='analogy'))"
             +" order by r.claim_id,r.created_at desc,r.id desc)";
     /**
