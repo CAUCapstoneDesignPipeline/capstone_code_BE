@@ -57,9 +57,10 @@ import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
  * <li>요청 노트를 색인한다(바뀐 노트만 나누고, 글이 그대로인 문단은 임베딩을 다시 만들지 않는다). 추천 worker가 선점하기 전에 색인해 두므로(docs #85)
  * 보통은 할 일이 없고, 그 색인이 연속 실패 상한에 닿은 노트만 여기서 다시 시도한다.</li>
  * <li>질의 문단(앞의 queryLimit개)마다 가상 대응을 받아 그 글을 임베딩한다. 가상 대응 작성은 문단 임베딩과 함께 시작하고,
- * 임베딩 요청은 한 흐름에서 하나씩만 보낸다(문단 임베딩이 끝난 뒤 가상 대응 글 임베딩).</li>
+ * 임베딩 요청은 한 흐름에서 하나씩만 보낸다(문단 임베딩이 끝난 뒤 가상 대응 글 임베딩). 가상 대응이 낸 문단의 구조 요약은 설정과 상관없이 문단 단위로 보관한다(docs #90).</li>
  * <li>같은 사용자의, 최상위 주제가 다른 노트의 문단을 기준 순위와 가상 대응 순위의 RRF로 줄 세워 상위 50개를 고르기에 보낸다.
- * 후보 임베딩은 노트 묶음 단위로 나눠 읽고 질의마다 상위 몇 개만 남긴다(본문은 상위 후보만 읽는다). 후보 문단이 안전 상한을 넘으면 INPUT_LIMIT으로 멈춘다.</li>
+ * 후보 임베딩은 노트 묶음 단위로 나눠 읽고 질의마다 상위 몇 개만 남긴다(본문은 상위 후보만 읽는다). 후보 문단이 안전 상한을 넘으면 INPUT_LIMIT으로 멈춘다.
+ * 후보 글은 원문의 앞 700자이고, rankSummary 설정이 켜져 있으면 구조 요약을 보관해 둔 후보는 요약을 보낸다.</li>
  * <li>질의마다 1위가 카드 후보다. 검색 유사도 순으로 대응을 쓰고 다른 모델이 검사한다. 순위 앞에서부터 3개씩 묶어 동시에 돌리고 결과는 순위 순서로 받는다.
  * 통과가 빈자리만큼 차거나 대응 작성을 6번 부르면 멈춘다.</li>
  * </ol>
@@ -118,8 +119,11 @@ public class AnalogyFlow {
         Hypothesis(String key,JsonNode value,List<String> texts) { this.key=key;this.value=value;this.texts=texts; }
         List<float[]> generated() { return vectors==null?List.of():vectors; }
     }
-    /** similarity는 후보 문단 id마다 검색 유사도다. */
-    private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity) { }
+    /**
+     * similarity는 후보 문단 id마다 검색 유사도다. summaries는 후보 문단 id마다 후보 글로 보낼 구조 요약이다(설정이 꺼져 있거나 보관한 요약이 없는 후보는 빠지고 원문을 보낸다).
+     * 흐름 한 번에 한 번 읽은 같은 맵이라 순위 요청 본문과 순위 보관 키가 같은 요약을 본다.
+     */
+    private record Ranked(Para query,List<Para> candidates,String key,Map<UUID,Double> similarity,Map<UUID,String> summaries) { }
     private record CounterpartScore(UUID note,float similarity) { }
     private record Pick(Para query,Para candidate,double similarity) {
         CounterpartScore counterpartScore() { return new CounterpartScore(candidate.noteId(),(float)similarity); }
@@ -267,6 +271,8 @@ public class AnalogyFlow {
             // 가상 대응이 failed인 문단도 질의다. 가상 대응 글이 없으므로 기준 순위만 쓴다(계약 4단계).
             List<List<AnalogyRanking.Scored>> tops=rank(own,hypotheses,notes);
             Map<Position,Para> found=candidates(tops,notes);
+            // 순위에 든 후보 문단 전체의 구조 요약을 한 번에 읽는다. 설정이 꺼져 있으면 읽지 않고 모든 후보가 원문이다(docs #90).
+            Map<UUID,String> summaries=properties.rankSummary()?summaries(found.values()):Map.of();
             var ranked=new ArrayList<Ranked>();
             for(int q=0;q<own.size();q++) {
                 var top=new ArrayList<Para>();var similarity=new HashMap<UUID,Double>();
@@ -275,7 +281,7 @@ public class AnalogyFlow {
                     if(candidate==null) continue;      // 순위를 센 뒤 지워진 노트
                     top.add(candidate);similarity.put(candidate.id(),scored.similarity());
                 }
-                ranked.add(new Ranked(own.get(q),top,rankingKey(own.get(q),topicName,top),similarity));
+                ranked.add(new Ranked(own.get(q),top,rankingKey(own.get(q),topicName,top,summaries),similarity,summaries));
             }
             Map<UUID,Para> chosen=rankings(ranked,topicName);
             var picks=new ArrayList<Pick>();
@@ -428,9 +434,12 @@ public class AnalogyFlow {
                     .limit(OTHER_TOPICS).map(Map.Entry::getKey).sorted().toList();
         }
 
-        /** 질의 문단마다 가상 대응(글의 임베딩은 embedHypotheses가 붙인다). 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다(기준 순위만 쓴다). */
+        /**
+         * 질의 문단마다 가상 대응(글의 임베딩은 embedHypotheses가 붙인다). 문단 글과 주제 이름 목록이 같으면 보관한 값을 쓴다. failed인 문단은 결과에 없다(기준 순위만 쓴다).
+         * 가상 대응 결과를 얻을 때마다(보관한 값을 다시 쓸 때와 AI가 새로 답할 때 모두) 그 문단의 구조 요약을 문단 단위로 보관한다(docs #90). 고르기의 설정과 상관없이 보관한다.
+         */
         private Map<UUID,Hypothesis> hypotheses(List<Para> own,String topicName,List<String> otherTopics) {
-            Map<UUID,Hypothesis> out=new ConcurrentHashMap<>();var misses=new ArrayList<Para>();
+            Map<UUID,Hypothesis> out=new ConcurrentHashMap<>();var misses=new ArrayList<Para>();var remembered=new ArrayList<AnalogyMemoRepository.Summary>();
             for(Para query:own) {
                 String key=key("hypothesis",properties.hypothesesProfile(),index.embeddingProfile(),query.headingPath(),query.text(),topicName,otherTopics);
                 JsonNode memo=read(()->memos.find(job.userId(),"hypothesis",key));
@@ -438,10 +447,13 @@ public class AnalogyFlow {
                 var hypothesis=new Hypothesis(key,memo.path("value"),AnalogyIndexService.strings(memo.path("value").path("texts")));
                 if(memo.path("vectors").isString()) hypothesis.vectors=AnalogyIndexService.decode(memo.path("vectors").asString());
                 out.put(query.id(),hypothesis);
+                summary(query,memo.path("value")).ifPresent(remembered::add);
             }
+            keepSummaries(remembered);
             all(sized(misses,BATCH,batch->hypothesesRequest(batch,topicName,otherTopics)).stream().map(batch->(Callable<Void>)()->{
                 ObjectNode request=hypothesesRequest(batch,topicName,otherTopics);
                 JsonNode response=call("hypotheses:"+AiResponseValidator.hash(request.path("paragraphs").toString()),AiOperation.ANALOGY_HYPOTHESES,request,properties.hypothesesProfile());
+                var fresh=new ArrayList<AnalogyMemoRepository.Summary>();
                 for(var item:response.path("hypotheses")) {
                     if(!"generated".equals(item.path("status").asString())) continue;
                     Para query=batch.stream().filter(p->p.id().toString().equals(item.path("paragraphId").asString())).findFirst().orElseThrow();
@@ -453,11 +465,43 @@ public class AnalogyFlow {
                     String key=key("hypothesis",properties.hypothesesProfile(),index.embeddingProfile(),query.headingPath(),query.text(),topicName,otherTopics);
                     write(()->memos.save(job.userId(),job.noteId(),null,"hypothesis",key,value,null));
                     out.put(query.id(),new Hypothesis(key,value,texts));
+                    summary(query,item).ifPresent(fresh::add);
                 }
+                keepSummaries(fresh);
                 return null;
             }).toList());
             return out;
         }
+        /** 가상 대응 결과(보관한 값 또는 AI 응답의 항목) 하나에서 그 문단의 구조 요약. generated가 아니거나 요약이 비었으면 없다. */
+        private java.util.Optional<AnalogyMemoRepository.Summary> summary(Para query,JsonNode hypothesis) {
+            String text=hypothesis.path("summary").isString()?hypothesis.path("summary").asString().strip():"";
+            if(!"generated".equals(hypothesis.path("status").asString()) || text.isEmpty()) return java.util.Optional.empty();
+            return java.util.Optional.of(new AnalogyMemoRepository.Summary(query.noteId(),summaryKey(query),text));
+        }
+        /**
+         * 구조 요약을 한 번에 보관한다. 실패해도 흐름은 이어 간다(그 문단은 고르기에 원문으로 들어갈 뿐이다). 쓰기는 write의 트랜잭션 밖에서 잡으므로
+         * 그 트랜잭션은 이미 되돌려졌고 바깥 흐름은 트랜잭션 없이 돈다. lease를 잃었거나 흐름을 멈춰야 하는 예외는 삼키지 않는다.
+         */
+        private void keepSummaries(List<AnalogyMemoRepository.Summary> summaries) {
+            if(summaries.isEmpty()) return;
+            try { write(()->memos.saveSummaries(job.userId(),summaries)); }
+            catch(AnalogyRunService.LeaseLostException|AnalogyStop stop) { throw stop; }
+            // 요약 글이 메시지에 섞일 수 있어 예외의 종류만 남긴다.
+            catch(RuntimeException failure) { log.warn("문단의 구조 요약을 보관하지 못했다: {} job={}",failure.getClass().getName(),job.id()); }
+        }
+        /** 순위에 든 후보 문단마다 보관한 구조 요약(없거나 빈 후보는 빠진다). 후보 전체를 한 번에 읽는다. 읽지 못하면 모든 후보가 원문이다. */
+        private Map<UUID,String> summaries(java.util.Collection<Para> candidates) {
+            var keys=new HashMap<UUID,String>();for(Para candidate:candidates) keys.put(candidate.id(),summaryKey(candidate));
+            Map<String,String> stored;
+            try { stored=read(()->memos.summaries(job.userId(),new HashSet<>(keys.values()))); }
+            catch(AnalogyRunService.LeaseLostException|AnalogyStop stop) { throw stop; }
+            catch(RuntimeException failure) { log.warn("문단의 구조 요약을 읽지 못해 후보 글을 모두 원문으로 보낸다: {} job={}",failure.getClass().getName(),job.id());return Map.of(); }
+            var out=new HashMap<UUID,String>();
+            keys.forEach((id,key)->{ String text=stored.get(key);if(text!=null && !text.isBlank()) out.put(id,text); });
+            return Map.copyOf(out);
+        }
+        /** 문단의 구조 요약을 보관하는 키: 노트 id와 문단 색인의 글 해시. 문단 글이 바뀌면 옛 요약을 쓰지 않는다. */
+        private String summaryKey(Para paragraph) { return key("summary",paragraph.noteId().toString(),paragraph.textSha256()); }
         /**
          * 가상 대응 글을 임베딩한다. 보관한 벡터가 있는 문단은 다시 부르지 않는다. 묶음마다 하나씩 보내고(문단 임베딩이 끝난 뒤에 부른다), 묶음이 끝날 때마다
          * 글이 다 찬 가상 대응부터 벡터를 보관해, 뒤의 묶음이 시간 초과·흐름 마감·재시작으로 끊겨도 다음 실행이 끝난 묶음을 다시 보내지 않는다.
@@ -493,7 +537,7 @@ public class AnalogyFlow {
             return request;
         }
 
-        /** 질의마다 고르기 1위. 질의 문단 글과 후보 구성이 같으면 보관한 순서를 쓴다(후보는 행 id가 아니라 노트 id와 글 해시로 기억한다). */
+        /** 질의마다 고르기 1위. 질의 문단 글과 후보 구성, 후보마다 보낸 글(원문 또는 요약)이 같으면 보관한 순서를 쓴다(후보는 행 id가 아니라 노트 id와 글 해시로 기억한다). */
         private Map<UUID,Para> rankings(List<Ranked> ranked,String topicName) {
             Map<UUID,Para> chosen=new ConcurrentHashMap<>();var misses=new ArrayList<Ranked>();
             for(Ranked r:ranked) {
@@ -520,7 +564,7 @@ public class AnalogyFlow {
             }).toList());
             return chosen;
         }
-        /** 후보는 검색 순위가 드러나지 않게 candidateId 순으로 보낸다. 글은 앞 700자다. */
+        /** 후보는 검색 순위가 드러나지 않게 candidateId 순으로 보낸다. 글은 원문의 앞 700자이고, 구조 요약을 실은 후보는 요약이다(같은 700자 상한). 질의 문단의 글은 언제나 원문이다. */
         private ObjectNode rankingsRequest(List<Ranked> batch,String topicName) {
             ObjectNode request=mapper.createObjectNode();request.set("context",context());request.put("profileVersion",properties.rankProfile());request.put("topicName",topicName);
             ArrayNode items=request.putArray("queries");
@@ -529,13 +573,23 @@ public class AnalogyFlow {
                 ArrayNode list=query.putArray("candidates");
                 for(Para c:r.candidates().stream().sorted(Comparator.comparing(c->c.id().toString())).toList()) {
                     ObjectNode candidate=list.addObject().put("candidateId",c.id().toString()).put("topicName",AnalogyText.cut(c.topicName(),TOPIC));
-                    candidate.set("headingPath",mapper.valueToTree(c.headingPath()));candidate.put("text",AnalogyText.cut(c.text(),PICK_TEXT));
+                    candidate.set("headingPath",mapper.valueToTree(c.headingPath()));candidate.put("text",AnalogyText.cut(r.summaries().getOrDefault(c.id(),c.text()),PICK_TEXT));
                 }
             }
             return request;
         }
-        private String rankingKey(Para query,String topicName,List<Para> top) {
-            var identity=top.stream().map(c->List.of(c.noteId().toString(),c.textSha256(),AnalogyText.cut(c.topicName(),TOPIC),String.join("\u001f",c.headingPath()))).map(List::toString).sorted().toList();
+        /**
+         * 고르기의 보관 키. 후보마다 노트 id, 글 해시, 주제 이름, 제목 경로이고, 구조 요약을 보낸 후보만 그 요약 글의 해시를 다섯 번째로 덧붙인다.
+         * 요약을 보낸 후보가 없으면(설정이 꺼져 있을 때 포함) 요약을 쓰기 전과 같은 키라 이미 보관한 순위를 그대로 쓴다.
+         */
+        private String rankingKey(Para query,String topicName,List<Para> top,Map<UUID,String> summaries) {
+            var identity=top.stream().map(c->{
+                List<String> parts=List.of(c.noteId().toString(),c.textSha256(),AnalogyText.cut(c.topicName(),TOPIC),String.join("\u001f",c.headingPath()));
+                String summary=summaries.get(c.id());
+                if(summary==null) return parts;
+                var withSummary=new ArrayList<>(parts);withSummary.add(AiResponseValidator.hash(summary));
+                return withSummary;
+            }).map(List::toString).sorted().toList();
             return key("ranking",properties.rankProfile(),query.headingPath(),query.text(),topicName,identity);
         }
 

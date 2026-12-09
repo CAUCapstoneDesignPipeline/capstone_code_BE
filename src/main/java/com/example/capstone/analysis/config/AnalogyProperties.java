@@ -18,6 +18,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * memoRetention이 지나도록 쓰지 않은 단계 결과 보관(analogy_memo) 행은 그때 조금씩 지운다.
  * requeueLimit는 살아 있다는 표시가 끊긴 추천 실행을 대기로 되돌리는 횟수의 상한이다. 넘으면 그 실행을 failed·INTERNAL로 닫는다.
  * heartbeat는 실행 중인 추천 실행의 살아 있다는 표시를 늘리는 간격이다(표시의 길이 60초보다 충분히 짧아야 한다).
+ * rankSummary를 켜면 고르기 요청의 후보 글로 보관한 문단의 구조 요약을 쓴다(docs #90). 운영 배포 도구가 이 값을 넘기지 않으므로 운영에서는 코드 기본값이 곧 운영 값이다.
  */
 @ConfigurationProperties("capstone.ai.analogy")
 public record AnalogyProperties(
@@ -36,7 +37,8 @@ public record AnalogyProperties(
         @DefaultValue("30s") Duration idleRest,
         @DefaultValue("30d") Duration memoRetention,
         @DefaultValue("3") int requeueLimit,
-        @DefaultValue("10s") Duration heartbeat) {
+        @DefaultValue("10s") Duration heartbeat,
+        @DefaultValue("false") boolean rankSummary) {
     public Set<String> profiles() { return Set.of(segmentProfile, hypothesesProfile, rankProfile, mapProfile, verifyProfile); }
     public int queries() { return Math.max(1, Math.min(queryLimit, 400)); }
     public int embeddingBudget() { return Math.max(1, Math.min(embeddingChars, 64_000)); }

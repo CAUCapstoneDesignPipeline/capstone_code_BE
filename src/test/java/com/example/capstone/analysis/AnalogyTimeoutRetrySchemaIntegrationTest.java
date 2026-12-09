@@ -47,7 +47,7 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
 
         migrate(null);
 
-        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("31");
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("32");
         assertThat(query("select data_type||':'||is_nullable||':'||column_default from information_schema.columns where table_name='analysis_analogy_run' and column_name='timeout_retries'"))
                 .containsExactly("integer:NO:0");
         assertThat(query("select pg_get_constraintdef(oid) from pg_constraint where conrelid='analysis_analogy_run'::regclass and conname='analysis_analogy_run_timeout_retries'"))
@@ -68,6 +68,38 @@ class AnalogyTimeoutRetrySchemaIntegrationTest {
         assertThat(query("select timeout_retries::text from analysis_analogy_run where job_id=?", job)).containsExactly("0");
         execute("update analysis_analogy_run set timeout_retries=1 where job_id=?", job);
         rejects("23514", "update analysis_analogy_run set timeout_retries=-1 where job_id=?", job);
+    }
+
+    @Test
+    void V32는_운영_권한으로_적용되고_summary_행만_더_받으며_다른_제약은_그대로다() throws Exception {
+        open("summary_stage");
+        migrate("31");
+        UUID user = insert("insert into app_user(email, display_name) values ('dev@example.com', '사용자') returning id");
+        UUID note = insert("insert into note(user_id, title, body) values (?, '이더넷', '본문') returning id", user);
+        String memo = "insert into analogy_memo(user_id,note_id,other_note_id,stage,input_sha256,value,vectors) values (?,?,?,?,?,'{\"summary\":\"요약\"}'::jsonb,%s)";
+        String none = String.format(memo, "null");
+        execute(none, user, note, null, "ranking", "a".repeat(64));
+        rejects("23514", none, user, note, null, "summary", "b".repeat(64));
+
+        migrate(null);
+
+        assertThat(query("select max(version::int)::text from flyway_schema_history where success")).containsExactly("32");
+        assertThat(query("select pg_get_constraintdef(oid) from pg_constraint where conrelid='analogy_memo'::regclass and conname='analogy_memo_stage'"))
+                .singleElement().asString().contains("'hypothesis'", "'ranking'", "'mapping'", "'summary'");
+        assertThat(query("select count(*) from pg_constraint where conrelid='analogy_memo'::regclass and contype='c' and not convalidated")).containsExactly("0");
+        assertThat(query("select count(*) from analogy_memo where stage='ranking'")).containsExactly("1");
+
+        // 앱 계정과 같은 역할로 summary 행을 넣을 수 있다. 값에는 요약 글만 담고 other_note_id와 vectors는 null이다.
+        execute(none, user, note, null, "summary", "c".repeat(64));
+        assertThat(query("select stage||':'||(other_note_id is null)||':'||(vectors is null)||':'||(value->>'summary') from analogy_memo where input_sha256=?", "c".repeat(64)))
+                .containsExactly("summary:true:true:요약");
+
+        // 기존 제약: summary 행에 other_note_id나 vectors를 넣을 수 없고, 알 수 없는 단계 값도 받지 않는다.
+        rejects("23514", none, user, note, note, "summary", "d".repeat(64));
+        rejects("23514", String.format(memo, "decode(repeat('00', 4096), 'hex')"), user, note, null, "summary", "e".repeat(64));
+        rejects("23514", none, user, note, null, "bogus", "f".repeat(64));
+        rejects("23514", none, user, note, null, "Summary", "1".repeat(64));
+        assertThat(query("select count(*) from analogy_memo")).containsExactly("2");
     }
 
     @Test
