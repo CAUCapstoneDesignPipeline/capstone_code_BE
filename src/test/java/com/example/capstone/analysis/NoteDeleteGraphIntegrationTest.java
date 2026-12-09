@@ -3,6 +3,7 @@ package com.example.capstone.analysis;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 import com.example.capstone.analysis.repository.AnalysisGraphRepository;
+import com.example.capstone.analysis.service.AnalysisAliasService;
 import com.example.capstone.analysis.service.AnalysisWorkService;
 import com.example.capstone.analysis.worker.AnalysisPipeline.PipelineOutput;
 import com.example.capstone.analysis.worker.AnalysisPipeline.Work;
@@ -26,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 노트 N을 지워도 N이 요청한 작업에 함께 든 다른 노트의 그래프는 남는다(#269).
+ * 노트 N을 지워도 N이 요청한 작업에 함께 든 다른 노트의 그래프는 남고, N의 개념을 거쳐 묶인 개념은 풀린다(#269).
  * 노트를 고치면 지금처럼 그 작업 전체가 다시 분석할 때까지 낡은 것으로 남는다.
  */
 @SpringBootTest(properties={"capstone.ai.enabled=true","capstone.ai.pipeline.synthetic-stub=true","capstone.ai.execution.worker-enabled=false","capstone.ai.execution.poll-ms=3600000"})
@@ -80,6 +82,54 @@ class NoteDeleteGraphIntegrationTest extends ApiIntegrationSupport {
         assertTrue(json(call("GET","/api/notes/"+a+"/graph",null)).path("concepts").isEmpty());
     }
 
+    @Test void mergeThroughDeletedNoteIsSplitAndOtherMergesStay() throws Exception {
+        UUID a=note("A",null,"가나"),n=note("N",null,"다"),b=note("B",null,"라마"),c=note("C",null,"바");
+        // 운동량(A)·모멘텀(N)·충격량(B)은 N을 거쳐 하나로 묶였고, 에너지(A)·일(C)은 N 없이 묶였다
+        List<String> group=sorted(id(),id(),id()),other=sorted(id(),id());
+        String root=group.getFirst(),root2=other.getFirst(),time=id();
+        Work job=analyze(n,List.of(
+                concept(a,"운동량",root,group),concept(a,"에너지",root2,other),relation(a,root,"운동량",root2,"에너지"),
+                concept(n,"모멘텀",root,group),
+                concept(b,"충격량",root,group),concept(b,"시간",time,List.of(time)),relation(b,root,"충격량",time,"시간"),
+                concept(c,"일",root2,other)));
+        JsonNode before=json(call("GET","/api/graph/topics/none",null).andExpect(status().isOk()));
+        assertEquals(Set.of("모멘텀","에너지","시간"),labels(before.path("keywords")));
+        assertEquals(4,json(call("GET","/api/graph?scope=all",null)).path("edges").size());
+
+        call("DELETE","/api/notes/"+n,null).andExpect(status().isNoContent());
+        UUID snapA=snapshot(job,a),snapB=snapshot(job,b);
+        String splitA=md5Uuid(root+":"+snapA),splitB=md5Uuid(root+":"+snapB);
+        JsonNode momentum=item(snapA,"concept","운동량"),impulse=item(snapB,"concept","충격량");
+        assertEquals(splitA,momentum.path("id").asString());assertEquals(List.of(splitA),strings(momentum.path("aliases")));
+        assertEquals(splitB,impulse.path("id").asString());assertEquals(List.of(splitB),strings(impulse.path("aliases")));
+        assertEquals(splitA,relationOf(snapA).path("source").path("id").asString());assertEquals(root2,relationOf(snapA).path("target").path("id").asString());
+        assertEquals(splitB,relationOf(snapB).path("source").path("id").asString());assertEquals(time,relationOf(snapB).path("target").path("id").asString());
+        // N을 거치지 않은 합치기는 그대로다
+        assertEquals(root2,item(snapA,"concept","에너지").path("id").asString());assertEquals(other,strings(item(snapA,"concept","에너지").path("aliases")));
+        assertEquals(root2,item(snapshot(job,c),"concept","일").path("id").asString());assertEquals(other,strings(item(snapshot(job,c),"concept","일").path("aliases")));
+
+        Map<String,String> mapping=AnalysisAliasService.mapping(graph.aliases(userId));
+        assertNotEquals(mapping.getOrDefault(splitA,splitA),mapping.getOrDefault(splitB,splitB));
+        assertEquals(mapping.get(root2),mapping.get(other.getLast()));
+
+        JsonNode graphA=json(call("GET","/api/notes/"+a+"/graph",null).andExpect(status().isOk())),graphB=json(call("GET","/api/notes/"+b+"/graph",null));
+        assertEquals(Set.of(splitA,root2),ids(graphA.path("concepts")));assertEquals(Set.of(splitB,time),ids(graphB.path("concepts")));
+        assertEquals(Set.of(splitA+">"+root2),endpoints(graphA.path("relations")));assertEquals(Set.of(splitB+">"+time),endpoints(graphB.path("relations")));
+        assertEquals("active",graphA.path("relations").get(0).path("status").asString());assertEquals("active",graphB.path("relations").get(0).path("status").asString());
+
+        JsonNode none=json(call("GET","/api/graph/topics/none",null).andExpect(status().isOk()));
+        assertEquals(Set.of("운동량","충격량","에너지","시간"),labels(none.path("keywords")));
+        var ids=new HashMap<String,String>();none.path("keywords").forEach(k -> ids.put(k.path("label").asString(),k.path("id").asString()));
+        none.path("keywords").forEach(k -> assertEquals(k.path("label").asString().equals("에너지")?2:1,k.path("documents").size(),k.path("label").asString()));
+        var edges=new java.util.HashSet<Set<String>>();none.path("edges").forEach(e -> edges.add(Set.of(e.path("sourceId").asString(),e.path("targetId").asString())));
+        assertEquals(Set.of(Set.of(ids.get("운동량"),ids.get("에너지")),Set.of(ids.get("충격량"),ids.get("시간"))),edges);
+
+        // 페이지 그래프: A와 B는 이제 키워드를 공유하지 않고, A와 C는 N 없이 묶인 에너지·일을 계속 공유한다
+        JsonNode pages=json(call("GET","/api/graph?scope=all",null).andExpect(status().isOk()));
+        var pageEdges=new java.util.HashSet<Set<String>>();pages.path("edges").forEach(e -> pageEdges.add(Set.of(e.path("sourceId").asString(),e.path("targetId").asString())));
+        assertEquals(Set.of(Set.of(a.toString(),c.toString())),pageEdges);
+    }
+
     // 시드: 노트 N이 요청한 작업 하나에 다른 노트를 함께 넣고, 노트마다 개념·관계 항목을 둔다.
     record Spec(UUID note,String kind,String label,String id,List<String> aliases,String source,String sourceLabel,String target,String targetLabel) { }
     static Spec concept(UUID note,String label,String id,List<String> aliases) { return new Spec(note,"concept",label,id,aliases,null,null,null,null); }
@@ -106,6 +156,16 @@ class NoteDeleteGraphIntegrationTest extends ApiIntegrationSupport {
         work.complete(job,new PipelineOutput(List.of(),items,List.of()));
         return job;
     }
+    UUID snapshot(Work job,UUID note) { return jdbc.queryForObject("select id from analysis_snapshot where job_id=? and original_note_id=?",UUID.class,job.id(),note); }
+    JsonNode item(UUID snapshot,String kind,String label) throws Exception {
+        return mapper.readTree(jdbc.queryForObject("select value::text from analysis_graph_item where snapshot_id=? and kind=? and value->>'label'=?",String.class,snapshot,kind,label));
+    }
+    JsonNode relationOf(UUID snapshot) throws Exception { return mapper.readTree(jdbc.queryForObject("select value::text from analysis_graph_item where snapshot_id=? and kind='relation'",String.class,snapshot)); }
+    String md5Uuid(String text) { return jdbc.queryForObject("select md5(?)::uuid::text",String.class,text); }
     static String id() { return UUID.randomUUID().toString(); }
+    static List<String> sorted(String... ids) { return java.util.Arrays.stream(ids).sorted().toList(); }
+    static List<String> strings(JsonNode array) { var out=new ArrayList<String>();array.forEach(v -> out.add(v.asString()));return out; }
     static Set<String> labels(Iterable<JsonNode> rows) { var out=new java.util.HashSet<String>();rows.forEach(r -> out.add(r.path("label").asString()));return out; }
+    static Set<String> ids(JsonNode rows) { var out=new java.util.HashSet<String>();rows.forEach(r -> out.add(r.path("id").asString()));return out; }
+    static Set<String> endpoints(JsonNode relations) { var out=new java.util.HashSet<String>();relations.forEach(r -> out.add(r.path("source").path("id").asString()+">"+r.path("target").path("id").asString()));return out; }
 }
