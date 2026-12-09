@@ -317,6 +317,7 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
         jdbc.update("insert into analysis_dependency(user_id,result_id,depends_on_id,job_id) values(?,?,?,?)",user,derived,result,job);
         jdbc.update("insert into recommendation_external_knowledge(user_id,result_id,status) values(?,?,'none')",user,result);
         analogyCard(job,n1,n2);
+        linkCard(job,n1,n2);
         jdbc.update("insert into analysis_analogy_run(job_id,user_id,status,reason,started_at,finished_at) values(?,?,'skipped','FIXTURE',now(),now())",job,user);
         jdbc.update("insert into analogy_memo(user_id,note_id,stage,input_sha256,value) values(?,?,'ranking',?,'{}'::jsonb)",user,n1,hex("memo"+key));
         jdbc.update("insert into note_paragraph_index(note_id,user_id,note_version,body_sha256,segment_profile,embedding_profile,status) values(?,?,0,?,'p','e','ready')",n1,user,hex("index"+key));
@@ -371,6 +372,17 @@ class DeleteAndLeaveIntegrationTest extends McpIntegrationSupport {
              a_position_key,b_position_key,a_text_sha256,b_text_sha256,difference,similarity) values(?,?,?,?,?,0,0,'[]'::jsonb,'[]'::jsonb,'a','b',?,?,'차이',0.5)
             """,card,user,job,a,b,hex("a"+card),hex("b"+card));
         jdbc.update("insert into analysis_analogy_item(result_id,ordinal,a_item,b_item,a_start_offset,a_end_offset,a_quote,b_start_offset,b_end_offset,b_quote) values(?,0,'가','나',0,1,'가',0,1,'나')",card);
+        return card;
+    }
+    /** 작업 job의 결과 하나를 복사해 연결형 카드(analysis_link)를 만든다. */
+    private UUID linkCard(UUID job,UUID a,UUID b) {
+        UUID source=jdbc.queryForObject("select id from analysis_result where job_id=? and kind not in ('analogy','link') order by created_at limit 1",UUID.class,job);
+        UUID card=copyResult(source,"link");
+        UUID user=jdbc.queryForObject("select user_id from analysis_result where id=?",UUID.class,card);
+        jdbc.update("""
+            insert into analysis_link(result_id,user_id,a_note_id,b_note_id,a_note_version,b_note_version,a_start_offset,a_end_offset,a_quote,
+             b_start_offset,b_end_offset,b_quote,reach,pair_fingerprint) values(?,?,?,?,0,0,0,1,'가',0,1,'나','derived',?)
+            """,card,user,a,b,hex("pair"+card));
         return card;
     }
     private UUID copyResult(UUID result,String kind) {

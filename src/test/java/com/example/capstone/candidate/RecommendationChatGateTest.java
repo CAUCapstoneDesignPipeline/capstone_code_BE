@@ -42,7 +42,8 @@ class RecommendationChatGateTest {
         var env=new MockEnvironment();env.setActiveProfiles("test");
         var gate=new AiFeatureGate(flags,new AiRuntimeProperties(false,temporary.resolve("suspend").toString()),new AiPipelineProperties(null,null,null,false,Map.of()),env);
         return new RecommendationChatService(repository,Mockito.mock(com.example.capstone.analysis.repository.AnalogyRecommendationRepository.class),
-                Mockito.mock(com.example.capstone.global.feature.service.FeatureFlagService.class),client,mapper,gate,configuration);
+                Mockito.mock(com.example.capstone.global.feature.service.FeatureFlagService.class),client,mapper,gate,configuration,
+                Mockito.mock(com.example.capstone.analysis.repository.LinkRecommendationRepository.class));
     }
     private AiHttpClient client(ScriptedAiServer server) {
         var env=new MockEnvironment();env.setActiveProfiles("test");
