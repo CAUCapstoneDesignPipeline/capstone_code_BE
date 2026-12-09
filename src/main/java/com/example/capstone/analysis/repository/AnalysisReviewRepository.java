@@ -22,7 +22,7 @@ public class AnalysisReviewRepository {
         """;
     public List<JsonNode> list(UUID user,boolean recommendations,int limit) {
         return db.rows(INSIGHT+"""
-          where r.user_id=:user and r.kind<>'analogy' and (:history=true or (r.derivation_status='conclusion' and r.soundness='sound' and r.freshness='current'
+          where r.user_id=:user and r.kind not in ('analogy','link') and (:history=true or (r.derivation_status='conclusion' and r.soundness='sound' and r.freshness='current'
            and not exists(select 1 from analysis_result newer where newer.user_id=r.user_id and newer.identity_sha256=r.identity_sha256 and (newer.created_at,newer.id)>(r.created_at,r.id))
            and r.review_status in ('unreviewed','accepted') and coalesce(r.detail->>'hypothesis','false')='false'
            and (select count(distinct s.original_note_id) from analysis_result_evidence e join analysis_snapshot s on s.id=e.snapshot_id and s.user_id=e.user_id
@@ -30,8 +30,8 @@ public class AnalysisReviewRepository {
           order by r.created_at desc,r.id limit :limit
           """,Map.of("user",user,"history",!recommendations,"limit",limit));
     }
-    public JsonNode insight(UUID user,UUID id) { return db.one(INSIGHT+" where r.user_id=:user and r.kind<>'analogy' and r.id=:id",Map.of("user",user,"id",id)); }
-    public JsonNode lock(UUID user,UUID id) { return db.one("select to_jsonb(r)::text from analysis_result r where r.user_id=:user and r.kind<>'analogy' and r.id=:id for update",Map.of("user",user,"id",id)); }
+    public JsonNode insight(UUID user,UUID id) { return db.one(INSIGHT+" where r.user_id=:user and r.kind not in ('analogy','link') and r.id=:id",Map.of("user",user,"id",id)); }
+    public JsonNode lock(UUID user,UUID id) { return db.one("select to_jsonb(r)::text from analysis_result r where r.user_id=:user and r.kind not in ('analogy','link') and r.id=:id for update",Map.of("user",user,"id",id)); }
     public JsonNode replay(UUID user,String key) { return db.one("select to_jsonb(e)::text from analysis_review_event e where user_id=:user and idempotency_key=:key",Map.of("user",user,"key",key)); }
     public void review(UUID user,UUID id,int revision,ReviewEventRequest request,String hash) {
         var p=new LinkedHashMap<String,Object>();p.put("user",user);p.put("result",id);p.put("revision",revision);p.put("action",request.action());p.put("reason",request.reason());
@@ -48,7 +48,7 @@ public class AnalysisReviewRepository {
     }
     public List<JsonNode> reviews(UUID user) { return db.rows("""
           select to_jsonb(e)::text from analysis_review_event e where e.user_id=:user
-           and not exists(select 1 from analysis_result r where r.user_id=e.user_id and r.id=e.result_id and r.kind='analogy')
+           and not exists(select 1 from analysis_result r where r.user_id=e.user_id and r.id=e.result_id and r.kind in ('analogy','link'))
           order by e.created_at desc,e.id
           """,Map.of("user",user)); }
 }
