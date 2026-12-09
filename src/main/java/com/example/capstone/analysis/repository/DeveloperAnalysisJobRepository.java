@@ -17,7 +17,7 @@ public class DeveloperAnalysisJobRepository {
     private static final String SUMMARY = """
         'id',j.id,'user',jsonb_build_object('id',u.id,'email',u.email),'noteId',j.note_id,'noteVersion',j.note_version,
         'status',j.status,'lifecycleState',j.lifecycle_state,'failureCode',j.failure_code,'attempt',j.attempt,
-        'createdAt',j.created_at,'startedAt',j.started_at,'finishedAt',j.finished_at,
+        'createdAt',j.created_at,'retractedAt',j.retracted_at,'startedAt',j.started_at,'finishedAt',j.finished_at,
         'durationMs',case when j.started_at is not null and j.finished_at is not null
           then (extract(epoch from j.finished_at-j.started_at)*1000)::bigint end
         """;

@@ -7,8 +7,8 @@ import java.util.UUID;
 
 /** 개발자 대시보드의 분석 작업 상세. AI 요청·응답 원문, 결론·근거 문장은 넣지 않는다. */
 public record DeveloperAnalysisJobResponse(UUID id, DeveloperAnalysisJobSummaryResponse.User user, UUID noteId, int noteVersion,
-        String status, String lifecycleState, String failureCode, int attempt, Instant createdAt, Instant startedAt,
-        Instant finishedAt, Long durationMs, String extractor, Instant deadline, List<Stage> stages, List<Input> inputs,
+        String status, String lifecycleState, String failureCode, int attempt, Instant createdAt, Instant retractedAt,
+        Instant startedAt, Instant finishedAt, Long durationMs, String extractor, Instant deadline, List<Stage> stages, List<Input> inputs,
         Results results, @JsonInclude(JsonInclude.Include.NON_NULL) Analogy analogy) {
     public record Stage(String stageKey, String operation, int attempts, long durationMs, boolean completed, Instant createdAt) {
     }

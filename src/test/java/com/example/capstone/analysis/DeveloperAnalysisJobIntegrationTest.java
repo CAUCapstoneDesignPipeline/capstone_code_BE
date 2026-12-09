@@ -103,6 +103,27 @@ class DeveloperAnalysisJobIntegrationTest extends ApiIntegrationSupport {
     }
 
     @Test
+    void 물린_때는_보통_작업에서_null이고_표시하면_목록과_상세에_온다() throws Exception {
+        UUID job = succeededJob(note(TITLE + "-r-" + UUID.randomUUID(), null, BODY));
+
+        JsonNode before = json(call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk()));
+        assertTrue(before.has("retractedAt"));
+        assertTrue(before.path("retractedAt").isNull());
+        assertTrue(listed(job).path("retractedAt").isNull());
+
+        Instant at = Instant.parse("2026-12-01T03:04:05Z");
+        jdbc.update("update analysis_job set retracted_at=? where id=?", java.sql.Timestamp.from(at), job);
+        JsonNode after = json(call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk()));
+        assertEquals(at, Instant.parse(after.path("retractedAt").asString()));
+        assertEquals(at, Instant.parse(listed(job).path("retractedAt").asString()));
+    }
+
+    private JsonNode listed(UUID job) throws Exception {
+        JsonNode all = json(call("GET", LIST + "?limit=100", null, developer).andExpect(status().isOk()));
+        return all.path("jobs").valueStream().filter(row -> job.toString().equals(row.path("id").asString())).findFirst().orElseThrow();
+    }
+
+    @Test
     void 상태와_기간으로_거르고_개수를_제한한다() throws Exception {
         UUID failed = failedJob(note("filter-a-" + UUID.randomUUID(), null, BODY));
         UUID succeeded = succeededJob(note("filter-b-" + UUID.randomUUID(), null, BODY));
