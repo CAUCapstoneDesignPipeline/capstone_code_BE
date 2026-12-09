@@ -78,7 +78,7 @@ class AnalogySchemaIntegrationTest {
         execute("alter table analysis_result rename constraint analysis_result_kind_check to legacy_kind_name");
         Seed seed = seedV19();
 
-        migrate(null);
+        migrate("32");
 
         assertKindCheck();
         result(seed, "analogy");

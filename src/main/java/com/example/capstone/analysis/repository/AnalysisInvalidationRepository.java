@@ -37,7 +37,7 @@ public class AnalysisInvalidationRepository {
     /**
      * 지우는 노트가 요청한 작업. 노트가 지워져도 작업 행은 남으므로(V24) 대기·진행 중이면 여기서 끝내 worker가 받지 않게 한다.
      * 스냅숏이 아직 없는 작업도 요청 노트로 찾는다. 지운 노트는 다시 접수하지 않는다.
-     * 비슷한 개념 결과는 검토 이력이 없어 예전처럼(작업이 함께 지워지던 때) 그 노트가 요청한 작업의 결과를 지운다. 그 작업의 대기·실행 중 추천 실행도
+     * 비슷한 개념 결과와 연결형 카드는 검토 이력이 없어 예전처럼(작업이 함께 지워지던 때) 그 노트가 요청한 작업의 결과를 지운다. 그 작업의 대기·실행 중 추천 실행도
      * 여기서 닫는다(대기는 skipped, 실행 중은 partial, 이유 SUPERSEDED, 카드 0). 실행 중이던 추천 worker는 lease를 잃어 카드를 게시하지 못한다.
      * user_id가 없는 예전 작업(V3 이전)은 결과를 가질 수 없어 예전처럼 행을 지운다.
      */
@@ -57,7 +57,7 @@ public class AnalysisInvalidationRepository {
           where r.status in ('queued','running') and r.user_id=:user and j.id=r.job_id and j.user_id=r.user_id and j.note_id in (:notes)
           """,p);
         db.write("""
-          delete from analysis_result r where r.user_id=:user and r.kind='analogy'
+          delete from analysis_result r where r.user_id=:user and r.kind in ('analogy','link')
            and exists(select 1 from analysis_job j where j.id=r.job_id and j.user_id=r.user_id and j.note_id in (:notes))
           """,p);
         db.write("delete from analysis_job j where j.user_id is null and j.note_id in (:notes) and exists(select 1 from note n where n.id=j.note_id and n.user_id=:user)",p);

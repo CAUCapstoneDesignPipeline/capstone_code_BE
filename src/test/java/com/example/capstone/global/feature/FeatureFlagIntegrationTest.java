@@ -51,7 +51,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
     @BeforeEach
     void reset() {
         jdbc.update("update feature_flag set enabled=false,updated_by=null,updated_at=now(),"
-                + "audience=case when key in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting') then 'developers' else 'all' end");
+                + "audience=case when key in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting','link_cards') then 'developers' else 'all' end");
         developerUser = users.saveAndFlush(new AppUser("dev@example.com", "개발자", Instant.now()));
         developer = tokens.issue(developerUser.getId());
     }
@@ -69,13 +69,13 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         JsonNode list = json(call("GET", "/api/developer/features", null, developer).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store")));
-        assertEquals(10, list.path("features").size());
+        assertEquals(11, list.path("features").size());
         JsonNode analogy = list.path("features").get(0);
         assertEquals("analogy", analogy.path("key").asString());
         assertFalse(analogy.path("enabled").asBoolean(true));
         assertEquals("developers", analogy.path("audience").asString());
         java.util.Map<Integer, String> scopedKeys = java.util.Map.of(1, "connections_home", 2, "convert_handwriting", 3, "folder_link",
-                7, "in_note_find", 8, "login_tutorial", 9, "reminder");
+                7, "in_note_find", 8, "link_cards", 9, "login_tutorial", 10, "reminder");
         for (var entry : scopedKeys.entrySet()) {
             JsonNode scoped = list.path("features").get(entry.getKey());
             assertEquals(entry.getValue(), scoped.path("key").asString());
@@ -298,7 +298,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
 
         assertEquals(0, jdbc.queryForObject("select count(*) from feature_flag where enabled or updated_by is not null", Integer.class));
         assertEquals("developers", storedAudience());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting','link_cards')", String.class));
     }
 
     @Test
@@ -398,7 +398,7 @@ class FeatureFlagIntegrationTest extends ApiIntegrationSupport {
         JsonNode untouched = flag(json(call("GET", "/api/developer/features", null, developer)), "graph_v2_sand");
         assertEquals(java.util.List.of("key", "enabled", "updatedBy", "updatedAt"), fields(untouched));
         assertTrue(untouched.path("updatedBy").isNull());
-        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting')", String.class));
+        assertEquals(java.util.List.of("all"), jdbc.queryForList("select distinct audience from feature_flag where key not in ('analogy','reminder','connections_home','folder_link','login_tutorial','in_note_find','convert_handwriting','link_cards')", String.class));
     }
 
     @Test

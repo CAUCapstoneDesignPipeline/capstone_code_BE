@@ -25,7 +25,7 @@ public class DeveloperAnalysisJobRepository {
         from analysis_job j join note n on n.id=j.note_id join app_user u on u.id=n.user_id
         """;
     /** RecommendationRepository의 추천 카드 조건과 같다. */
-    private static final String RECOMMENDABLE = "r.kind<>'analogy' and r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
+    private static final String RECOMMENDABLE = "r.kind not in ('analogy','link') and r.derivation_status='conclusion' and r.soundness='sound' and coalesce(r.detail->>'hypothesis','false')='false' and r.review_status<>'rejected'";
 
     private final AnalysisStore db;
 
@@ -84,11 +84,11 @@ public class DeveloperAnalysisJobRepository {
 
     public JsonNode results(UUID job) {
         return db.one("""
-            select jsonb_build_object('total',(select count(*) from analysis_result r where r.job_id=:job and r.kind<>'analogy'),
+            select jsonb_build_object('total',(select count(*) from analysis_result r where r.job_id=:job and r.kind not in ('analogy','link')),
              'recommendable',(select count(*) from analysis_result r where r.job_id=:job and %s),
              'feedback',(select jsonb_build_object('understood',count(*) filter(where f.action='understood'),
                'known',count(*) filter(where f.action='known'),'confused',count(*) filter(where f.action='confused'))
-              from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id where r.job_id=:job and r.kind<>'analogy'))::text
+              from recommendation_feedback f join analysis_result r on r.id=f.result_id and r.user_id=f.user_id where r.job_id=:job and r.kind not in ('analogy','link')))::text
             """.formatted(RECOMMENDABLE), Map.of("job", job));
     }
 
