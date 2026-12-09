@@ -18,7 +18,7 @@ public record LinkCardProperties(
         @DefaultValue("link-sentences-student-1") String sentencesProfile,
         @DefaultValue("link-screen-llm-1") String screenProfile,
         @DefaultValue("link-card-llm-1") String cardProfile,
-        @DefaultValue("3") int cardsPerNote,
+        @DefaultValue("2") int cardsPerNote,
         @DefaultValue("60") int pairLimit,
         @DefaultValue("6") int pairsPerSentence,
         @DefaultValue("40") int querySentences,
