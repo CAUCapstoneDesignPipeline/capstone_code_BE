@@ -40,7 +40,7 @@ public class AnalysisController {
     }
 
     @Operation(summary = "최근 분석 작업 조회",
-            description = "소유한 노트의 실제 최근 작업 또는 job:null. 내부 error_message는 공개하지 않습니다.")
+            description = "소유한 노트의 실제 최근 작업 또는 job:null. 실패한 작업의 errorMessage는 failureCode로 고른 고정 문장이며 내부 error_message는 공개하지 않습니다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "최근 실제 작업 또는 job:null, Cache-Control:no-store",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = NoteAnalysisResponse.class))),
