@@ -238,6 +238,7 @@ public class LinkCardFlow {
             try { response=call(state,"card:"+pair.fingerprint(),AiOperation.LINK_CARDS,request,properties.cardProfile()); }
             catch(AiCallException failure) {
                 // 응답이 계약에 맞지 않거나 표식이 다르면 그 응답만 버린다. 웹 검색이 꺼졌거나 AI가 응답하지 못하면 이 실행을 멈춘다.
+                // AI가 재시도 가능으로 표시한 500 INTERNAL·502 MODEL_PROVIDER_ERROR는 AiHttpClient가 UNAVAILABLE로 주므로 건너뛰지 않고 AI_UNAVAILABLE로 멈춘다.
                 if(failure.reason()==AiCallException.Reason.INVALID_RESPONSE || failure.reason()==AiCallException.Reason.PROFILE) continue;
                 state.stopped=reason(failure);return;
             }

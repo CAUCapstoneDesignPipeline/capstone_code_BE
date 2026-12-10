@@ -177,7 +177,10 @@ public final class AiHttpClient {
                         catch(AiCallException configuration) { throw configuration; } catch(RuntimeException unreadable) { /* 본문을 읽지 못한 503은 지금처럼 다시 보낸다. */ }
                     }
                     // 504는 AI의 MODEL_TIMEOUT(재시도 가능)이다. 응답이 틀린 것이 아니라 시간이 모자란 것이라 503처럼 다시 보낸다.
-                    if (status != 429 && status != 503 && status != 504) throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
+                    // 500 INTERNAL과 502 MODEL_PROVIDER_ERROR는 AI가 재시도 가능으로 표시한 일시 오류라 503처럼 다시 보낸다.
+                    // 502 INVALID_MODEL_OUTPUT·OUTPUT_LIMIT_EXCEEDED, 본문을 읽지 못하거나 code가 없는 500·502는 지금처럼 다시 보내지 않는다.
+                    if (status != 429 && status != 503 && status != 504 && !transientServerError(status, response.body()))
+                        throw new AiCallException(AiCallException.Reason.INVALID_RESPONSE);
                     last = new AiCallException(status == 504 ? AiCallException.Reason.TIMEOUT : AiCallException.Reason.UNAVAILABLE);
                     try {
                         long retry = Long.parseLong(response.headers().firstValue("Retry-After").orElse("0"));
@@ -212,6 +215,14 @@ public final class AiHttpClient {
             }
             throw last;
         } finally { if (limited) permits.release(); if (limited && behind) background.release(); }
+    }
+    /** AI 오류 계약(api/ai-api.md)에서 재시도 가능인 500 INTERNAL·502 MODEL_PROVIDER_ERROR인지. 상태와 code가 계약의 짝일 때만 참이다. */
+    private boolean transientServerError(int status, byte[] body) {
+        if (status != 500 && status != 502) return false;
+        String code;
+        try { code = mapper.readTree(body).path("error").path("code").asString(); }
+        catch (RuntimeException unreadable) { return false; }
+        return (status == 500 && "INTERNAL".equals(code)) || (status == 502 && "MODEL_PROVIDER_ERROR".equals(code));
     }
     private static void acquire(Semaphore seats, Instant deadline) {
         long wait = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
