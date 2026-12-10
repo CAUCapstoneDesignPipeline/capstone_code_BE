@@ -132,4 +132,26 @@ class AnalysisWorkerIntegrationTest extends ApiIntegrationSupport {
         assertNotEquals(job.toString(),latest.path("id").asString());assertEquals("succeeded",latest.path("lifecycleState").asString());
         ready();assertFalse(worker.runOne());
     }
+    @Test void failedJobCarriesFixedUserMessageWithoutInternalDetails() throws Exception {
+        UUID note=note("failure message",null,"본문");
+        UUID job=submit(note);
+        ready();var pending=json(call("POST","/api/notes/"+note+"/analysis",null).andExpect(status().isAccepted()));
+        assertEquals(job.toString(),pending.path("id").asString());assertFalse(pending.has("errorMessage"),"실패가 아니면 errorMessage를 보내지 않는다");
+        action.set(w->{ throw new com.example.capstone.analysis.client.AiCallException(com.example.capstone.analysis.client.AiCallException.Reason.UNAVAILABLE); });
+        ready();assertTrue(worker.runOne());
+        var failed=json(call("GET","/api/notes/"+note+"/analysis",null).andExpect(status().isOk())).path("job");
+        assertEquals("failed",failed.path("status").asString());assertEquals("UNAVAILABLE",failed.path("failureCode").asString());
+        assertEquals("AI 서비스를 잠시 사용할 수 없어 분석하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",failed.path("errorMessage").asString());
+
+        // 예상하지 못한 예외의 메시지·내부 주소와 DB의 error_message 원문은 응답에 나오지 않는다.
+        UUID next=submit(note);
+        action.set(w->{ throw new IllegalStateException("boom at https://ai.internal/internal/v1/facts"); });
+        ready();assertTrue(worker.runOne());
+        jdbc.update("update analysis_job set error_message='internal-only-message' where id=?",next);
+        String raw=call("GET","/api/notes/"+note+"/analysis",null).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        var internal=mapper.readTree(raw).path("job");
+        assertEquals(next.toString(),internal.path("id").asString());assertEquals("INTERNAL",internal.path("failureCode").asString());
+        assertEquals("분석 중 서버 오류가 발생했습니다.",internal.path("errorMessage").asString());
+        assertFalse(raw.contains("ai.internal"));assertFalse(raw.contains("boom"));assertFalse(raw.contains("internal-only-message"));
+    }
 }

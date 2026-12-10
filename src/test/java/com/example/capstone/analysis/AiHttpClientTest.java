@@ -59,6 +59,53 @@ class AiHttpClientTest {
             assertEquals(AiCallException.Reason.TIMEOUT, error.reason());
         }
     }
+    private static String aiError(String code, boolean retryable) {
+        return "{\"error\":{\"code\":\"" + code + "\",\"message\":\"x\",\"retryable\":" + retryable + ",\"requestId\":\"x\"}}";
+    }
+    @Test void retryableServerErrorsAreRetriedAndReportedAsUnavailable() throws Exception {
+        var f = fixture();
+        for (var error : new Object[][]{{500, "INTERNAL"}, {502, "MODEL_PROVIDER_ERROR"}}) {
+            int status = (int) error[0]; String code = (String) error[1];
+            try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT)) {
+                server.enqueue(new ScriptedAiServer.Reply(status, aiError(code, true), Map.of()));
+                server.enqueue(new ScriptedAiServer.Reply(200, f.path("response").toString(), Map.of()));
+                var result = client(server, TOKEN, Duration.ofSeconds(2)).call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5));
+                assertEquals(2, result.attempts(), code); assertEquals(f.path("response"), result.body(), code);
+                var first = server.takeRequest(Duration.ofSeconds(1)); var second = server.takeRequest(Duration.ofSeconds(1));
+                assertArrayEquals(first.body(), second.body(), code); assertEquals(first.requestId(), second.requestId(), code);
+            }
+            // 세 번 모두 같은 오류면 재시도 가능한 UNAVAILABLE로 끝난다(INVALID_RESPONSE가 아니다).
+            try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT)) {
+                for (int i = 0; i < 3; i++) server.enqueue(new ScriptedAiServer.Reply(status, aiError(code, true), Map.of()));
+                var failure = assertThrows(AiCallException.class, () -> client(server, TOKEN, Duration.ofSeconds(2))
+                        .call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)));
+                assertEquals(AiCallException.Reason.UNAVAILABLE, failure.reason(), code); assertTrue(failure.retryable(), code);
+                for (int i = 0; i < 3; i++) server.takeRequest(Duration.ofSeconds(1));
+                assertThrows(IllegalStateException.class, () -> server.takeRequest(Duration.ofMillis(100)), code);
+            }
+        }
+    }
+    @Test void nonRetryableOrUnreadableServerErrorsFailOnceAsInvalidResponse() throws Exception {
+        var f = fixture();
+        Object[][] cases = {
+            {502, aiError("INVALID_MODEL_OUTPUT", false)}, {502, aiError("OUTPUT_LIMIT_EXCEEDED", false)},
+            // 본문을 읽지 못하거나 code가 없으면 지금처럼 다시 보내지 않는다.
+            {500, "<html>Internal Server Error</html>"}, {502, "<html>Bad Gateway</html>"}, {500, ""}, {500, "{}"}, {502, "{\"error\":{}}"},
+            // 상태와 code가 계약의 짝이 아니면 재시도하지 않는다.
+            {500, aiError("MODEL_PROVIDER_ERROR", true)}, {502, aiError("INTERNAL", true)},
+        };
+        for (var c : cases) {
+            int status = (int) c[0]; String body = (String) c[1];
+            try (var server = new ScriptedAiServer(TOKEN, AiHttpClient.REQUEST_LIMIT)) {
+                server.enqueue(new ScriptedAiServer.Reply(status, body, Map.of()));
+                var failure = assertThrows(AiCallException.class, () -> client(server, TOKEN, Duration.ofSeconds(2))
+                        .call(AiOperation.FACTS, f.path("request"), Instant.now().plusSeconds(5)));
+                assertEquals(AiCallException.Reason.INVALID_RESPONSE, failure.reason(), status + " " + body);
+                server.takeRequest(Duration.ofSeconds(1));
+                assertThrows(IllegalStateException.class, () -> server.takeRequest(Duration.ofMillis(100)), status + " " + body);
+            }
+        }
+    }
     @Test void oversizedResponseIsBoundedAndNeverRetriedAsTransportFailure() throws Exception {
         try(var server=new ScriptedAiServer(TOKEN,AiHttpClient.REQUEST_LIMIT)) {
             server.enqueue(new ScriptedAiServer.Reply(200," ".repeat(AiHttpClient.RESPONSE_LIMIT+1),Map.of()));

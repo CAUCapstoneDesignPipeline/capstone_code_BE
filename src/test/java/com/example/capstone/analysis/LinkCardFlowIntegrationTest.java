@@ -195,8 +195,30 @@ class LinkCardFlowIntegrationTest extends ApiIntegrationSupport {
         assertEquals(List.of("skipped","DAILY_LIMIT"),run(next,"status","reason"));
     }
 
+    @Test void 카드_만들기가_재시도_가능한_AI_오류를_받으면_건너뛰지_않고_AI_UNAVAILABLE로_멈춘다() throws Exception {
+        UUID network=topic("네트워크"),web=topic("웹");
+        UUID b=note("HTTP 메서드",web,B_BODY);analyze(b,bearer);
+        for(var error:new Object[][]{{502,"MODEL_PROVIDER_ERROR"},{500,"INTERNAL"}}) {
+            fail(server,"/link-cards/cards",(int)error[0],(String)error[1]);linkRequests.clear();
+            UUID a=note("재시도 정책 "+error[1],network,A_BODY);
+            UUID job=analyze(a,bearer);
+            assertEquals(1,linkRequests.stream().filter(r->r[0].equals("/link-cards/cards")).count(),"카드 만들기는 한 번만 보낸다");
+            assertEquals(List.of("failed","AI_UNAVAILABLE","1"),run(job,"status","reason","attempts"),(String)error[1]);
+        }
+    }
+
+    @Test void 카드_만들기의_응답이_계약에_맞지_않으면_그_쌍만_건너뛴다() throws Exception {
+        UUID network=topic("네트워크"),web=topic("웹");
+        UUID b=note("HTTP 메서드",web,B_BODY);analyze(b,bearer);
+        fail(server,"/link-cards/cards",502,"INVALID_MODEL_OUTPUT");linkRequests.clear();
+        UUID a=note("재시도 정책",network,A_BODY);
+        UUID job=analyze(a,bearer);
+        assertEquals(List.of("completed","1","0"),run(job,"status","attempts","cards"));
+        assertTrue(publisher.published.isEmpty());
+    }
+
     @Test void 문장_색인이_연달아_실패한_노트는_본문이_바뀔_때까지_다시_부르지_않는다() throws Exception {
-        fail(server,"/link-cards/sentences",500,"INTERNAL");
+        fail(server,"/link-cards/sentences",502,"INVALID_MODEL_OUTPUT");
         UUID a=note("재시도 정책",null,A_BODY);
         for(int i=0;i<3;i++) assertEquals(List.of("failed","INVALID_RESPONSE"),run(analyze(a,bearer),"status","reason"));
         assertEquals(List.of("failed","3"),index(a));
