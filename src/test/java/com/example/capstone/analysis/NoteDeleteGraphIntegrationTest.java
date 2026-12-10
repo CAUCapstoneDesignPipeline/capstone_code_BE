@@ -130,6 +130,56 @@ class NoteDeleteGraphIntegrationTest extends ApiIntegrationSupport {
         assertEquals(Set.of(Set.of(a.toString(),c.toString())),pageEdges);
     }
 
+    @Test void deletingAnalyzedNoteKeepsRunningJobWithoutItInItsInput() throws Exception {
+        UUID x=note("X",null,"가나");
+        work.submit(userId,x);Work running=work.claim();
+        UUID n=note("N",null,"다");
+        // N의 작업은 그래프 항목 없이 끝나 revision을 올리지 않는다. 지우면 물린 작업이 된다.
+        work.submit(userId,n);Work requested=work.claim();
+        assertEquals(n,requested.noteId());
+        assertTrue(work.complete(requested,new PipelineOutput(List.of(),List.of(),List.of())));
+        long revision=graphRevision();
+
+        call("DELETE","/api/notes/"+n,null).andExpect(status().isNoContent());
+        assertNotNull(jdbc.queryForObject("select retracted_at from analysis_job where id=?",java.sql.Timestamp.class,requested.id()));
+        assertEquals(revision+1,graphRevision());
+        assertTrue(work.current(running));
+        assertEquals("running",lifecycle(running));
+        assertTrue(work.complete(running,new PipelineOutput(List.of(),List.of(),List.of())));
+        assertEquals("succeeded",lifecycle(running));
+        assertEquals(0,jdbc.queryForObject("select analysis_supersede_streak from note where id=?",Integer.class,x));
+    }
+
+    @Test void deletingAnalyzedNoteSupersedesRunningJobThatReadsIt() throws Exception {
+        UUID n=note("N",null,"다");
+        work.submit(userId,n);Work requested=work.claim();
+        assertTrue(work.complete(requested,new PipelineOutput(List.of(),List.of(),List.of())));
+        UUID x=note("X",null,"가나");
+        work.submit(userId,x);Work running=work.claim();
+        assertNotNull(snapshot(running,n));
+
+        call("DELETE","/api/notes/"+n,null).andExpect(status().isNoContent());
+        assertEquals("superseded",lifecycle(running));
+        assertFalse(work.current(running));
+        assertTrue(jdbc.queryForObject("select analysis_rerequested from note where id=?",Boolean.class,x));
+    }
+
+    @Test void graphPublishedByAnotherJobStillSupersedesAfterDeletion() throws Exception {
+        UUID x=note("X",null,"가나");
+        work.submit(userId,x);Work running=work.claim();
+        UUID n=note("N",null,"다"),m=note("M",null,"라");
+        work.submit(userId,n);Work requested=work.claim();
+        assertTrue(work.complete(requested,new PipelineOutput(List.of(),List.of(),List.of())));
+        // 다른 작업이 그래프를 게시하면 지금처럼 실행 중인 작업은 낡은 것이 된다. 그 뒤의 삭제가 이를 되살리지 않는다.
+        analyze(m,List.of(concept(m,"시간",id(),List.of())));
+        call("DELETE","/api/notes/"+n,null).andExpect(status().isNoContent());
+        assertFalse(work.current(running));
+        assertEquals("superseded",lifecycle(running));
+    }
+
+    long graphRevision() { return jdbc.queryForObject("select graph_revision from app_user where id=?",Long.class,userId); }
+    String lifecycle(Work job) { return jdbc.queryForObject("select lifecycle_state from analysis_job where id=?",String.class,job.id()); }
+
     // 시드: 노트 N이 요청한 작업 하나에 다른 노트를 함께 넣고, 노트마다 개념·관계 항목을 둔다.
     record Spec(UUID note,String kind,String label,String id,List<String> aliases,String source,String sourceLabel,String target,String targetLabel) { }
     static Spec concept(UUID note,String label,String id,List<String> aliases) { return new Spec(note,"concept",label,id,aliases,null,null,null,null); }

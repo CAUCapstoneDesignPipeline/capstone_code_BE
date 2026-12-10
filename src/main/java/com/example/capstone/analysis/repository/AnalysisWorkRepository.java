@@ -108,6 +108,18 @@ public class AnalysisWorkRepository {
         JsonNode value=db.one("select to_jsonb(extractor)::text from analysis_job where user_id=:user order by created_at desc,id desc limit 1",Map.of("user",user));return value==null?null:value.asString();
     }
     public void advanceGraph(UUID user) { db.write("update app_user set graph_revision=graph_revision+1 where id=:user",Map.of("user",user)); }
+    /**
+     * 노트 삭제로 개념을 풀거나 작업을 물릴 때 그래프 revision을 올린다. 다른 작업의 그래프 게시({@link #advanceGraph})와 달리
+     * 대기·진행 중인 작업이 기록한 revision도 함께 올려 이 변화만으로는 대체되지 않게 한다. 지운 노트가 입력에 든 작업은
+     * 같은 트랜잭션의 무효화가 따로 끝낸다. 이미 다른 게시보다 늦은 작업은 그대로 낡은 것으로 남는다.
+     */
+    public void advanceGraphForRetraction(UUID user) {
+        advanceGraph(user);
+        db.write("""
+          update analysis_job j set graph_revision=u.graph_revision from app_user u
+          where u.id=:user and j.user_id=:user and j.lifecycle_state in ('queued','running') and j.graph_revision=u.graph_revision-1
+          """,Map.of("user",user));
+    }
     // graph_revision은 첫 선점 때 기록한다. 대기 중에 다른 작업이 그래프를 게시해도 이 작업이 대체되지 않는다.
     public void create(UUID id,UUID user,UUID note,int version,long input,Instant deadline,String extractor,boolean explicit) {
         db.write("""
