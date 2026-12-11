@@ -36,11 +36,11 @@ public class DeveloperAnalysisJobController {
     }
 
     @Operation(summary = "분석 작업 목록 (개발자)",
-            description = "모든 사용자의 분석 작업을 최신순으로 준다. 개발자 계정 확인을 입력 검증보다 먼저 한다.")
+            description = "모든 사용자의 분석 작업을 최신순으로 준다. 노트 제목은 요청한 개발자 자신의 노트일 때만 준다. 개발자 계정 확인을 입력 검증보다 먼저 한다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "최신순 목록, Cache-Control:no-store",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = DeveloperAnalysisJobListResponse.class))),
-        @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: status·from·to·limit 값이 잘못됨",
+        @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: status·from·to·limit·noteId 값이 잘못됨",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
         @ApiResponse(responseCode = "401", description = "UNAUTHENTICATED",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class))),
@@ -56,13 +56,16 @@ public class DeveloperAnalysisJobController {
             @Parameter(description = "createdAt 상한(제외), RFC 3339", schema = @Schema(type = "string", format = "date-time"))
             @RequestParam(required = false) String to,
             @Parameter(description = "1~100, 기본 50", schema = @Schema(type = "integer", minimum = "1", maximum = "100", defaultValue = "50"))
-            @RequestParam(required = false) String limit) {
-        access.require(UUID.fromString(jwt.getSubject()));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.list(status, from, to, limit));
+            @RequestParam(required = false) String limit,
+            @Parameter(description = "이 노트(요청 노트)의 작업만 준다", schema = @Schema(type = "string", format = "uuid"))
+            @RequestParam(required = false) String noteId) {
+        UUID viewer = UUID.fromString(jwt.getSubject());
+        access.require(viewer);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.list(viewer, status, from, to, limit, noteId));
     }
 
     @Operation(summary = "분석 작업 상세 (개발자)",
-            description = "단계별 operation·시도 횟수·소요 시간, 입력 노트별 캐시 사용 여부, 결과 수와 피드백 집계를 준다.")
+            description = "단계별 operation·시도 횟수·소요 시간, 입력 노트별 캐시 사용 여부, 결과 수와 피드백 집계, 비슷한 개념·연결형 실행 기록을 준다. 저장한 카드는 요청한 개발자 자신의 노트일 때만 준다.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "작업 상세, Cache-Control:no-store",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = DeveloperAnalysisJobResponse.class))),
@@ -77,7 +80,8 @@ public class DeveloperAnalysisJobController {
     })
     @GetMapping("/api/developer/analysis-jobs/{jobId}")
     public ResponseEntity<DeveloperAnalysisJobResponse> get(@AuthenticationPrincipal Jwt jwt, @PathVariable String jobId) {
-        access.require(UUID.fromString(jwt.getSubject()));
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.get(jobId));
+        UUID viewer = UUID.fromString(jwt.getSubject());
+        access.require(viewer);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.get(viewer, jobId));
     }
 }

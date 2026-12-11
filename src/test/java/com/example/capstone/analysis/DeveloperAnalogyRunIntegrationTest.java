@@ -63,7 +63,7 @@ class DeveloperAnalogyRunIntegrationTest extends ApiIntegrationSupport {
         UUID job = job(note("기록 없음-" + UUID.randomUUID(), null, A_BODY), false);
         String before = call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         assertFalse(before.contains("analogy"));
-        assertEquals(List.of("id", "user", "noteId", "noteVersion", "status", "lifecycleState", "failureCode", "attempt", "createdAt",
+        assertEquals(List.of("id", "user", "noteId", "noteTitle", "noteVersion", "status", "lifecycleState", "failureCode", "attempt", "createdAt",
                 "retractedAt", "startedAt", "finishedAt", "durationMs", "extractor", "deadline", "stages", "inputs", "results"), names(mapper.readTree(before)));
 
         run(job, "completed", null, 3, 40, 2, 2, 1200L, 90L);
@@ -215,8 +215,14 @@ class DeveloperAnalogyRunIntegrationTest extends ApiIntegrationSupport {
         call("POST", "/api/developer/users/" + userId + "/analysis-reset", null).andExpect(status().isForbidden());
     }
 
+    /** 실행 기록의 글자. 시각 세 필드(queuedAt·startedAt·finishedAt)는 늘 오는지만 보고 뺀다(값은 DeveloperJobTimelineIntegrationTest가 본다). */
     private String analogy(UUID job) throws Exception {
-        return json(call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk())).path("analogy").toString();
+        JsonNode run = json(call("GET", LIST + "/" + job, null, developer).andExpect(status().isOk())).path("analogy");
+        for (String field : List.of("queuedAt", "startedAt", "finishedAt")) {
+            assertTrue(run.has(field), field);
+            ((ObjectNode) run).remove(field);
+        }
+        return run.toString();
     }
 
     private void run(UUID job, String status, String reason, int queries, int candidates, int attempts, int cards, Long in, Long out) {

@@ -15,7 +15,10 @@ import com.example.capstone.analysis.repository.DeveloperAnalysisJobRepository;
 import com.example.capstone.global.exception.ApiException;
 import com.example.capstone.global.exception.ErrorCode;
 
-/** 개발자 대시보드의 분석 작업 기록 조회. 권한 확인은 컨트롤러가 먼저 한다. */
+/**
+ * 개발자 대시보드의 분석 작업 기록 조회. 권한 확인은 컨트롤러가 먼저 한다.
+ * 노트 제목과 작업이 저장한 카드는 요청한 개발자 자신의 노트일 때만 준다.
+ */
 @Service
 public class DeveloperAnalysisJobService {
     public static final int DEFAULT_LIMIT = 50;
@@ -31,7 +34,7 @@ public class DeveloperAnalysisJobService {
     }
 
     @Transactional(readOnly = true)
-    public DeveloperAnalysisJobListResponse list(String status, String from, String to, String limit) {
+    public DeveloperAnalysisJobListResponse list(UUID viewer, String status, String from, String to, String limit, String noteId) {
         if (status != null && !STATUSES.contains(status)) {
             throw invalid("status");
         }
@@ -41,24 +44,33 @@ public class DeveloperAnalysisJobService {
             throw invalid("to");
         }
         int size = limit(limit);
-        return new DeveloperAnalysisJobListResponse(repository.list(status, start, end, size).stream()
+        UUID note = noteId == null ? null : uuid(noteId, "noteId");
+        return new DeveloperAnalysisJobListResponse(repository.list(viewer, status, start, end, note, size).stream()
                 .map(row -> mapper.treeToValue(row, DeveloperAnalysisJobSummaryResponse.class)).toList());
     }
 
     @Transactional(readOnly = true)
-    public DeveloperAnalysisJobResponse get(String jobId) {
-        UUID id = uuid(jobId);
-        var job = repository.job(id);
+    public DeveloperAnalysisJobResponse get(UUID viewer, String jobId) {
+        UUID id = uuid(jobId, "jobId");
+        var job = repository.job(viewer, id);
         if (job == null) {
             throw new ApiException(ErrorCode.NOT_FOUND, "분석 작업을 찾을 수 없습니다.");
         }
         ObjectNode detail = (ObjectNode) job;
+        boolean owner = detail.remove("owner").asBoolean(false);
         detail.set("stages", mapper.valueToTree(repository.stages(id)));
         detail.set("inputs", mapper.valueToTree(repository.inputs(id)));
         detail.set("results", repository.results(id));
         var analogy = repository.analogy(id);
         if (analogy != null) {
             detail.set("analogy", analogy);
+        }
+        var link = repository.link(id);
+        if (link != null) {
+            detail.set("link", link);
+        }
+        if (owner) {
+            detail.set("cards", mapper.valueToTree(repository.cards(id)));
         }
         return mapper.treeToValue(detail, DeveloperAnalysisJobResponse.class);
     }
@@ -89,16 +101,16 @@ public class DeveloperAnalysisJobService {
         }
     }
 
-    private static UUID uuid(String value) {
+    private static UUID uuid(String value, String field) {
         try {
             UUID id = UUID.fromString(value);
             if (id.toString().equalsIgnoreCase(value)) {
                 return id;
             }
         } catch (IllegalArgumentException exception) {
-            // 경로 값이나 파서 메시지를 응답에 넣지 않는다.
+            // 요청 값이나 파서 메시지를 응답에 넣지 않는다.
         }
-        throw invalid("jobId");
+        throw invalid(field);
     }
 
     private static ApiException invalid(String field) {
